@@ -1,6 +1,7 @@
 import binascii
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import tempfile
@@ -16,6 +17,14 @@ class FirmwareArtifactsTest(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.scratch = Path(scratch.name)
+
+    def test_project_config_resolves_default_core_dir(self):
+        with patch.dict(os.environ):
+            os.environ.pop("PLATFORMIO_CORE_DIR", None)
+            os.environ.pop("PLATFORMIO_HOME_DIR", None)
+            paths, _ = firmware.project_config()
+            expected = firmware.ProjectConfig().get("platformio", "core_dir")
+        self.assertEqual(paths["core_dir"], expected)
 
     def write_dfu_fixture(self, path, firmware_bytes):
         crc = binascii.crc_hqx(firmware_bytes, 0xffff)

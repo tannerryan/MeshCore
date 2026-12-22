@@ -18,6 +18,9 @@ import sys
 import tempfile
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
+from platformio.project.config import ProjectConfig
+from platformio.project.exception import ProjectError
+
 
 BOARDS = {"rak4631": "RAK_4631_", "thinknode_m7": "ThinkNode_M7_"}
 COMMON_ROLES = (
@@ -93,15 +96,10 @@ def captured(*command, cwd=None):
 
 
 def project_config():
-    config = {name: dict(options) for name, options in
-              json.loads(captured("pio", "project", "config", "--json-output"))}
-    paths = config["platformio"]
-    targets = {}
-    for section, options in config.items():
-        if not section.startswith("env:") or section in ("env:native", "env:native_kiss_modem"):
-            continue
-        name = section.removeprefix("env:")
-        targets[name] = options.get("board")
+    config = ProjectConfig()
+    paths = {name: config.get("platformio", name) for name in ("core_dir", "build_dir", "libdeps_dir")}
+    targets = {name: config.get(f"env:{name}", "board") for name in config.envs()
+               if name not in ("native", "native_kiss_modem")}
     expected = {BOARDS[board] + role: board for board, roles in BOARD_ROLES.items() for role in roles}
     if targets != expected:
         missing = sorted(expected.keys() - targets.keys())
@@ -305,13 +303,13 @@ def write_inventory(directory, stem, board, paths, log, version, target, git_sha
         root = installed_package(core, name, version_label)
         sources.append((root, "framework" if name.startswith("framework-") else
                         "application", version_label))
-    libs = Path(paths.get("libdeps_dir", ".pio/libdeps")) / target
+    libs = Path(paths["libdeps_dir"]) / target
     framework = next(path for path, _, _ in sources if path.name.startswith("framework-arduino"))
     sources.extend((p, "library", None) for p in library_inputs(log, libs, framework))
     sources.append((Path("lib/ed25519"), "library", None))
     if board == "rak4631":
         sources.append((Path("lib/nrf52"), "library", None))
-    build_path = Path(paths.get("build_dir", ".pio/build")) / target
+    build_path = Path(paths["build_dir"]) / target
     linked = linked_libraries(core, versions, board, build_path / "firmware.elf")
     components = []
     with ZipFile(directory / f"{stem}-notices.zip", "w") as archive:
@@ -579,7 +577,7 @@ def build(paths, board, target):
         shlex.quote(f"-ffile-prefix-map={Path.cwd()}=/meshcore"),
         shlex.quote(f"-ffile-prefix-map={paths['core_dir']}=/platformio"),
     )).strip()
-    build_path = Path(paths.get("build_dir", ".pio/build")) / target
+    build_path = Path(paths["build_dir"]) / target
     out = Path("out") / target
     out.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f".{target}-", dir="out") as temp:
@@ -749,5 +747,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, subprocess.CalledProcessError, KeyError) as error:
+    except (ValueError, OSError, subprocess.CalledProcessError, KeyError, ProjectError) as error:
         sys.exit(str(error))
