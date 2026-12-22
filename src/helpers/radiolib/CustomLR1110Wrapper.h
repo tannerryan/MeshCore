@@ -8,24 +8,33 @@ class CustomLR1110Wrapper : public RadioLibWrapper {
 public:
   CustomLR1110Wrapper(CustomLR1110& radio, mesh::MainBoard& board) : RadioLibWrapper(radio, board) { }
 
-  void setParams(float freq, float bw, uint8_t sf, uint8_t cr) override {
-    ((CustomLR1110 *)_radio)->setFrequency(freq);
-    ((CustomLR1110 *)_radio)->setSpreadingFactor(sf);
-    ((CustomLR1110 *)_radio)->setBandwidth(bw);
-    ((CustomLR1110 *)_radio)->setCodingRate(cr);
-    updatePreamble(sf);
+protected:
+  bool applyParams(float freq, float bw, uint8_t sf, uint8_t cr) override {
+    auto* radio = static_cast<CustomLR1110*>(_radio);
+    if (radio->setFrequency(freq) != RADIOLIB_ERR_NONE ||
+        radio->setSpreadingFactor(sf) != RADIOLIB_ERR_NONE ||
+        radio->setBandwidth(bw) != RADIOLIB_ERR_NONE ||
+        radio->setCodingRate(cr) != RADIOLIB_ERR_NONE || !updatePreamble(sf)) return false;
     PacketMillis pm = calcMaxPacketMillis(sf, bw, cr, preambleLengthForSF(sf));
     ((CustomLR1110 *)_radio)->setPreambleMillis(pm.preambleMillis);
     ((CustomLR1110 *)_radio)->setMaxPayloadMillis(pm.payloadMillis);
+    return true;
   }
 
+public:
   bool lastRxHadCRC() override {
     bool crc = true;
     ((CustomLR1110 *)_radio)->getLoRaRxHeaderInfo(NULL, &crc);
     return crc;
   }
   bool isReceivingPacket() override {
-    return ((CustomLR1110 *)_radio)->isReceiving();
+    bool damaged = false;
+    const bool busy = static_cast<CustomLR1110*>(_radio)->isReceiving(damaged);
+    if (damaged) {
+      recoverHeaderError();
+      return true;
+    }
+    return busy;
   }
   float getCurrentRSSI() override {
     float rssi = -110;
@@ -35,12 +44,12 @@ public:
 
   uint32_t getEstAirtimeFor(int len_bytes) override {
     auto airtime = RadioLibWrapper::getEstAirtimeFor(len_bytes);
-    return airtime < 200 ? 200 : airtime;   // at least 200 millis
+    return airtime && airtime < 200 ? 200 : airtime;   // at least 200 millis
   }
 
   void onSendFinished() override {
     RadioLibWrapper::onSendFinished();
-    _radio->setPreambleLength(preambleLengthForSF(getSpreadingFactor())); // overcomes weird issues with small and big pkts
+    updatePreamble(getSpreadingFactor()); // overcomes weird issues with small and big pkts
   }
 
   float getLastRSSI() const override { return ((CustomLR1110 *)_radio)->getRSSI(); }

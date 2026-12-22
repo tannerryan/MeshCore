@@ -1,33 +1,63 @@
 #pragma once
 
-#include <Mesh.h>
+#include <Dispatcher.h>
+#include <helpers/LoRaProfile.h>
 #include <RadioLib.h>
 
-#ifdef USE_CC310_HW_CRYPTO
-#include <Adafruit_nRFCrypto.h>
-#endif
 struct PacketMillis {
   uint32_t preambleMillis;  // preamble-detect -> header-valid deadline
   uint32_t payloadMillis;   // header-valid   -> rx-done deadline
 };
 
 class RadioLibWrapper : public mesh::Radio {
+  enum class Recovery : uint8_t { None, Startup, ReceiveStart, Header };
+  LoRaProfile applied{};
+#ifdef WITH_MQTT_OBSERVER
+  LoRaProfile completed{};
+#endif
+  bool paramsValid = false, powerValid = false;
+  bool restorePending = false;
+  void finishRestore();
+  struct RadioParams {
+    float frequency;
+    float bandwidth;
+    uint8_t sf;
+    uint8_t cr;
+  };
+  RadioParams pendingParams{};
+  bool paramsPending = false;
+  int8_t pendingPower = 0;
+  bool powerPending = false;
+  uint32_t previousRxTime = 0;
+  bool retunedAfterRx = false;
+  uint32_t max_packet_airtime_ms = 0;
+  uint64_t lastValidRxMs = 0;
+  uint32_t validRx = 0, recoveries = 0, failedRecoveries = 0;
+  Recovery pendingRecovery = Recovery::None, lastRecovery = Recovery::None;
+  bool hasValidRx = false;
+  void recordRecoverySuccess();
+
 protected:
   PhysicalLayer* _radio;
   mesh::MainBoard* _board;
   uint32_t n_recv, n_sent, n_recv_errors;
   int16_t _noise_floor, _threshold;
   bool _cad_enabled;
-  uint16_t _num_floor_samples;
+  uint8_t _num_floor_samples;
   int32_t _floor_sample_sum;
+  uint32_t _last_rx_failure_ms;
+  bool _rx_start_failed;
   uint8_t _preamble_sf;
 
+  void beginNoiseFloorCalibration();
   void idle();
+  void recoverHeaderError();
   void startRecv();
   float packetScoreInt(float snr, int sf, int packet_len);
   virtual bool isReceivingPacket() =0;
   virtual bool lastRxHadCRC() { return true; }
   virtual void doResetAGC();
+  virtual bool applyParams(float freq, float bw, uint8_t sf, uint8_t cr) = 0;
 
 public:
   RadioLibWrapper(PhysicalLayer& radio, mesh::MainBoard& board)
@@ -36,29 +66,51 @@ public:
   }
 
   void begin() override;
+  void recordInitFailure();
+  void recordInitSuccess();
+  void formatReceiverHealth(char* out, size_t size) const;
+  uint32_t receiverAgeSeconds(uint64_t now) const;
+  uint32_t getValidReceptions() const { return validRx; }
+  uint32_t getRecoveries() const { return recoveries; }
+  uint32_t getFailedRecoveries() const { return failedRecoveries; }
   virtual void powerOff() { _radio->sleep(); }
   int recvRaw(uint8_t* bytes, int sz) override;
   uint32_t getEstAirtimeFor(int len_bytes) override;
+  uint32_t receivedAirtime(int len) override { return retunedAfterRx ? previousRxTime : getEstAirtimeFor(len); }
   bool startSendRaw(const uint8_t* bytes, int len) override;
   bool isSendComplete() override;
   void onSendFinished() override;
   bool isInRecvMode() const override;
   bool isChannelActive();
 
-  bool isReceiving() override {
-    if (isReceivingPacket()) return true;
+  bool isReceiving() override;
 
-    return isChannelActive();
+#ifdef WITH_MQTT_OBSERVER
+  /** Borrow the current hardware profile, excluding any deferred retune. */
+  const LoRaProfile& appliedProfile() const { return applied; }
+  /** Borrow the profile at packet completion. Copy it before the next completion. */
+  const LoRaProfile& completedProfile() const { return completed; }
+  float receptionScore(float snr, int length) { return packetScoreInt(snr, completed.sf, length); }
+#endif
+  /** True while a parameter or power change awaits a safe radio transition. */
+  bool applyPending() const { return paramsPending || powerPending; }
+  bool ready(const LoRaProfile& p) const {
+    return paramsValid && powerValid && !paramsPending && !powerPending && applied == p && p.valid();
   }
-
-  virtual void setParams(float freq, float bw, uint8_t sf, uint8_t cr) = 0;
+  void disableTx();
+  void checkProfile(const LoRaProfile& p) {
+    if (!(applied == p)) disableTx();
+  }
+  bool authorize(const LoRaProfile& p);
+  void configure(const LoRaProfile& p, bool restore);
+  void setParams(float freq, float bw, uint8_t sf, uint8_t cr);
   uint32_t getRngSeed();
   void setTxPower(int8_t dbm);
 
   virtual float getCurrentRSSI() =0;
   virtual uint8_t getSpreadingFactor() const { return LORA_SF; }
   static uint16_t preambleLengthForSF(uint8_t sf) { return sf <= 8 ? 32 : 16; }
-  void updatePreamble(uint8_t sf) { _preamble_sf = sf; _radio->setPreambleLength(preambleLengthForSF(sf)); }
+  bool updatePreamble(uint8_t sf);
   PacketMillis calcMaxPacketMillis(uint8_t sf, float bw, uint8_t cr, uint8_t preambleSymbols);
   virtual int16_t performChannelScan();
 
@@ -72,7 +124,11 @@ public:
   uint32_t getPacketsRecv() const { return n_recv; }
   uint32_t getPacketsRecvErrors() const { return n_recv_errors; }
   uint32_t getPacketsSent() const { return n_sent; }
-  void resetStats() { n_recv = n_sent = n_recv_errors = 0; }
+  void resetStats() {
+    n_recv = n_sent = n_recv_errors = validRx = recoveries = failedRecoveries = 0;
+    hasValidRx = false;
+    pendingRecovery = lastRecovery = Recovery::None;
+  }
 
   virtual float getLastRSSI() const override;
   virtual float getLastSNR() const override;
@@ -84,27 +140,4 @@ public:
   virtual bool getRxBoostedGainMode() const { return false; }
   
   virtual bool configSideDetectors(const uint8_t sideDetSFs[], uint8_t num, float bw) { return false; }
-};
-
-/**
- * \brief  an RNG impl using the noise from the LoRa radio as entropy.
- *         NOTE: this is VERY SLOW!  Use only for things like creating new LocalIdentity
-*/
-class RadioNoiseListener : public mesh::RNG {
-  PhysicalLayer* _radio;
-public:
-  RadioNoiseListener(PhysicalLayer& radio): _radio(&radio) { }
-
-  void random(uint8_t* dest, size_t sz) override {
-#ifdef USE_CC310_HW_CRYPTO
-    nRFCrypto.Random.generate(dest, (uint16_t)sz);
-    for (int i = 0; i < sz; i++) {
-      dest[i] ^= _radio->randomByte() ^ (::random(0, 256) & 0xFF); // combine with Radio's entropy
-    }
-#else
-    for (int i = 0; i < sz; i++) {
-      dest[i] = _radio->randomByte() ^ (::random(0, 256) & 0xFF);
-    }
-#endif
-  }
 };

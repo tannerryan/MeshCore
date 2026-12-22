@@ -70,7 +70,7 @@ public:
       case LPP_GPS:
         return 9;
       case LPP_POLYLINE:
-        return 8;  // TODO: this is MINIMIUM
+        return 8;  // Minimum size.
       case LPP_GYROMETER:
       case LPP_ACCELEROMETER:
         return 6;

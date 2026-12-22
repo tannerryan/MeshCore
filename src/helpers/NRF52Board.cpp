@@ -435,19 +435,11 @@ bool NRF52Board::startOTAUpdate(const char *id, char reply[]) {
   Bluefruit.Advertising.addTxPower();
   Bluefruit.Advertising.addName();
 
-  /* Start Advertising
-    - Enable auto advertising if disconnected
-    - Interval:  fast mode = 20 ms, slow mode = 152.5 ms
-    - Timeout for fast mode is 30 seconds
-    - Start(timeout) with timeout = 0 will advertise forever (until connected)
-
-    For recommended advertising interval
-    https://developer.apple.com/library/content/qa/qa1931/_index.html
-  */
-  Bluefruit.Advertising.restartOnDisconnect(true);
+  // A local command opens a limited window for connecting to DFU.
+  Bluefruit.Advertising.restartOnDisconnect(false);
   Bluefruit.Advertising.setInterval(32, 244); // in unit of 0.625 ms
   Bluefruit.Advertising.setFastTimeout(30);   // number of seconds in fast mode
-  Bluefruit.Advertising.start(0);             // 0 = Don't stop advertising after n seconds
+  Bluefruit.Advertising.start(120);
 
   uint8_t mac_addr[6];
   memset(mac_addr, 0, sizeof(mac_addr));

@@ -2,14 +2,14 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include <Mesh.h>
+#include <MeshCore.h>
 
 #define ADV_TYPE_NONE         0
 #define ADV_TYPE_CHAT         1
 #define ADV_TYPE_REPEATER     2
 #define ADV_TYPE_ROOM         3
 #define ADV_TYPE_SENSOR       4
-//FUTURE: 5..15
+// Values 5 to 15 are reserved.
 
 #define ADV_LATLON_MASK       0x10
 #define ADV_FEAT1_MASK        0x20   // FUTURE
@@ -41,14 +41,15 @@ public:
 };
 
 class AdvertDataParser {
-  uint8_t _flags;
-  bool _valid;
-  char _name[MAX_ADVERT_DATA_SIZE];
-  int32_t _lat, _lon;
-  uint16_t _extra1;
-  uint16_t _extra2;
+  uint8_t _flags = 0;
+  bool _valid = false;
+  char _name[MAX_ADVERT_DATA_SIZE] = {};
+  int32_t _lat = 0;
+  int32_t _lon = 0;
+  uint16_t _extra1 = 0;
+  uint16_t _extra2 = 0;
 public:
-  AdvertDataParser(const uint8_t app_data[], uint8_t app_data_len);
+  AdvertDataParser(const uint8_t app_data[], size_t app_data_len);
 
   static bool isValidName(const char* name);
 
@@ -69,5 +70,5 @@ public:
 
 class AdvertTimeHelper {
 public:
-  static void formatRelativeTimeDiff(char dest[], int32_t seconds_from_now, bool short_fmt);
+  static void formatRelativeTimeDiff(char dest[], size_t dest_size, int32_t seconds_from_now, bool short_fmt);
 };

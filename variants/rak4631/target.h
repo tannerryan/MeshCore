@@ -7,6 +7,7 @@
 #include <helpers/radiolib/CustomSX1262Wrapper.h>
 #include <helpers/AutoDiscoverRTCClock.h>
 #include <helpers/sensors/EnvironmentSensorManager.h>
+#include <helpers/nrf52/MountFilesystem.h>
 
 #ifdef DISPLAY_CLASS
   #include <helpers/ui/AutoDetectDisplay.h>
@@ -25,6 +26,6 @@ extern WRAPPER_CLASS radio_driver;
 extern AutoDiscoverRTCClock rtc_clock;
 extern EnvironmentSensorManager sensors;
 
-bool radio_init();
+void radio_init();
 mesh::LocalIdentity radio_new_identity();
 

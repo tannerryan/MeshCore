@@ -1,14 +1,70 @@
 #include <Arduino.h>
+#include <bootloader_random.h>
+#include <SPIFFS.h>
+#include <esp_partition.h>
+#include <nvs_flash.h>
+#include <nvs.h>
+#include <helpers/SerialCommandReader.h>
+#include <helpers/IdentityStore.h>
+#ifdef WITH_MQTT_OBSERVER
+#include <esp_private/esp_clk.h>
+#include <esp_timer.h>
+#endif
 #include "target.h"
 #include <helpers/sensors/MicroNMEALocationProvider.h>
 
 ThinkNodeM7Board board;
 
-static SPIClass spi;
+static SPIClass spi(HSPI);
 RADIO_CLASS radio = new Module(P_LORA_NSS, P_LORA_DIO_1, P_LORA_RESET, P_LORA_BUSY, spi);
 WRAPPER_CLASS radio_driver(radio, board);
 
+#ifdef WITH_MQTT_OBSERVER
+namespace {
+RTC_NOINIT_ATTR uint64_t last_mesh_rtc_us;
+
+// Keep mesh advertisements and replay timestamps independent of SNTP steps.
+class M7MeshClock final : public mesh::RTCClock {
+  uint32_t seconds = RTC_TIME_MIN;
+  int64_t startedAt = 0;
+
+public:
+  void begin() {
+    uint32_t initial = RTC_TIME_MIN;
+    if (_rtc_backup_magic == RTC_BACKUP_MAGIC && _rtc_backup_time >= RTC_TIME_MIN) {
+      initial = _rtc_backup_time;
+      if (esp_reset_reason() == ESP_RST_DEEPSLEEP) {
+        const uint64_t now = esp_clk_rtc_time();
+        if (now >= last_mesh_rtc_us) initial += (now - last_mesh_rtc_us) / 1000000;
+      }
+    }
+    setCurrentTime(initial);
+  }
+
+  uint32_t getCurrentTime() override {
+    return seconds + (esp_timer_get_time() - startedAt) / 1000000;
+  }
+
+  void setCurrentTime(uint32_t time) override {
+    seconds = time;
+    startedAt = esp_timer_get_time();
+    tick();
+  }
+
+  void tick() override {
+    const uint32_t now = getCurrentTime();
+    if (now == _rtc_backup_time && _rtc_backup_magic == RTC_BACKUP_MAGIC) return;
+    last_mesh_rtc_us = esp_clk_rtc_time();
+    _rtc_backup_time = now;
+    _rtc_backup_magic = RTC_BACKUP_MAGIC;
+  }
+};
+
+M7MeshClock fallback_clock;
+}
+#else
 ESP32RTCClock fallback_clock;
+#endif
 AutoDiscoverRTCClock rtc_clock(fallback_clock);
 
 #ifdef ENV_INCLUDE_GPS
@@ -47,7 +103,8 @@ static const Module::RfSwitchMode_t rfswitch_table[] = {
   #define LORA_CR      5
 #endif
 
-bool radio_init() {
+void radio_init() {
+  fallback_clock.begin();
   rtc_clock.begin(Wire);
   
 #ifdef LR11X0_DIO3_TCXO_VOLTAGE
@@ -56,14 +113,31 @@ bool radio_init() {
   float tcxo = 1.6f;
 #endif
 
+  pinMode(P_LORA_NSS, OUTPUT);
+  digitalWrite(P_LORA_NSS, HIGH);
+  rtc_gpio_hold_dis(static_cast<gpio_num_t>(P_LORA_NSS));
   spi.begin(P_LORA_SCLK, P_LORA_MISO, P_LORA_MOSI, P_LORA_NSS);
   
-  int status = radio.begin(LORA_FREQ, LORA_BW, LORA_SF, LORA_CR, RADIOLIB_LR11X0_LORA_SYNC_WORD_PRIVATE, LORA_TX_POWER, 16, tcxo);
-  if (status != RADIOLIB_ERR_NONE) {
+  // A slow supply ramp can leave the LR1110 unavailable at the first reset.
+  for (unsigned attempt = 0; ; ++attempt) {
+    const int status = radio.begin(LORA_FREQ, LORA_BW, LORA_SF, LORA_CR,
+                                   RADIOLIB_LR11X0_LORA_SYNC_WORD_PRIVATE, LORA_TX_POWER, 16, tcxo);
+    if (status == RADIOLIB_ERR_NONE) {
+      radio_driver.recordInitSuccess();
+      break;
+    }
+    radio_driver.recordInitFailure();
     Serial.print("ERROR: radio init failed: ");
     Serial.println(status);
-    return false;  // fail
+    delay(attempt < 2 ? 250 : 30000);
   }
+
+#ifdef WITH_MQTT_OBSERVER
+  LR11x0VersionInfo_t version{};
+  if (radio.getVersionInfo(&version) == RADIOLIB_ERR_NONE) {
+    Serial.printf("LR1110 firmware %02X%02X\n", version.fwMajor, version.fwMinor);
+  }
+#endif
   
   radio.setCRC(2);
   radio.explicitHeader();
@@ -75,11 +149,109 @@ bool radio_init() {
   radio.setRxBoostedGainMode(RX_BOOSTED_GAIN);
 #endif
 
-  return true;  // success
 }
 
 mesh::LocalIdentity radio_new_identity() {
-  RadioNoiseListener rng(radio);
-  return mesh::LocalIdentity(&rng);  // create new random identity
+  struct HardwareRandom final : mesh::RNG {
+    void random(uint8_t* dest, size_t size) override {
+      // Called during setup before Wi-Fi, BLE or ADC sampling start.
+      bootloader_random_enable();
+      esp_fill_random(dest, size);
+      bootloader_random_disable();
+    }
+  } rng;
+  return mesh::LocalIdentity(&rng);
 }
 
+namespace m7 {
+enum Stage : uint8_t { Unknown, Fresh, Used, Erasing, Fault };
+static Stage stage = Fault;
+static uint8_t publicKey[PUB_KEY_SIZE];
+static bool verified;
+
+static Stage readStage() {
+  nvs_handle_t handle;
+  auto err = nvs_open("mesh-store", NVS_READONLY, &handle);
+  if (err == ESP_ERR_NVS_NOT_FOUND) return Unknown;
+  if (err != ESP_OK) return Fault;
+  uint8_t value;
+  err = nvs_get_u8(handle, "stage", &value);
+  nvs_close(handle);
+  return err == ESP_OK && value >= Fresh && value <= Erasing ? Stage(value) : Fault;
+}
+
+static bool setStage(Stage value) {
+  nvs_handle_t handle;
+  if (nvs_open("mesh-store", NVS_READWRITE, &handle) != ESP_OK) return false;
+  bool ok = nvs_set_u8(handle, "stage", value) == ESP_OK && nvs_commit(handle) == ESP_OK;
+  nvs_close(handle);
+  stage = readStage();
+  return ok && stage == value;
+}
+
+bool canProvision() { return stage == Fresh && SPIFFS.totalBytes() && !SPIFFS.usedBytes(); }
+const uint8_t* verifiedKey() { return verified ? publicKey : nullptr; }
+
+bool identityReady(const uint8_t* key) {
+  if (stage != Used && ((stage != Fresh && stage != Unknown) || !setStage(Used))) return false;
+  memcpy(publicKey, key, sizeof(publicKey));
+  verified = true;
+  return true;
+}
+
+static bool blank(const esp_partition_t* partition) {
+  if (!partition || !partition->size) return false;
+  uint8_t block[512];
+  for (size_t offset = 0; offset < partition->size; offset += sizeof(block)) {
+    const size_t bytes = min<size_t>(sizeof(block), partition->size - offset);
+    if (esp_partition_read(partition, offset, block, bytes) != ESP_OK) return false;
+    for (size_t i = 0; i < bytes; ++i) if (block[i] != 0xff) return false;
+  }
+  return true;
+}
+
+static bool clearFilesystem() {
+  radio_driver.disableTx();
+  verified = false;
+  if (!setStage(Erasing)) return false;
+  SPIFFS.end();
+  return SPIFFS.format() && SPIFFS.begin(false) && SPIFFS.totalBytes() && !SPIFFS.usedBytes();
+}
+
+bool eraseServerStorage() {
+  return clearFilesystem() && setStage(Fresh);
+}
+
+bool eraseStorage(bool rebuild) {
+  if (!clearFilesystem()) return false;
+  const auto* nvs = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "nvs");
+  if (nvs_flash_erase() != ESP_OK || !blank(nvs) || nvs_flash_init() != ESP_OK) return false;
+  return setStage(rebuild ? Used : Fresh);
+}
+
+[[noreturn]] void recovery() {
+  radio_driver.disableTx();
+  SerialCommandReader reader;
+  char line[40];
+  for (;;) {
+    if (reader.read(Serial, line) && !strcmp(line, "erase m7 storage confirm")) {
+      if (eraseStorage()) ESP.restart();
+      Serial.println("Erase incomplete. TX off.");
+    }
+    delay(10);
+  }
+}
+}
+
+void mountM7Filesystem() {
+  using namespace m7;
+  stage = readStage();
+  if (stage != Fault && stage != Erasing) {
+    if (SPIFFS.begin(false)) return;
+    const auto* partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+                                                     ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
+    if (stage == Unknown && blank(partition) && SPIFFS.begin(true) && setStage(Fresh)) return;
+  }
+  Serial.println("Storage unavailable. TX off. Back up flash before recovery.");
+  recovery();
+}

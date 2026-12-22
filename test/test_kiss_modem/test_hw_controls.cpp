@@ -64,7 +64,8 @@ public:
 
 class AgcRadio : public mesh::Radio {
 public:
-  bool startSendRaw(const uint8_t*, uint16_t) override { return true; }
+  int starts = 0;
+  bool startSendRaw(const uint8_t*, uint16_t) override { ++starts; return true; }
   bool isSendComplete() override { return send_complete; }
   void resetAGC() override { agc_resets++; }
 
@@ -167,6 +168,24 @@ protected:
     ASSERT_TRUE(modem.isActuallyTransmitting());
   }
 };
+
+TEST_F(KissHwControlTest, DisabledDataAndCancelledDelayNeverEscape) {
+  radio.permitted = false;
+  serial.pushRx({KISS_FEND, KISS_CMD_DATA, 0x42, KISS_FEND});
+  modem.loop();
+  EXPECT_EQ(serial.takeHardwareFrames(), (std::vector<std::vector<uint8_t>>{{HW_RESP_TX_DONE, 0}}));
+  EXPECT_EQ(hw1({HW_CMD_LORA_TX}), (std::vector<uint8_t>{HW_RESP(HW_CMD_LORA_TX), 0}));
+  radio.permitted = true;
+  serial.pushRx({KISS_FEND, KISS_CMD_DATA, 0x42, KISS_FEND});
+  modem.loop();
+  radio.permitted = false;
+  modem.loop();
+  radio.permitted = true;
+  for (int i = 0; i < 6; ++i) advance(10000);
+  EXPECT_EQ(radio.starts, 0);
+  startTxAndHold();
+  EXPECT_EQ(radio.starts, 1);
+}
 
 bool g_rx_boost = false;
 bool g_rx_boost_set_ok = true;
@@ -544,3 +563,66 @@ TEST_F(KissRxBoostTest, SetWhileHostOutputBackedUpIsRejected) {
 }
 
 }  // namespace
+
+TEST_F(KissHwControlTest, PermissionRepliesUnderBackpressure) {
+  using Bytes = std::vector<uint8_t>;
+  static AgcRadio* driver;
+  static bool saved, refuse;
+  static int writes;
+  driver = &radio;
+  saved = refuse = radio.permitted = false;
+  writes = 0;
+  modem.setProvisioning({450125000, 125000, 8, 7, 3}, [](const RadioConfig&, bool enable) -> uint8_t {
+    ++writes;
+    driver->permitted = false;
+    if (refuse) return HW_ERR_STORAGE;
+    saved = driver->permitted = enable;
+    return 0;
+  }, false);
+  modem.setTxPowerCallback([](uint8_t) {});
+  const Bytes confirm{HW_CMD_LORA_TX, 'c','o','n','f','i','r','m'};
+  const Bytes off{HW_CMD_LORA_TX, 'o','f','f'};
+  auto congest = [&]() {
+    serial.blocked = true;
+    uint8_t data = 7;
+    modem.onPacketReceived(0, 0, &data, 1);
+  };
+  auto drain = [&]() {
+    serial.blocked = false;
+    modem.loop();
+    modem.loop();
+    return serial.takeHardwareFrames();
+  };
+
+  EXPECT_EQ(hw1({HW_CMD_SET_TX_POWER, 4}), Bytes{HW_RESP_OK});
+  congest();
+  EXPECT_TRUE(hw(confirm).empty());
+  EXPECT_FALSE(saved || radio.permitted);
+  EXPECT_EQ(writes, 0);
+  EXPECT_EQ(drain(), (std::vector<Bytes>{{HW_RESP_RX_META, 0, 0}, {HW_RESP_ERROR, HW_ERR_TX_BUSY}}));
+
+  for (bool fail : {false, true}) {
+    ASSERT_EQ(hw1(confirm), (Bytes{HW_RESP(HW_CMD_LORA_TX), 1}));
+    ASSERT_TRUE(saved && radio.permitted);
+    const int before = writes;
+    EXPECT_EQ(hw1({HW_CMD_SET_TX_POWER, 4}), Bytes{HW_RESP_OK});
+    EXPECT_EQ(writes, before);
+    refuse = fail;
+    congest();
+    EXPECT_TRUE(hw(off).empty());
+    EXPECT_FALSE(radio.permitted);
+    EXPECT_EQ(saved, fail);
+    const Bytes result = fail ? Bytes{HW_RESP_ERROR, HW_ERR_STORAGE} : Bytes{HW_RESP(HW_CMD_LORA_TX), 0};
+    EXPECT_EQ(drain(), (std::vector<Bytes>{{HW_RESP_RX_META, 0, 0}, result}));
+  }
+  congest();
+  EXPECT_TRUE(hw({HW_CMD_SET_TX_POWER, 5}).empty());
+  EXPECT_FALSE(radio.permitted);
+  EXPECT_TRUE(saved);
+  EXPECT_EQ(drain(), (std::vector<Bytes>{{HW_RESP_RX_META, 0, 0}, {HW_RESP_ERROR, HW_ERR_STORAGE}}));
+  EXPECT_EQ(hw1({HW_CMD_GET_TX_POWER}), (Bytes{HW_RESP(HW_CMD_GET_TX_POWER), 4}));
+  refuse = false;
+  EXPECT_EQ(hw1({HW_CMD_SET_TX_POWER, 5}), Bytes{HW_RESP_OK});
+  EXPECT_FALSE(saved || radio.permitted);
+  EXPECT_EQ(radio.starts, 0);
+}

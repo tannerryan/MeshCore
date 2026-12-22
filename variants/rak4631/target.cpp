@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <Adafruit_nRFCrypto.h>
 #include "target.h"
 #include <helpers/ArduinoHelpers.h>
 
@@ -43,12 +44,25 @@ AutoDiscoverRTCClock rtc_clock(fallback_clock);
   EnvironmentSensorManager sensors;
 #endif
 
-bool radio_init() {
+void radio_init() {
   rtc_clock.begin(Wire);
-  return radio.std_init(&SPI);
+  while (!radio.std_init(&SPI)) {
+    radio_driver.recordInitFailure();
+    delay(30000);
+  }
+  radio_driver.recordInitSuccess();
 }
 
 mesh::LocalIdentity radio_new_identity() {
-  RadioNoiseListener rng(radio);
-  return mesh::LocalIdentity(&rng);  // create new random identity
+  struct HardwareRandom final : mesh::RNG {
+    void random(uint8_t* dest, size_t size) override {
+      for (int attempt = 0; attempt < 3; ++attempt) {
+        if (nRFCrypto.Random.generate(dest, static_cast<uint16_t>(size))) return;
+        delay(10);
+      }
+      Serial.println("Identity generation failed: hardware entropy unavailable");
+      for (;;) delay(1000);
+    }
+  } rng;
+  return mesh::LocalIdentity(&rng);
 }

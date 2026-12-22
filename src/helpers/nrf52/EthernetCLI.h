@@ -1,157 +1,225 @@
 #pragma once
 
 #ifdef ETHERNET_ENABLED
-
 #include <Arduino.h>
 #include <SPI.h>
-#include <RAK13800_W5100S.h>
+#include "EthernetListener.h"
+#include <helpers/LocalListener.h>
+#include <atomic>
+#include <helpers/SerialCommandReader.h>
 #include <helpers/nrf52/EthernetMac.h>
 
-#define PIN_SPI1_MISO (29)
-#define PIN_SPI1_MOSI (30)
-#define PIN_SPI1_SCK  (3)
-
-static SPIClass ETHERNET_SPI_PORT(NRF_SPIM1, PIN_SPI1_MISO, PIN_SPI1_SCK, PIN_SPI1_MOSI);
-
-#define PIN_ETHERNET_POWER_EN  WB_IO2
-#define PIN_ETHERNET_RESET 21
-#define PIN_ETHERNET_SS    26
-
 #ifndef ETHERNET_TCP_PORT
-  #define ETHERNET_TCP_PORT 23  // telnet port for CLI access
+#define ETHERNET_TCP_PORT 23
 #endif
 
 #ifndef ETHERNET_CLI_BANNER
-  #define ETHERNET_CLI_BANNER "MeshCore CLI"
+#define ETHERNET_CLI_BANNER "MeshCore CLI"
 #endif
 
-#define ETHERNET_RETRY_INTERVAL_MS 30000
+namespace {
+constexpr uint32_t EthernetRetryIntervalMs = 30000;
+constexpr uint32_t EthernetCheckIntervalMs = 1000;
+constexpr uint32_t EthernetAuthTimeoutMs = 15000;
+constexpr size_t EthernetTextSize = 160;
 
-static EthernetServer ethernet_server(ETHERNET_TCP_PORT);
-static EthernetClient ethernet_client;
-static volatile bool ethernet_running = false;
+struct EthernetMessage {
+  uint32_t session;
+  char text[EthernetTextSize];
+};
 
-// FreeRTOS task: handles hw init, DHCP, and retries in the background
-static void ethernet_task(void* param) {
-  (void)param;
+std::atomic<bool> ethernetEnabled{false};
+std::atomic<uint32_t> ethernetAddress{0};
+std::atomic<uint32_t> ethernetSession{0};
+QueueHandle_t ethernetCommands;
+QueueHandle_t ethernetReplies;
+uint32_t ethernetReplySession;
+char ethernetAdminPassword[16];
+uint32_t ethernetPasswordGeneration;
+SPIClass ethernetSpi(NRF_SPIM1, 29, 3, 30);
 
-  Serial.println("ETH: Initializing hardware");
-  // WB_IO2 (power enable) is already driven HIGH by early constructor
-  // in RAK4631Board.cpp to support POE boot.
-  // Skip hardware reset — the W5100S comes out of power-on reset cleanly,
-  // and toggling reset kills the PHY link which breaks POE power.
-  pinMode(PIN_ETHERNET_RESET, OUTPUT);
-  digitalWrite(PIN_ETHERNET_RESET, HIGH);
+void ethernet_set_password(const char* password) {
+  taskENTER_CRITICAL();
+  if (strncmp(ethernetAdminPassword, password, sizeof(ethernetAdminPassword) - 1) != 0) {
+    strncpy(ethernetAdminPassword, password, sizeof(ethernetAdminPassword) - 1);
+    ++ethernetPasswordGeneration;
+    ethernetSession.store(0);
+  }
+  taskEXIT_CRITICAL();
+}
 
-  ETHERNET_SPI_PORT.begin();
-  Ethernet.init(ETHERNET_SPI_PORT, PIN_ETHERNET_SS);
+void ethernet_enable(bool on) {
+  taskENTER_CRITICAL();
+  ethernetEnabled.store(on);
+  ++ethernetPasswordGeneration;
+  ethernetSession.store(0);
+  taskEXIT_CRITICAL();
+}
 
+bool ethernet_local(const char* command, char* reply, const char* role) {
+  if (!strcmp(command, "get eth.console")) {
+    strcpy(reply, ethernetEnabled.load() ? "> on" : "> off");
+    return true;
+  }
+  if (strcmp(command, "set eth.console on") && strcmp(command, "set eth.console off")) return false;
+  const bool on = !strcmp(command, "set eth.console on");
+  ethernet_enable(false);
+  const bool saved = LocalListener("/admin", role).set(&InternalFS, on);
+  if (saved && on) ethernet_enable(true);
+  strcpy(reply, saved ? "OK" : "Error: console off locally, save failed. Check after reboot");
+  return true;
+}
+
+void ethernet_task(void*) {
+  // Leave W5100S reset deasserted. The board's early setup maintains PoE slot power.
+  pinMode(21, OUTPUT);
+  digitalWrite(21, HIGH);
+  ethernetSpi.begin();
+  Ethernet.init(ethernetSpi, 26);
   uint8_t mac[6];
   generateEthernetMac(mac);
-  Serial.printf("ETH: MAC: %02X:%02X:%02X:%02X:%02X:%02X\n",
-      mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
-  // Retry loop: keep trying until we get an IP
-  while (!ethernet_running) {
-    Serial.println("ETH: Attempting DHCP...");
+  EthernetServer server(ETHERNET_TCP_PORT);
+  uint32_t session = 0;
+  for (;;) {
     if (Ethernet.begin(mac, 10000, 2000) == 0) {
-      if (Ethernet.hardwareStatus() == EthernetNoHardware) {
-        Serial.println("ETH: Hardware not found, giving up");
-        vTaskDelete(NULL);
-        return;
-      }
-      if (Ethernet.linkStatus() == LinkOFF) {
-        Serial.println("ETH: Cable not connected, will retry");
-      } else {
-        Serial.println("ETH: DHCP failed, will retry");
-      }
-      vTaskDelay(pdMS_TO_TICKS(ETHERNET_RETRY_INTERVAL_MS));
+      vTaskDelay(pdMS_TO_TICKS(EthernetRetryIntervalMs));
       continue;
     }
 
-    IPAddress ip = Ethernet.localIP();
-    Serial.printf("ETH: IP: %u.%u.%u.%u\n", ip[0], ip[1], ip[2], ip[3]);
-    Serial.printf("ETH: Listening on TCP port %d\n", ETHERNET_TCP_PORT);
-    ethernet_server.begin();
-    ethernet_running = true;
-  }
+    ethernetAddress.store(static_cast<uint32_t>(Ethernet.localIP()));
+    bool listening = false;
+    EthernetClient client;
+    SerialCommandReader reader;
+    EthernetMessage command{};
+    bool authenticated = false;
+    uint32_t acceptedPasswordGeneration = 0;
+    uint32_t lastCheck = millis();
+    uint32_t acceptedAt = lastCheck;
+    for (;;) {
+      const uint32_t now = millis();
+      if (now - lastCheck >= EthernetCheckIntervalMs) {
+        lastCheck = now;
+        const int lease = Ethernet.maintain();
+        if (Ethernet.linkStatus() == LinkOFF || lease == 1 || lease == 3) break;
+        ethernetAddress.store(static_cast<uint32_t>(Ethernet.localIP()));
+      }
 
-  // DHCP succeeded, task is done
-  vTaskDelete(NULL);
-}
+      if (!ethernetEnabled.load()) {
+        if (client) client.stop();
+        if (listening) closeEthernetPort(ETHERNET_TCP_PORT);
+        listening = false;
+        vTaskDelay(pdMS_TO_TICKS(25));
+        continue;
+      }
+      listening = true;
+      taskENTER_CRITICAL();
+      const uint32_t passwordGeneration = ethernetPasswordGeneration;
+      const bool passwordSet = ethernetAdminPassword[0] != 0;
+      taskEXIT_CRITICAL();
 
-static void ethernet_start_task() {
-  xTaskCreate(ethernet_task, "eth_init", 1024, NULL, 1, NULL);
-}
+      if (client && (passwordGeneration != acceptedPasswordGeneration ||
+                     (!authenticated && now - acceptedAt >= EthernetAuthTimeoutMs))) {
+        client.stop();
+      }
+      if (!client || !client.connected()) {
+        ethernetSession.store(0);
+        if (client) client.stop();
+        client = server.accept();
+        if (client) {
+          if (++session == 0) ++session;
+          reader = SerialCommandReader{};
+          command = EthernetMessage{};
+          authenticated = false;
+          acceptedAt = now;
+          acceptedPasswordGeneration = passwordGeneration;
+          if (passwordSet) client.println(ETHERNET_CLI_BANNER " | auth <password>");
+          else client.stop();
+        }
+      }
 
-// Format ethernet status into reply buffer. Returns true if command was handled.
-static bool ethernet_handle_command(const char* command, char* reply) {
-  if (strcmp(command, "eth.status") == 0) {
-    if (!ethernet_running) {
-      strcpy(reply, "ETH: not connected");
-    } else {
-      IPAddress ip = Ethernet.localIP();
-      sprintf(reply, "ETH: %u.%u.%u.%u:%d", ip[0], ip[1], ip[2], ip[3], ETHERNET_TCP_PORT);
+      EthernetMessage reply;
+      if (xQueueReceive(ethernetReplies, &reply, 0) == pdTRUE &&
+          client && authenticated && reply.session == ethernetSession.load()) {
+        client.println(reply.text);
+      }
+
+      if (client && reader.read(client, command.text, authenticated)) {
+        if (!authenticated) {
+          taskENTER_CRITICAL();
+          authenticated = ethernetEnabled.load() && acceptedPasswordGeneration == ethernetPasswordGeneration &&
+                          ethernetAdminPassword[0] && strncmp(command.text, "auth ", 5) == 0 &&
+                          strcmp(command.text + 5, ethernetAdminPassword) == 0;
+          if (authenticated) ethernetSession.store(session);
+          taskEXIT_CRITICAL();
+          memset(command.text, 0, sizeof(command.text));
+          if (authenticated) {
+            client.println("OK");
+          } else {
+            client.stop();
+          }
+        } else {
+          command.session = session;
+          if (xQueueSend(ethernetCommands, &command, 0) != pdTRUE) client.println("Busy");
+        }
+      }
+
+      vTaskDelay(pdMS_TO_TICKS(25));
     }
-    return true;
-  }
-  return false;
-}
-
-// Check for new TCP client connections, replacing any existing connection.
-// Use accept() (not available()) so we only see newly-accepted sockets;
-// available() also returns existing connected sockets that have data, which
-// would force us to disambiguate every inbound packet from a real new client.
-static void ethernet_check_client() {
-  auto newClient = ethernet_server.accept();
-  if (newClient) {
-    if (ethernet_client) ethernet_client.stop();
-    ethernet_client = newClient;
-    IPAddress ip = ethernet_client.remoteIP();
-    Serial.printf("ETH: Client connected from %u.%u.%u.%u\n", ip[0], ip[1], ip[2], ip[3]);
-    ethernet_client.println(ETHERNET_CLI_BANNER);
+    client.stop();
+    if (listening) closeEthernetPort(ETHERNET_TCP_PORT);
+    ethernetSession.store(0);
+    ethernetAddress.store(0);
+    vTaskDelay(pdMS_TO_TICKS(EthernetRetryIntervalMs));
   }
 }
 
-// Call from loop() to maintain DHCP and check for new clients
-static void ethernet_loop_maintain() {
-  if (ethernet_running) {
-    ethernet_check_client();
-    Ethernet.maintain();
-  }
+void ethernet_start_task(const char* password, const char* role) {
+  ethernet_enable(LocalListener("/admin", role).enabled(&InternalFS));
+  ethernet_set_password(password);
+  ethernetCommands = xQueueCreate(2, sizeof(EthernetMessage));
+  ethernetReplies = xQueueCreate(2, sizeof(EthernetMessage));
+  if (ethernetCommands && ethernetReplies &&
+      xTaskCreate(ethernet_task, "eth_cli", 1024, nullptr, 1, nullptr) == pdPASS) return;
+
+  if (ethernetCommands) vQueueDelete(ethernetCommands);
+  if (ethernetReplies) vQueueDelete(ethernetReplies);
+  ethernetCommands = nullptr;
+  ethernetReplies = nullptr;
+  Serial.println("Ethernet CLI task allocation failed");
 }
 
-// Read a line from the Ethernet client into the command buffer.
-// Returns true when a complete line is ready to process (command is null-terminated).
-// The caller should process the command and then reset ethernet_command[0] = 0.
-static bool ethernet_read_line(char* ethernet_command, size_t buf_size) {
-  if (!ethernet_running || !ethernet_client || !ethernet_client.connected()) return false;
-
-  int elen = strlen(ethernet_command);
-  while (ethernet_client.available() && elen < (int)buf_size - 1) {
-    char c = ethernet_client.read();
-    if (c == '\n' && elen == 0) continue;  // ignore leading LF (from CR+LF)
-    if (c == '\r' || c == '\n') { ethernet_command[elen++] = '\r'; break; }
-    ethernet_command[elen++] = c;
-    ethernet_command[elen] = 0;
+bool ethernet_handle_command(const char* command, char* reply) {
+  if (strcmp(command, "eth.status") != 0) return false;
+  const uint32_t address = ethernetAddress.load();
+  if (address) {
+    const IPAddress ip(address);
+    snprintf(reply, 160, "ETH: %u.%u.%u.%u:%u", ip[0], ip[1], ip[2], ip[3], ETHERNET_TCP_PORT);
+  } else {
+    strcpy(reply, "ETH: not connected");
   }
-  if (elen == (int)buf_size - 1) {
-    ethernet_command[buf_size - 1] = '\r';
-  }
-
-  if (elen > 0 && ethernet_command[elen - 1] == '\r') {
-    ethernet_command[elen - 1] = 0;
-    ethernet_client.println();
-    return true;
-  }
-  return false;
+  return true;
 }
 
-// Send a reply to the Ethernet client
-static void ethernet_send_reply(const char* reply) {
-  if (reply[0]) {
-    ethernet_client.print("  -> "); ethernet_client.println(reply);
-  }
+bool ethernet_read_line(char* text, size_t capacity) {
+  if (!ethernetEnabled.load() || !ethernetCommands) return false;
+  EthernetMessage command;
+  if (xQueueReceive(ethernetCommands, &command, 0) != pdTRUE) return false;
+  if (command.session != ethernetSession.load()) return false;
+  const size_t length = strlen(command.text);
+  if (length >= capacity) return false;
+  memcpy(text, command.text, length + 1);
+  ethernetReplySession = command.session;
+  return true;
 }
 
-#endif // ETHERNET_ENABLED
+void ethernet_send_reply(const char* text) {
+  if (!ethernetReplies || !text[0]) return;
+  EthernetMessage reply{};
+  reply.session = ethernetReplySession;
+  snprintf(reply.text, sizeof(reply.text), "%s", text);
+  xQueueSend(ethernetReplies, &reply, 0);
+}
+
+}
+#endif

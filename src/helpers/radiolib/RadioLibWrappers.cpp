@@ -1,69 +1,181 @@
 
 #define RADIOLIB_STATIC_ONLY 1
+#include <helpers/MonotonicMillis.h>
 #include "RadioLibWrappers.h"
+#include <Arduino.h>
 
-#define STATE_IDLE       0
-#define STATE_RX         1
-#define STATE_TX_WAIT    3
-#define STATE_TX_DONE    4
-#define STATE_INT_READY 16
+namespace {
+enum class Mode { Idle, Rx, Tx };
+Mode mode = Mode::Idle;
+volatile bool irq_ready = false;
+volatile bool repliesEnabled = false;
+volatile bool localCompletion = true;
 
-#define NUM_NOISE_FLOOR_SAMPLES  64
-#define SAMPLING_THRESHOLD  14
+constexpr unsigned NoiseFloorSamples = 64;
+constexpr int NoiseFloorThreshold = 14;
+constexpr uint32_t RxRetryIntervalMs = 100;
+}
 
-static volatile uint8_t state = STATE_IDLE;
-
-// this function is called when a complete packet
-// is transmitted by the module
+// The radio shares its IRQ for receive and transmit completion.
 static
-#if defined(ESP8266) || defined(ESP32)
-  ICACHE_RAM_ATTR
+#ifdef ESP32
+  IRAM_ATTR
 #endif
-void setFlag(void) {
-  // we sent a packet, set the flag
-  state |= STATE_INT_READY;
+void setFlag() {
+  localCompletion = !repliesEnabled;
+  irq_ready = true;
+}
+
+void RadioLibWrapper::disableTx() {
+  repliesEnabled = false;
+  if (irq_ready) localCompletion = true;
+  restorePending = false;
+  setTxAllowed(false);
+}
+
+bool RadioLibWrapper::authorize(const LoRaProfile& p) {
+  if (!ready(p)) return false;
+  setTxAllowed(true);
+  repliesEnabled = txAllowed();
+  return repliesEnabled;
 }
 
 void RadioLibWrapper::begin() {
+  disableTx();
+  paramsValid = powerValid = paramsPending = powerPending = false;
+  mode = Mode::Idle;
+  localCompletion = true;
+  irq_ready = _board->getStartupReason() == BD_STARTUP_RX_PACKET;
+  _rx_start_failed = false;
   _radio->setPacketReceivedAction(setFlag);  // this is also SentComplete interrupt
-  _preamble_sf = getSpreadingFactor();
-  _radio->setPreambleLength(preambleLengthForSF(_preamble_sf)); // longer preamble for lower SF improves reliability
-  state = STATE_IDLE;
-
-  if (_board->getStartupReason() == BD_STARTUP_RX_PACKET) {  // received a LoRa packet (while in deep sleep)
-    setFlag(); // LoRa packet is already received
-  }
+  updatePreamble(getSpreadingFactor());
 
   _noise_floor = 0;
   _threshold = 0;
   _cad_enabled = false;
+  beginNoiseFloorCalibration();
+}
 
-  // start average out some samples
-  _num_floor_samples = 0;
-  _floor_sample_sum = 0;
+void RadioLibWrapper::recordInitFailure() {
+  pendingRecovery = Recovery::Startup;
+  ++failedRecoveries;
+}
+
+void RadioLibWrapper::recordRecoverySuccess() {
+  if (pendingRecovery == Recovery::None) return;
+  ++recoveries;
+  lastRecovery = pendingRecovery;
+  pendingRecovery = Recovery::None;
+}
+
+void RadioLibWrapper::recordInitSuccess() { recordRecoverySuccess(); }
+
+uint32_t RadioLibWrapper::receiverAgeSeconds(uint64_t now) const {
+  if (!hasValidRx) return 0;
+  const uint64_t seconds = (now >= lastValidRxMs ? now - lastValidRxMs : 0) / 1000;
+  return seconds > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(seconds);
+}
+
+void RadioLibWrapper::formatReceiverHealth(char* out, size_t size) const {
+  const char* reason = "none";
+  if (lastRecovery == Recovery::Startup) reason = "startup";
+  else if (lastRecovery == Recovery::ReceiveStart) reason = "rx-start";
+  else if (lastRecovery == Recovery::Header) reason = "header";
+  char age[12];
+  if (hasValidRx) snprintf(age, sizeof(age), "%lu", static_cast<unsigned long>(receiverAgeSeconds(arduinoUptimeMillis())));
+  else strcpy(age, "never");
+  snprintf(out, size, "> rx:%lu age_s:%s rec:%lu last:%s fail:%lu",
+           static_cast<unsigned long>(validRx), age, static_cast<unsigned long>(recoveries),
+           reason, static_cast<unsigned long>(failedRecoveries));
 }
 
 uint32_t RadioLibWrapper::getRngSeed() {
   return _radio->random(0x7FFFFFFF);
 }
 
+void RadioLibWrapper::configure(const LoRaProfile& p, bool restore) {
+  disableTx();
+  if (!p.valid()) return;
+  setParams(p.freq, p.bw, p.sf, p.cr);
+  setTxPower(p.power);
+  restorePending = restore;
+  finishRestore();
+}
+
+void RadioLibWrapper::finishRestore() {
+  if (!restorePending || paramsPending || powerPending) return;
+  restorePending = false;
+  authorize(applied);
+}
+
 void RadioLibWrapper::setTxPower(int8_t dbm) {
-#if defined(USE_LR2021)
-  idle();
-#endif
-  _radio->setOutputPower(dbm);
+  if (dbm != applied.power) disableTx();
+  applied.power = dbm;
+  if (mode == Mode::Tx) {
+    pendingPower = dbm;
+    powerPending = true;
+    return;
+  }
+  powerValid = _radio->setOutputPower(dbm) == RADIOLIB_ERR_NONE;
+  if (!powerValid) disableTx();
+  finishRestore();
+}
+
+void RadioLibWrapper::setParams(float freq, float bw, uint8_t sf, uint8_t cr) {
+  LoRaProfile next{freq, bw, sf, cr, applied.power};
+  checkProfile(next);
+  // Standby can complete a pending RX interrupt while the bus is busy.
+  if (mode != Mode::Tx && !irq_ready) _radio->standby();
+  if (mode == Mode::Tx || irq_ready) {
+    pendingParams = {freq, bw, sf, cr};
+    paramsPending = true;
+    return;
+  }
+  mode = Mode::Idle;
+  _rx_start_failed = false;
+  paramsPending = false;
+  paramsValid = LoRaProfile::validParams(freq, bw, sf, cr) && applyParams(freq, bw, sf, cr);
+  if (paramsValid) applied = next;
+  else disableTx();
+  finishRestore();
+  max_packet_airtime_ms = 0;
+}
+
+bool RadioLibWrapper::updatePreamble(uint8_t sf) {
+  _preamble_sf = sf;
+  max_packet_airtime_ms = 0;
+  if (_radio->setPreambleLength(preambleLengthForSF(sf)) == RADIOLIB_ERR_NONE) return true;
+  paramsValid = false;
+  disableTx();
+  return false;
+}
+
+void RadioLibWrapper::recoverHeaderError() {
+  if (mode != Mode::Rx || irq_ready) return;
+  _radio->standby();
+  if (irq_ready) return;
+  ++n_recv_errors;
+  mode = Mode::Idle;
+  pendingRecovery = Recovery::Header;
+  startRecv();
 }
 
 void RadioLibWrapper::idle() {
   _radio->standby();
-  state = STATE_IDLE;   // need another startReceive()
+  mode = Mode::Idle;
+  irq_ready = false;
+  _rx_start_failed = false;
+}
+
+void RadioLibWrapper::beginNoiseFloorCalibration() {
+  _num_floor_samples = 0;
+  _floor_sample_sum = 0;
 }
 
 void RadioLibWrapper::triggerNoiseFloorCalibrate(int threshold) {
   _threshold = threshold;
-  if (_num_floor_samples >= NUM_NOISE_FLOOR_SAMPLES) {  // ignore trigger if currently sampling
-    _num_floor_samples = 0;
-    _floor_sample_sum = 0;
+  if (_num_floor_samples >= NoiseFloorSamples) {
+    beginNoiseFloorCalibration();
   }
 }
 
@@ -73,34 +185,34 @@ void RadioLibWrapper::doResetAGC() {
 
 void RadioLibWrapper::resetAGC() {
   // make sure we're not mid-receive of packet!
-  if ((state & STATE_INT_READY) != 0 || isReceivingPacket()) return;
+  if (mode == Mode::Tx || irq_ready) return;
+  // Check again after the SPI query in case a packet just completed.
+  if (isReceivingPacket() || irq_ready) return;
 
   doResetAGC();
-  state = STATE_IDLE;   // trigger a startReceive()
+  max_packet_airtime_ms = 0;
+  mode = Mode::Idle;
+  _rx_start_failed = false;
 
   // Reset noise floor sampling so it reconverges from scratch.
   // Without this, a stuck _noise_floor of -120 makes the sampling threshold
   // too low (-106) to accept normal samples (~-105), self-reinforcing the
   // stuck value even after the receiver has recovered.
   _noise_floor = 0;
-  _num_floor_samples = 0;
-  _floor_sample_sum = 0;
+  beginNoiseFloorCalibration();
 }
 
 void RadioLibWrapper::loop() {
-  if (state == STATE_RX && _num_floor_samples < NUM_NOISE_FLOOR_SAMPLES) {
-    if (!isReceivingPacket()) {
-      int rssi = getCurrentRSSI();
-      if (rssi < _noise_floor + SAMPLING_THRESHOLD) {  // only consider samples below current floor + sampling THRESHOLD
-        _num_floor_samples++;
-        _floor_sample_sum += rssi;
-      }
+  if (mode == Mode::Rx && !irq_ready && _num_floor_samples < NoiseFloorSamples) {
+    if (isReceivingPacket() || irq_ready) return;
+    const int rssi = getCurrentRSSI();
+    if (rssi < _noise_floor + NoiseFloorThreshold) {
+      ++_num_floor_samples;
+      _floor_sample_sum += rssi;
     }
-  } else if (_num_floor_samples >= NUM_NOISE_FLOOR_SAMPLES && _floor_sample_sum != 0) {
-    _noise_floor = _floor_sample_sum / NUM_NOISE_FLOOR_SAMPLES;
-    if (_noise_floor < -120) {
-      _noise_floor = -120;    // clamp to lower bound of -120dBi
-    }
+  } else if (_num_floor_samples >= NoiseFloorSamples && _floor_sample_sum != 0) {
+    const int average = _floor_sample_sum / static_cast<int32_t>(NoiseFloorSamples);
+    _noise_floor = average < -120 ? -120 : average;
     _floor_sample_sum = 0;
 
     #ifdef MESH_DEBUG_NOISE_FLOOR
@@ -110,27 +222,40 @@ void RadioLibWrapper::loop() {
 }
 
 void RadioLibWrapper::startRecv() {
-  #if defined(USE_LR2021)
-  _radio->standby(); // without this LR2021 can throw -706 when calling startReceive after hardware CAD when side detectors are enabled
-  #endif
-  int err = _radio->startReceive();
-  if (err == RADIOLIB_ERR_NONE) {
-    state = STATE_RX;
-  } else {
+  if (_rx_start_failed && static_cast<uint32_t>(arduinoMonotonicMillis() - _last_rx_failure_ms) < RxRetryIntervalMs) return;
+
+  // Clear the old completion flag before arming the radio. Its next IRQ can
+  // arrive before startReceive returns.
+  irq_ready = false;
+  mode = Mode::Rx;
+  const int err = _radio->startReceive();
+  _rx_start_failed = err != RADIOLIB_ERR_NONE;
+  if (_rx_start_failed) {
+    if (pendingRecovery == Recovery::None) pendingRecovery = Recovery::ReceiveStart;
+    ++failedRecoveries;
+    mode = Mode::Idle;
+    irq_ready = false;
+    max_packet_airtime_ms = 0;
+    _last_rx_failure_ms = arduinoMonotonicMillis();
     MESH_DEBUG_PRINTLN("RadioLibWrapper: error: startReceive(%d)", err);
-  }
+  } else recordRecoverySuccess();
 }
 
 bool RadioLibWrapper::isInRecvMode() const {
-  return (state & ~STATE_INT_READY) == STATE_RX;
+  return mode == Mode::Rx;
 }
 
 int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
+  if (mode == Mode::Tx) return 0;
+
   int len = 0;
-  if (state & STATE_INT_READY) {
+  if (irq_ready) {
+    rxLocalOnly = localCompletion;
+    irq_ready = false;
     len = _radio->getPacketLength();
     if (len > 0) {
-      if (len > sz) { len = sz; }
+      const bool complete = len <= sz;
+      if (!complete) len = sz;
       int err = _radio->readData(bytes, len);
       if (err == RADIOLIB_ERR_NONE && !lastRxHadCRC()) {
         err = RADIOLIB_ERR_LORA_HEADER_DAMAGED;  // header says no CRC, so the payload was never checked
@@ -141,38 +266,51 @@ int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
         n_recv_errors++;
       } else {
       //  Serial.print("  readData() -> "); Serial.println(len);
+#ifdef WITH_MQTT_OBSERVER
+        completed = applied;
+#endif
         n_recv++;
+        if (complete) {
+          ++validRx;
+          lastValidRxMs = arduinoUptimeMillis();
+          hasValidRx = true;
+        }
       }
     }
-    #if defined(USE_LR2021)
-    state = STATE_RX;     // LR2021 stays in Rx after readData, calling startReceive while still in Rx throws -706 errors
-    #else
-    state = STATE_IDLE;   // need another startReceive()
-    #endif
+    mode = Mode::Idle;
   }
 
-  if (state != STATE_RX) {
-    int err = _radio->startReceive();
-    if (err == RADIOLIB_ERR_NONE) {
-      state = STATE_RX;
-    } else {
-      MESH_DEBUG_PRINTLN("RadioLibWrapper: error: startReceive(%d)", err);
-    }
+  retunedAfterRx = len > 0 && paramsPending;
+  if (retunedAfterRx) previousRxTime = getEstAirtimeFor(len);
+  if (mode == Mode::Idle && paramsPending) {
+    setParams(pendingParams.frequency, pendingParams.bandwidth, pendingParams.sf, pendingParams.cr);
   }
+  if (mode == Mode::Idle && !irq_ready) startRecv();
   return len;
 }
 
 uint32_t RadioLibWrapper::getEstAirtimeFor(int len_bytes) {
-  return _radio->getTimeOnAir(len_bytes) / 1000;
+  if (len_bytes == MAX_TRANS_UNIT && max_packet_airtime_ms != 0) return max_packet_airtime_ms;
+
+  // The dispatcher checks the maximum frame against the duty-cycle budget.
+  // RadioLib can query the packet type over SPI to compute this estimate.
+  const uint32_t airtime_us = _radio->getTimeOnAir(len_bytes);
+  // RadioLib returns negative errors through its unsigned duration type.
+  if (!airtime_us || airtime_us >= 0x80000000UL) return 0;
+  const uint32_t airtime_ms = airtime_us < 1000 ? 1 : airtime_us / 1000;
+  if (len_bytes == MAX_TRANS_UNIT && !_rx_start_failed) {
+    max_packet_airtime_ms = airtime_ms;
+  }
+  return airtime_ms;
 }
 
 bool RadioLibWrapper::startSendRaw(const uint8_t* bytes, int len) {
+  if (!txAllowed() || paramsPending || powerPending || mode == Mode::Tx) return false;
   _board->onBeforeTransmit();
-  int err = _radio->startTransmit((uint8_t *) bytes, len);
-  if (err == RADIOLIB_ERR_NONE) {
-    state = STATE_TX_WAIT;
-    return true;
-  }
+  irq_ready = false;
+  mode = Mode::Tx;
+  const int err = _radio->startTransmit((uint8_t *) bytes, len);
+  if (err == RADIOLIB_ERR_NONE) return true;
   MESH_DEBUG_PRINTLN("RadioLibWrapper: error: startTransmit(%d)", err);
   idle();   // trigger another startRecv()
   _board->onAfterTransmit();
@@ -180,8 +318,11 @@ bool RadioLibWrapper::startSendRaw(const uint8_t* bytes, int len) {
 }
 
 bool RadioLibWrapper::isSendComplete() {
-  if (state & STATE_INT_READY) {
-    state = STATE_IDLE;
+  if (mode == Mode::Tx && irq_ready) {
+    irq_ready = false;
+#ifdef WITH_MQTT_OBSERVER
+    completed = applied;
+#endif
     n_sent++;
     return true;
   }
@@ -191,7 +332,17 @@ bool RadioLibWrapper::isSendComplete() {
 void RadioLibWrapper::onSendFinished() {
   _radio->finishTransmit();
   _board->onAfterTransmit();
-  state = STATE_IDLE;
+  mode = Mode::Idle;
+  irq_ready = false;
+  _rx_start_failed = false;
+  if (paramsPending) {
+    paramsPending = false;
+    setParams(pendingParams.frequency, pendingParams.bandwidth, pendingParams.sf, pendingParams.cr);
+  }
+  if (powerPending) {
+    powerPending = false;
+    setTxPower(pendingPower);
+  }
 }
 
 int16_t RadioLibWrapper::performChannelScan() {
@@ -201,19 +352,24 @@ int16_t RadioLibWrapper::performChannelScan() {
 bool RadioLibWrapper::isChannelActive() {
   // int.thresh: RSSI-based interference detection (relative to noise floor)
   if (_threshold != 0 && getCurrentRSSI() > _noise_floor + _threshold) return true;
+  if (irq_ready) return true;
 
   // cad: hardware channel activity detection
   if (_cad_enabled) {
     int16_t result = performChannelScan();
-    // scanChannel() triggers DIO interrupt (CAD done) which sets STATE_INT_READY
-    // via setFlag() ISR. Clear it before restarting RX so recvRaw() doesn't
-    // try to read a non-existent packet and count a spurious recv error.
-    state = STATE_IDLE;
+    // Discard the CAD completion IRQ before restarting RX.
+    mode = Mode::Idle;
+    irq_ready = false;
     startRecv();
-    if (result != RADIOLIB_CHANNEL_FREE) return true;
+    if (irq_ready || result != RADIOLIB_CHANNEL_FREE) return true;
   }
 
   return false;
+}
+
+bool RadioLibWrapper::isReceiving() {
+  if (mode == Mode::Tx || irq_ready) return true;
+  return isReceivingPacket() || irq_ready || isChannelActive();
 }
 
 float RadioLibWrapper::getLastRSSI() const {
@@ -234,7 +390,7 @@ static float snr_threshold[] = {
 };
 
 float RadioLibWrapper::packetScoreInt(float snr, int sf, int packet_len) {
-  if (sf < 7) return 0.0f;
+  if (sf < 7 || sf > 12) return 0.0f;
 
   if (snr < snr_threshold[sf - 7]) return 0.0f;    // Below threshold, no chance of success
 
@@ -245,6 +401,7 @@ float RadioLibWrapper::packetScoreInt(float snr, int sf, int packet_len) {
 }
 
 PacketMillis RadioLibWrapper::calcMaxPacketMillis(uint8_t sf, float bw, uint8_t cr, uint8_t preambleSymbols) {
+  if (sf > 12 || !(bw > 0)) return {4000, 4000};
   // based on RadioLib's calculateTimeOnAir()
   uint32_t tsym_us = ((uint32_t)10000 << sf) / (bw * 10);
   uint32_t sfCoeff1_x4 = (sf == 5 || sf == 6) ? 25 : 17; // 6.25 : 4.25, semtech magic numbers to account for sync word + sfd
@@ -255,7 +412,7 @@ PacketMillis RadioLibWrapper::calcMaxPacketMillis(uint8_t sf, float bw, uint8_t 
   // airtime for max packet at current radio settings
   uint32_t total_us   = _radio->getTimeOnAir(MAX_TRANS_UNIT);
   // airtime for payload only (no preamble, header or SOF)
-  uint32_t payload_us = total_us > preamble_us ? total_us - preamble_us : 4000 - preamble_us; // fallback to 4 secs at worst case
+  uint32_t payload_us = total_us > preamble_us ? total_us - preamble_us : 4000000;
   // rescale payload_us for max possible CR
   if (cr >= 5 && cr < 8) { payload_us = (payload_us * 8) / cr; }
 

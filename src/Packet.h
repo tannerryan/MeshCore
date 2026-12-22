@@ -40,7 +40,11 @@ namespace mesh {
  * \brief  The fundamental transmission unit.
 */
 class Packet {
+  bool decode(const uint8_t src[], size_t len, bool from_radio);
+
 public:
+  static constexpr uint8_t MAX_PATH_HASH_COUNT = 63;
+
   Packet();
 
   uint8_t header;
@@ -49,6 +53,7 @@ public:
   uint8_t path[MAX_PATH_SIZE];
   uint8_t payload[MAX_PACKET_PAYLOAD];
   int8_t _snr;
+  bool _localOnly = false;  // RX metadata, never serialized
 
   /**
    * \brief calculate the hash of payload + type
@@ -77,10 +82,11 @@ public:
   uint8_t getPayloadVer() const { return (header >> PH_VER_SHIFT) & PH_VER_MASK; }
 
   uint8_t getPathHashSize() const { return (path_len >> 6) + 1; }
-  uint8_t getPathHashCount() const { return path_len & 63; }
-  uint8_t getPathByteLen() const { return getPathHashCount() * getPathHashSize(); }
-  void setPathHashCount(uint8_t n) { path_len &= ~63; path_len |= n; }
-  void setPathHashSizeAndCount(uint8_t sz, uint8_t n) { path_len = ((sz - 1) << 6) | (n & 63); }
+  uint8_t getPathHashCount() const { return path_len & MAX_PATH_HASH_COUNT; }
+  uint8_t getPathByteLen() const { return getPathByteLen(path_len); }
+  static uint8_t getPathByteLen(uint8_t path_len) { return (path_len & MAX_PATH_HASH_COUNT) * ((path_len >> 6) + 1); }
+  void setPathHashCount(uint8_t n) { path_len = (path_len & ~MAX_PATH_HASH_COUNT) | (n & MAX_PATH_HASH_COUNT); }
+  void setPathHashSizeAndCount(uint8_t sz, uint8_t n) { path_len = ((sz - 1) << 6) | (n & MAX_PATH_HASH_COUNT); }
 
   static uint8_t copyPath(uint8_t* dest, const uint8_t* src, uint8_t path_len);  // returns path_len
   static size_t writePath(uint8_t* dest, const uint8_t* src, uint8_t path_len);  // returns byte length written
@@ -98,8 +104,8 @@ public:
 
   /**
    * \brief  save entire packet as a blob
-   * \param dest  (OUT) destination buffer (assumed to be MAX_MTU_SIZE)
-   * \returns  the packet length
+   * \param dest  (OUT) destination buffer (assumed to hold getRawLength() bytes)
+   * \returns  the packet length, or zero if the packet cannot be encoded
    */
   uint8_t writeTo(uint8_t dest[]) const;
 
@@ -108,7 +114,10 @@ public:
    * \param  src  (IN) buffer containing blob
    * \param  len  the packet length (as returned by writeTo())
    */
-  bool readFrom(const uint8_t src[], uint8_t len);
+  bool readFrom(const uint8_t src[], size_t len);
+
+  // RF framing permits empty payloads and requires a supported payload version.
+  bool readFromRadio(const uint8_t src[], size_t len);
 };
 
 }

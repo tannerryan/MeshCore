@@ -3,19 +3,6 @@
 #include <Arduino.h>
 #include <NonBlockingRtttl.h>
 
-/* class abstracts underlying RTTTL library 
-
-    Just a simple implementation to start.  At the moment use same
-    melody for message and discovery
-    Suggest enum type for different sounds
-    - on message
-    - on discovery
-
-    TODO
-    - make message ring tone configurable
-
-*/
-
 class genericBuzzer
 {
     public:
@@ -29,7 +16,7 @@ class genericBuzzer
         bool isQuiet();  // get buzzer state on/off
 
     private:
-        // gemini's picks:
+
         const char *startup_song = "Startup:d=4,o=5,b=160:16c6,16e6,8g6";
         const char *shutdown_song = "Shutdown:d=4,o=5,b=100:8g5,16e5,16c5";
 

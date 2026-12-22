@@ -40,7 +40,7 @@ public:
 
   #ifdef P_LORA_TX_LED
     pinMode(P_LORA_TX_LED, OUTPUT);
-    digitalWrite(P_LORA_TX_LED, LOW);
+    digitalWrite(P_LORA_TX_LED, HIGH);
   #endif
 
   #if defined(PIN_BOARD_SDA) && defined(PIN_BOARD_SCL)
@@ -56,14 +56,14 @@ public:
 
   // Temperature from ESP32 MCU
   float getMCUTemperature() override {
-    uint32_t raw = 0;
+    float raw = 0;
 
     // To get and average the temperature so it is more accurate, especially in low temperature
     for (int i = 0; i < 4; i++) {
       raw += temperatureRead();
     }
 
-    return raw / 4;
+    return raw / 4.0f;
   }
 
   virtual void powerOff() override;
@@ -78,7 +78,7 @@ public:
   void sleep(uint32_t secs) override {
     // Skip if not allow to sleep
     if (inhibit_sleep) {
-      delay(1); // Give MCU to OTA to run
+      delay(1);
       return;
     }
 
@@ -123,19 +123,10 @@ public:
 
 #if defined(P_LORA_TX_LED)
   void onBeforeTransmit() override {
-    digitalWrite(P_LORA_TX_LED, HIGH);   // turn TX LED on
+    digitalWrite(P_LORA_TX_LED, LOW);
   }
   void onAfterTransmit() override {
-    digitalWrite(P_LORA_TX_LED, LOW);   // turn TX LED off
-  }
-#elif defined(P_LORA_TX_NEOPIXEL_LED)
-  #define NEOPIXEL_BRIGHTNESS    64  // white brightness (max 255)
-
-  void onBeforeTransmit() override {
-    neopixelWrite(P_LORA_TX_NEOPIXEL_LED, NEOPIXEL_BRIGHTNESS, NEOPIXEL_BRIGHTNESS, NEOPIXEL_BRIGHTNESS);   // turn TX neopixel on (White)
-  }
-  void onAfterTransmit() override {
-    neopixelWrite(P_LORA_TX_NEOPIXEL_LED, 0, 0, 0);   // turn TX neopixel off
+    digitalWrite(P_LORA_TX_LED, HIGH);
   }
 #endif
 
@@ -163,7 +154,6 @@ public:
     esp_restart();
   }
 
-  bool startOTAUpdate(const char* id, char reply[]) override;
 
   void setInhibitSleep(bool inhibit) {
     inhibit_sleep = inhibit;

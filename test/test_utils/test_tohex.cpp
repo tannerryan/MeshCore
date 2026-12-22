@@ -1,9 +1,16 @@
 #include <gtest/gtest.h>
 #include "Utils.h"
+#include "helpers/TxtDataHelpers.h"
 
 using namespace mesh;
 
 #define HEX_BUFFER_SIZE(input) (sizeof(input) * 2 + 1)
+
+TEST(RadioReadback, PreservesFractionAtSubGhzFrequencies) {
+    EXPECT_STREQ("800.5250244", StrHelper::ftoa(800.525f));
+    EXPECT_STREQ("915.5", StrHelper::ftoa(915.5f));
+    EXPECT_STREQ("-120.25", StrHelper::ftoa(-120.25f));
+}
 
 TEST(UtilsToHex, ConvertSingleByte) {
     uint8_t input[] = {0xAB};

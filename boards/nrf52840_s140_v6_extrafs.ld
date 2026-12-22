@@ -5,7 +5,7 @@ GROUP(-lgcc -lc -lnosys)
 
 MEMORY
 {
-  FLASH (rx)     : ORIGIN = 0x26000, LENGTH = 0xD4000 - 0x26000
+  FLASH (rx)     : ORIGIN = 0x26000, LENGTH = 0xB5000 - 0x26000
 
   /* SRAM required by Softdevice depend on
    * - Attribute Table Size (Number of Services and Characteristics)
@@ -36,3 +36,4 @@ SECTIONS
 } INSERT AFTER .data;
 
 INCLUDE "nrf52_common.ld"
+ASSERT(LOADADDR(.data) + SIZEOF(.data) <= __flash_arduino_end, "M1 application overlaps storage")

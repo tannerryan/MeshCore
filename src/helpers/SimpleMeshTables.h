@@ -31,7 +31,11 @@ public:
   }
 #endif
 
-  bool wasSeen(const mesh::Packet* packet) override {
+  bool wasSeen(const mesh::Packet* packet) override { return lookup(packet, false); }
+  bool checkAndMark(const mesh::Packet* packet) override { return lookup(packet, true); }
+
+private:
+  bool lookup(const mesh::Packet* packet, bool remember) {
     uint8_t hash[MAX_HASH_SIZE];
     packet->calculatePacketHash(hash);
 
@@ -46,14 +50,20 @@ public:
         return true;
       }
     }
+    if (remember) insert(hash);
     return false;
   }
 
+  void insert(const uint8_t* hash) {
+    memcpy(&_hashes[_next_idx * MAX_HASH_SIZE], hash, MAX_HASH_SIZE);
+    _next_idx = (_next_idx + 1) % MAX_PACKET_HASHES;
+  }
+
+public:
   void markSeen(const mesh::Packet* packet) override {
     uint8_t hash[MAX_HASH_SIZE];
     packet->calculatePacketHash(hash);
-    memcpy(&_hashes[_next_idx * MAX_HASH_SIZE], hash, MAX_HASH_SIZE);
-    _next_idx = (_next_idx + 1) % MAX_PACKET_HASHES;
+    insert(hash);
   }
 
   void clear(const mesh::Packet* packet) override {

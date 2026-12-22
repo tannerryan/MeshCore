@@ -24,8 +24,7 @@ extern EnvironmentSensorManager sensors;
   extern UITask ui_task;
 #endif
 
-bool radio_init();
+void radio_init();
+void mountM7Filesystem();
+namespace m7 { bool eraseServerStorage(); }
 mesh::LocalIdentity radio_new_identity();
-
-
- 

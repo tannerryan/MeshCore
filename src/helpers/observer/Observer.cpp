@@ -1,0 +1,1073 @@
+#include "Observer.h"
+#include "ObserverConfig.h"
+#include "ObserverTlsTime.h"
+#include "ObserverWire.h"
+
+#include <Arduino.h>
+#include <Identity.h>
+#include <helpers/CommonCLI.h>
+#include <target.h>
+#include <Packet.h>
+#include <ThinkNodeM7Ethernet.h>
+#include <WiFi.h>
+#include <atomic>
+#include <esp_event.h>
+#include <esp_heap_caps.h>
+#include <esp_netif.h>
+#include <esp_timer.h>
+#include <mqtt_client.h>
+#include <mbedtls/platform_util.h>
+#include <mbedtls/ssl.h>
+#include <esp_sntp.h>
+#include <esp_transport_ws.h>
+#include <freertos/semphr.h>
+#include <lwip/dns.h>
+#include <new>
+#include <sys/time.h>
+
+// Arduino's WiFiClientSecure header shadows the ESP-IDF bundle header.
+// ESP-MQTT uses the default SDK bundle embedded by the pinned framework.
+extern "C" esp_err_t esp_crt_bundle_attach(void* config);
+extern "C" int esp_crt_verify_callback(void* ctx, mbedtls_x509_crt* cert, int depth, uint32_t* flags);
+
+// The pinned MQTT API does not expose the WebSocket handshake User-Agent.
+extern "C" esp_transport_handle_t __real_esp_transport_ws_init(esp_transport_handle_t parent);
+extern "C" esp_transport_handle_t __wrap_esp_transport_ws_init(esp_transport_handle_t parent) {
+  esp_transport_handle_t transport = __real_esp_transport_ws_init(parent);
+  if (transport) esp_transport_ws_set_user_agent(transport, "tannerryan/MeshCore");
+  return transport;
+}
+
+namespace observer {
+namespace {
+
+constexpr size_t QueueDepth = 8;
+constexpr size_t OutboxLimit = 8192;
+constexpr uint32_t MaxCaptureAgeMs = 45000;
+constexpr uint32_t StatusIntervalMs = 300000;
+constexpr uint32_t ConnectTimeoutMs = 16000;
+constexpr uint32_t EthernetWaitMs = 15000;
+constexpr uint32_t EthernetRetryMs = 30000;
+constexpr uint32_t MinTlsHeap = 48000;
+constexpr uint64_t EarliestTime = 1704067200;
+
+int verifyCertificate(void* ctx, mbedtls_x509_crt* cert, int depth, uint32_t* flags) {
+  const int result = esp_crt_verify_callback(ctx, cert, depth, flags);
+  if (result != 0) return result;
+  // The pinned Arduino-ESP32 SDK does not enable mbedTLS certificate date checks.
+  switch (certificateTime(time(nullptr), cert->valid_from, cert->valid_to)) {
+    case CertificateTime::Valid: return 0;
+    case CertificateTime::Future: *flags |= MBEDTLS_X509_BADCERT_FUTURE; return 0;
+    case CertificateTime::Expired: *flags |= MBEDTLS_X509_BADCERT_EXPIRED; return 0;
+    case CertificateTime::NoClock: return MBEDTLS_ERR_X509_FATAL_ERROR;
+  }
+  return MBEDTLS_ERR_X509_FATAL_ERROR;
+}
+
+esp_err_t attachVerifiedBundle(void* config) {
+  const esp_err_t result = esp_crt_bundle_attach(config);
+  if (result == ESP_OK) mbedtls_ssl_conf_verify(static_cast<mbedtls_ssl_config*>(config), verifyCertificate, nullptr);
+  return result;
+}
+
+enum Transport : uint8_t { NoLink, Ethernet, Wifi };
+enum Connection : uint8_t { Idle, Connecting, Connected, Failed };
+
+struct Broker {
+  QueueHandle_t queue = nullptr;
+  TaskHandle_t task = nullptr;
+  StaticSemaphore_t wakeStorage;
+  SemaphoreHandle_t wake = nullptr;
+  std::atomic<uint32_t> revision{0};
+  std::atomic<uint32_t> captureRevision{0};
+  std::atomic<Connection> connection{Idle};
+  std::atomic<uint32_t> attempts{0};
+  std::atomic<uint32_t> failures{0};
+  std::atomic<uint32_t> outageStart{0};
+  std::atomic<uint32_t> dropped{0};
+  std::atomic<uint32_t> published{0};
+  std::atomic<int> error{0};
+};
+
+struct BrokerSettings {
+  uint32_t captureRevision;
+  BrokerConfig config;
+  BrokerOptions options;
+  char region[sizeof(Config::region)];
+  char owner[sizeof(Config::owner)];
+  char email[sizeof(Config::email)];
+  char origin[sizeof(Options::origin)];
+  uint16_t neighborHours;
+  uint8_t statusMinutes;
+  uint8_t neighbors;
+};
+
+struct LinkSettings {
+  char ssid[sizeof(Config::wifiSsid)];
+  char password[sizeof(Config::wifiPassword)];
+  char ntp[sizeof(Config::ntp)];
+};
+
+Config* settings;
+Config runtime;
+Broker brokers[BrokerCount];
+mesh::LocalIdentity identity;
+char deviceKey[PublicKeyTextSize];
+char origin[32];
+char radioDescription[64];
+TaskHandle_t networkTask;
+std::atomic<QueueHandle_t> neighborQueue{nullptr};
+std::atomic<uint32_t> neighborRequest{0};
+std::atomic<uint32_t> retiredSlots{0};
+NeighborSnapshot neighbors{};
+portMUX_TYPE neighborLock = portMUX_INITIALIZER_UNLOCKED;
+uint8_t activeSlots;
+bool captureNeighbors;
+bool running;
+bool canStart;
+std::atomic<bool> linkEnabled{false};
+std::atomic<uint32_t> linkRevision{0};
+std::atomic<bool> ethAddress{false};
+std::atomic<bool> wifiAddress{false};
+std::atomic<bool> clockReady{false};
+std::atomic<Transport> transport{NoLink};
+std::atomic<uint32_t> routeGeneration{0};
+std::atomic<uint32_t> resolverRevision{0};
+std::atomic<uint32_t> snapshotRequests{0};
+NodeStatus radioStats{};
+uint32_t configuredSlots;
+std::atomic_flag handshake = ATOMIC_FLAG_INIT;
+portMUX_TYPE radioLock = portMUX_INITIALIZER_UNLOCKED;
+portMUX_TYPE settingsLock = portMUX_INITIALIZER_UNLOCKED;
+bool repeatEnabled;
+
+void getBrokerSettings(size_t index, BrokerSettings& target) {
+  portENTER_CRITICAL(&settingsLock);
+  target.captureRevision = brokers[index].captureRevision.load();
+  target.config = runtime.brokers[index];
+  target.options = runtime.options.slots[index];
+  memcpy(target.region, runtime.region, sizeof(target.region));
+  memcpy(target.owner, runtime.owner, sizeof(target.owner));
+  memcpy(target.email, runtime.email, sizeof(target.email));
+  memcpy(target.origin, runtime.options.origin, sizeof(target.origin));
+  target.neighborHours = runtime.options.neighborHours;
+  target.statusMinutes = runtime.options.statusMinutes;
+  target.neighbors = runtime.options.neighbors;
+  portEXIT_CRITICAL(&settingsLock);
+}
+
+void getLinkSettings(LinkSettings& target) {
+  portENTER_CRITICAL(&settingsLock);
+  memcpy(target.ssid, runtime.wifiSsid, sizeof(target.ssid));
+  memcpy(target.password, runtime.wifiPassword, sizeof(target.password));
+  memcpy(target.ntp, runtime.ntp, sizeof(target.ntp));
+  portEXIT_CRITICAL(&settingsLock);
+}
+
+// The pinned ESP-IDF uses a shared DNS resolver across both interfaces.
+// Keep the most recently offered resolver list for each DHCP link.
+struct ResolverList {
+  ip_addr_t servers[DNS_MAX_SERVERS];
+  bool valid;
+};
+ResolverList ethernetDns{}, wifiDns{};
+
+esp_err_t recordResolver(void* arg) {
+  auto& list = *static_cast<ResolverList*>(arg);
+  list.valid = false;
+  for (unsigned i = 0; i < DNS_MAX_SERVERS; ++i) {
+    const ip_addr_t* server = dns_getserver(i);
+    list.servers[i] = server ? *server : *IP_ADDR_ANY;
+    list.valid |= !ip_addr_isany_val(list.servers[i]);
+  }
+  return ESP_OK;
+}
+
+esp_err_t selectResolver(void* arg) {
+  const auto& list = *static_cast<ResolverList*>(arg);
+  if (list.valid) {
+    for (unsigned i = 0; i < DNS_MAX_SERVERS; ++i) dns_setserver(i, &list.servers[i]);
+  }
+  return ESP_OK;
+}
+
+bool reached(uint32_t now, uint32_t deadline) {
+  return static_cast<int32_t>(now - deadline) >= 0;
+}
+
+void wakeBrokers() {
+  for (Broker& broker : brokers) {
+    xSemaphoreGive(broker.wake);
+  }
+}
+
+void setTransport(Transport next) {
+  if (transport.exchange(next) != next) {
+    ++routeGeneration;
+    wakeBrokers();
+  }
+}
+
+void timeSynchronized(struct timeval*) {
+  clockReady.store(true);
+  wakeBrokers();
+}
+
+uint64_t wallClockMs() {
+  timeval now{};
+  gettimeofday(&now, nullptr);
+  return static_cast<uint64_t>(now.tv_sec) * 1000 + now.tv_usec / 1000;
+}
+
+void linkEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+  switch (event) {
+    case ARDUINO_EVENT_ETH_GOT_IP:
+      esp_netif_tcpip_exec(recordResolver, &ethernetDns);
+      ++resolverRevision;
+      if (ethAddress.exchange(true) && info.got_ip.ip_changed && transport.load() == Ethernet) {
+        ++routeGeneration;
+        wakeBrokers();
+      }
+      break;
+    case ARDUINO_EVENT_ETH_DISCONNECTED:
+    case ARDUINO_EVENT_ETH_STOP: ethAddress.store(false); break;
+    case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+      esp_netif_tcpip_exec(recordResolver, &wifiDns);
+      ++resolverRevision;
+      if (wifiAddress.exchange(true) && info.got_ip.ip_changed && transport.load() == Wifi) {
+        ++routeGeneration;
+        wakeBrokers();
+      }
+      break;
+    case ARDUINO_EVENT_WIFI_STA_LOST_IP:
+    case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+    case ARDUINO_EVENT_WIFI_STA_STOP: wifiAddress.store(false); break;
+    default: return;
+  }
+  xTaskNotifyGive(networkTask);
+}
+
+void ethLostAddress(void*, esp_event_base_t, int32_t, void*) {
+  ethAddress.store(false);
+  xTaskNotifyGive(networkTask);
+}
+
+void runNetwork(void*) {
+  WiFi.onEvent(linkEvent);
+  WiFi.persistent(false);
+  sntp_set_time_sync_notification_cb(timeSynchronized);
+  bool ethernetStarted = false;
+  bool lossHandlerRegistered = false;
+  uint32_t lastEthernetAttempt = millis() - EthernetRetryMs;
+  bool wifiOn = false;
+  uint32_t wifiWaitStart = millis();
+  uint32_t wifiWaitMs = EthernetWaitMs;
+  Transport current = NoLink;
+  uint32_t configuration = linkRevision.load();
+  uint32_t resolver = resolverRevision.load();
+  LinkSettings link;
+  getLinkSettings(link);
+  for (;;) {
+    uint32_t now = millis();
+    const uint32_t revision = linkRevision.load();
+    if (revision != configuration) {
+      LinkSettings nextLink;
+      getLinkSettings(nextLink);
+      if (wifiOn && (strcmp(link.ssid, nextLink.ssid) || strcmp(link.password, nextLink.password))) {
+        setTransport(NoLink);
+        if (!WiFi.mode(WIFI_OFF)) {
+          ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
+          continue;
+        }
+        wifiOn = false;
+        wifiAddress.store(false);
+        current = NoLink;
+        wifiWaitMs = 0;
+      }
+      if (current != NoLink && strcmp(link.ntp, nextLink.ntp)) {
+        configTime(0, 0, nextLink.ntp, "time.cloudflare.com");
+      }
+      link = nextLink;
+      configuration = revision;
+    }
+    if (!linkEnabled.load()) {
+      setTransport(NoLink);
+      if (wifiOn) {
+        if (!WiFi.mode(WIFI_OFF)) {
+          ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
+          continue;
+        }
+        wifiOn = false;
+        wifiAddress.store(false);
+      }
+      current = NoLink;
+      if (esp_sntp_enabled()) esp_sntp_stop();
+      wifiWaitStart = now;
+      wifiWaitMs = EthernetWaitMs;
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      continue;
+    }
+    TickType_t wait = portMAX_DELAY;
+    if (!lossHandlerRegistered && now - lastEthernetAttempt >= EthernetRetryMs) {
+      if (!ethernetStarted) ethernetStarted = beginThinkNodeM7Ethernet();
+      if (ethernetStarted) {
+        lossHandlerRegistered = esp_event_handler_register(
+            IP_EVENT, IP_EVENT_ETH_LOST_IP, ethLostAddress, nullptr) == ESP_OK;
+      }
+      now = millis();
+      if (!lossHandlerRegistered) {
+        Serial.println("Observer Ethernet startup incomplete, retrying in 30s");
+        lastEthernetAttempt = now;
+      }
+    }
+    Transport next = NoLink;
+    if (ethAddress.load()) {
+      if (wifiOn) {
+        setTransport(NoLink);
+        if (!WiFi.mode(WIFI_OFF)) {
+          current = NoLink;
+          ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
+          continue;
+        }
+        wifiOn = false;
+        wifiAddress.store(false);
+      }
+      next = Ethernet;
+    } else if (link.ssid[0]) {
+      if (current == Ethernet) {
+        wifiWaitStart = now;
+        wifiWaitMs = EthernetWaitMs;
+      }
+      if (current == Wifi && !wifiAddress.load()) wifiWaitMs = 0;
+      if (wifiAddress.load()) {
+        next = Wifi;
+      } else {
+        if (now - wifiWaitStart >= wifiWaitMs) {
+          if (!wifiOn) {
+            WiFi.mode(WIFI_STA);
+            WiFi.setAutoReconnect(false);
+            wifiOn = true;
+          }
+          WiFi.begin(link.ssid, link.password);
+          wifiWaitStart = now;
+          wifiWaitMs = 60000;
+        }
+        wait = pdMS_TO_TICKS(wifiWaitMs - (now - wifiWaitStart));
+      }
+    }
+    if (!lossHandlerRegistered) {
+      const TickType_t retry = pdMS_TO_TICKS(EthernetRetryMs - (now - lastEthernetAttempt));
+      if (retry < wait) wait = retry;
+    }
+    const uint32_t latestResolver = resolverRevision.load();
+    if (next != NoLink && (next != current || resolver != latestResolver)) {
+      esp_netif_tcpip_exec(selectResolver, next == Ethernet ? &ethernetDns : &wifiDns);
+    }
+    resolver = latestResolver;
+    if (next != current) {
+      if (next != NoLink) configTime(0, 0, link.ntp, "time.cloudflare.com");
+      current = next;
+      setTransport(next);
+    }
+    if (const QueueHandle_t queue = neighborQueue.load()) {
+      Capture capture;
+      for (size_t i = 0; i < 4 && xQueueReceive(queue, &capture, 0) == pdTRUE; ++i) {
+        Neighbor neighbor;
+        if (readNeighbor(capture, identity.pub_key, neighbor)) {
+          portENTER_CRITICAL(&neighborLock);
+          recordNeighbor(neighbors, neighbor);
+          portEXIT_CRITICAL(&neighborLock);
+        }
+      }
+      if (uxQueueMessagesWaiting(queue)) continue;
+    }
+    ulTaskNotifyTake(pdTRUE, wait);
+  }
+}
+
+void brokerEvent(void* arg, esp_event_base_t, int32_t eventId, void* data) {
+  auto& broker = *static_cast<Broker*>(arg);
+  const auto event = static_cast<esp_mqtt_event_handle_t>(data);
+  switch (eventId) {
+    case MQTT_EVENT_CONNECTED: {
+      Connection expected = Connecting;
+      if (!broker.connection.compare_exchange_strong(expected, Connected)) return;
+      broker.outageStart.store(0);
+      broker.error.store(0);
+      break;
+    }
+    case MQTT_EVENT_DISCONNECTED:
+    case MQTT_EVENT_ERROR: {
+      Connection state = broker.connection.load();
+      do {
+        if (state == Idle || state == Failed) return;
+      } while (!broker.connection.compare_exchange_weak(state, Failed));
+      if (eventId == MQTT_EVENT_ERROR && event->error_handle) {
+        const auto& error = *event->error_handle;
+        const int code = error.error_type == MQTT_ERROR_TYPE_CONNECTION_REFUSED
+                           ? error.connect_return_code : error.esp_tls_last_esp_err;
+        broker.error.store(code);
+      }
+      if (state == Connecting) ++broker.failures;
+      if (!broker.outageStart.load()) broker.outageStart.store(1 + esp_timer_get_time() / 1000000);
+      break;
+    }
+    default:
+      return;
+  }
+  xSemaphoreGive(broker.wake);
+}
+
+bool makeTopic(const BrokerSettings& settings, const BrokerEndpoint& endpoint,
+               const char* type, char (&topic)[TopicSize]) {
+  const char* region = settings.config.region[0] ? settings.config.region : settings.region;
+  if (settings.options.topic[0]) {
+    return expandTopic(settings.options.topic, region, deviceKey, settings.config.token, type, topic);
+  }
+  if (endpoint.meshRank) {
+    snprintf(topic, sizeof(topic), "meshrank/uplink/%s/%s/%s", settings.config.token, deviceKey, type);
+  } else {
+    snprintf(topic, sizeof(topic), "meshcore/%s/%s/%s", region, deviceKey, type);
+  }
+  return true;
+}
+
+const char* originFor(const BrokerSettings& settings) {
+  return settings.origin[0] ? settings.origin : origin;
+}
+
+const char* resetReason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_EXT: return "ext";
+    case ESP_RST_SW: return "sw";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT: return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO: return "sdio";
+    default: return "unknown";
+  }
+}
+
+int makeStatus(const Broker& broker, const BrokerSettings& settings, bool online, char* json, size_t capacity) {
+  if (online) {
+    // Only the mesh task reads the dispatcher, radio driver and region table.
+    ulTaskNotifyTake(pdTRUE, 0);  // Discard a late response to an earlier request.
+    snapshotRequests.fetch_or(1U << (&broker - brokers));
+    if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(250))) return 0;
+  }
+  char radio[sizeof(radioDescription)];
+  portENTER_CRITICAL(&radioLock);
+  memcpy(radio, radioDescription, sizeof(radio));
+  const bool repeating = repeatEnabled;
+  NodeStatus status = radioStats;
+  const uint32_t configured = configuredSlots;
+  portEXIT_CRITICAL(&radioLock);
+  if (online) {
+    status.uptime = esp_timer_get_time() / 1000000;
+    status.heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    status.minHeap = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    status.largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    status.queued = uxQueueMessagesWaiting(broker.queue);
+    status.resetReason = resetReason();
+    status.outageSecs = -1;
+    uint64_t failures = 0;
+    for (size_t i = 0; i < BrokerCount; ++i) {
+      failures += brokers[i].failures.load();
+      if (!(configured & (1U << i))) continue;
+      ++status.slotsTotal;
+      const uint32_t start = brokers[i].outageStart.load();
+      if (brokers[i].connection.load() == Connected) ++status.slotsUp;
+      else if (start && start <= status.uptime + 1) {
+        status.outageSecs = max(status.outageSecs, static_cast<int32_t>(status.uptime + 1 - start));
+      }
+    }
+    status.failures = min<uint64_t>(failures, INT32_MAX);
+  }
+  return statusJson(originFor(settings), deviceKey, radio, wallClockMs(),
+                    online, repeating, status, json, capacity);
+}
+
+esp_mqtt_client_handle_t connectBroker(Broker& broker, const BrokerSettings& settings,
+                                       const BrokerEndpoint& endpoint, uint64_t& renewAt) {
+  renewAt = 0;
+  char clientId[24];
+  char username[UsernameSize];
+  char token[TokenSize];
+  char topic[TopicSize];
+  char offline[768];
+  if (!makeTopic(settings, endpoint, "status", topic)) return nullptr;
+  const int offlineLength = makeStatus(broker, settings, false, offline, sizeof(offline));
+  if (offlineLength <= 0) return nullptr;
+  snprintf(clientId, sizeof(clientId), "mc%.18s-%u", deviceKey,
+           static_cast<unsigned>(&broker - brokers + 1));
+
+  esp_mqtt_client_config_t config{};
+  config.broker.address.uri = endpoint.uri;
+  config.credentials.client_id = clientId;
+  if (!endpoint.plaintext) config.broker.verification.crt_bundle_attach = attachVerifiedBundle;
+  config.session.protocol_ver = MQTT_PROTOCOL_V_3_1_1;
+  config.network.disable_auto_reconnect = true;
+  config.network.timeout_ms = 4500;
+  config.session.message_retransmit_timeout = 15000;
+  config.session.keepalive = endpoint.keepAlive;
+  config.task.priority = 1;
+  config.buffer.size = 1024;
+  config.buffer.out_size = 2048;
+  config.session.last_will.topic = topic;
+  config.session.last_will.msg = offline;
+  config.session.last_will.msg_len = offlineLength;
+  config.session.last_will.retain = endpoint.retain;
+  config.session.last_will.qos = 1;
+
+  if (endpoint.audience[0]) {
+    snprintf(username, sizeof(username), "v1_%s", deviceKey);
+    const uint64_t issued = time(nullptr);
+    const uint32_t lifetime = tokenLifetime(endpoint.lifetime, &broker - brokers);
+    renewAt = renewalTime(settings.config.preset, issued, lifetime);
+    if (!authToken(identity, endpoint.audience, settings.owner, settings.email,
+                   issued, lifetime, token)) {
+      mbedtls_platform_zeroize(token, sizeof(token));
+      broker.error.store(ESP_ERR_INVALID_ARG);
+      return nullptr;
+    }
+    config.credentials.username = username;
+    config.credentials.authentication.password = token;
+  } else if (endpoint.passwordAuth) {
+    config.credentials.username = endpoint.publicKeyUsername ? deviceKey : settings.config.username;
+    config.credentials.authentication.password = settings.config.password;
+  }
+
+  auto client = esp_mqtt_client_init(&config);
+  mbedtls_platform_zeroize(token, sizeof(token));
+  if (!client) return nullptr;
+  broker.connection.store(Connecting);
+  if (esp_mqtt_client_register_event(client, MQTT_EVENT_ANY, brokerEvent, &broker) != ESP_OK ||
+      esp_mqtt_client_start(client) != ESP_OK) {
+    esp_mqtt_client_destroy(client);
+    return nullptr;
+  }
+  return client;
+}
+
+bool publish(esp_mqtt_client_handle_t client, const char* topic,
+             const char* json, int length, int qos, bool retain) {
+  if (length <= 0) return false;
+  const int pending = esp_mqtt_client_get_outbox_size(client);
+  if (pending < 0 || static_cast<size_t>(pending) + strlen(topic) + length + 16 > OutboxLimit) {
+    return false;
+  }
+  return esp_mqtt_client_enqueue(client, topic, json, length, qos, retain, true) >= 0;
+}
+
+void publishCapture(Broker& broker, esp_mqtt_client_handle_t client, const Capture& event,
+                    const BrokerSettings& settings, const BrokerEndpoint& endpoint) {
+  const uint64_t age = static_cast<uint64_t>(esp_timer_get_time() / 1000) - event.receivedAt;
+  if (age > MaxCaptureAgeMs) {
+    ++broker.dropped;
+    return;
+  }
+
+  char topic[TopicSize];
+  char json[JsonSize];
+  const uint64_t timestamp = wallClockMs() - age;
+  bool published = false;
+  if (!settings.options.packetsDisabled && makeTopic(settings, endpoint, "packets", topic)) {
+    const int length = packetJson(event, originFor(settings), deviceKey, timestamp, false, json, sizeof(json));
+    published = publish(client, topic, json, length, 0, false);
+    if (!published) ++broker.dropped;
+  }
+  if (settings.config.raw && !endpoint.meshRank && makeTopic(settings, endpoint, "raw", topic)) {
+    const int rawLength = packetJson(event, originFor(settings), deviceKey, timestamp, true, json, sizeof(json));
+    if (publish(client, topic, json, rawLength, 0, false)) published = true;
+    else ++broker.dropped;
+  }
+  if (published) ++broker.published;
+}
+
+bool publishNeighbors(esp_mqtt_client_handle_t client, const BrokerSettings& settings,
+                      const BrokerEndpoint& endpoint, uint64_t now) {
+  NeighborSnapshot snapshot;
+  portENTER_CRITICAL(&neighborLock);
+  snapshot = neighbors;
+  portEXIT_CRITICAL(&neighborLock);
+  if (!snapshot.count) return true;
+
+  char topic[TopicSize];
+  if (!makeTopic(settings, endpoint, "neighbors", topic)) return false;
+  // Keep the large, infrequent payload off the socket worker's steady-state stack.
+  constexpr size_t Capacity = NeighborJsonSize;
+  auto* json = new (std::nothrow) char[Capacity];
+  if (!json) return false;
+  const int length = neighborsJson(snapshot, originFor(settings), deviceKey, wallClockMs(), now, json, Capacity);
+  const bool queued = publish(client, topic, json, length, 0, endpoint.retain);
+  delete[] json;
+  return queued;
+}
+
+void runBroker(void* arg) {
+  auto& broker = *static_cast<Broker*>(arg);
+  const size_t index = &broker - brokers;
+  uint32_t configuration = broker.revision.load();
+  BrokerSettings settings;
+  getBrokerSettings(index, settings);
+  BrokerEndpoint target{};
+  bool enabled = endpoint(settings.config, target);
+  esp_mqtt_client_handle_t client = nullptr;
+  uint32_t generation = routeGeneration.load();
+  uint32_t retryAt = millis();
+  uint32_t delayMs = 2500;
+  uint32_t startedAt = 0;
+  uint32_t nextStatus = 0;
+  uint64_t renewAt = 0;
+  uint64_t nextNeighbors = esp_timer_get_time() / 1000 + 60000;
+  uint32_t snapshotRequest = neighborRequest.load();
+  bool establish = false;
+  bool statusDue = true;
+  bool previouslyReady = false;
+
+  for (;;) {
+    const uint32_t now = millis();
+    const uint32_t revision = broker.revision.load();
+    bool reconnect = false;
+    if (revision != configuration) {
+      BrokerSettings updated;
+      getBrokerSettings(index, updated);
+      reconnect = memcmp(&updated.config, &settings.config, offsetof(BrokerConfig, filter)) ||
+                  strcmp(updated.options.topic, settings.options.topic) || strcmp(updated.region, settings.region) ||
+                  strcmp(updated.owner, settings.owner) || strcmp(updated.email, settings.email) ||
+                  strcmp(updated.origin, settings.origin);
+      settings = updated;
+      enabled = endpoint(settings.config, target);
+      configuration = revision;
+      if (reconnect) broker.error.store(0);
+      statusDue = true;
+      nextNeighbors = esp_timer_get_time() / 1000 + 60000;
+    }
+    const uint32_t nextGeneration = routeGeneration.load();
+    const bool moved = generation != nextGeneration;
+    const bool ready = enabled && transport.load() != NoLink && clockReady.load() &&
+                       static_cast<int64_t>(time(nullptr)) >= static_cast<int64_t>(EarliestTime);
+    if (moved || reconnect || (ready && !previouslyReady)) {
+      retryAt = now;
+      delayMs = 2500;
+    }
+    previouslyReady = ready;
+    Connection state = broker.connection.load();
+    if (ready && !moved && !reconnect && state == Connecting && now - startedAt >= ConnectTimeoutMs &&
+        broker.connection.compare_exchange_strong(state, Failed)) {
+      state = Failed;
+      broker.error.store(ESP_ERR_TIMEOUT);
+      ++broker.failures;
+      if (!broker.outageStart.load()) broker.outageStart.store(1 + esp_timer_get_time() / 1000000);
+    }
+    const uint64_t utc = time(nullptr);
+    const bool renew = renewAt && state == Connected && utc >= renewAt;
+    if (client && (!ready || moved || reconnect || renew || state == Failed)) {
+      if (state != Failed) broker.connection.store(Idle);
+      esp_mqtt_client_destroy(client);
+      if (moved || reconnect || renew) broker.outageStart.store(0);
+      client = nullptr;
+      broker.connection.store(Idle);
+      if (ready && !moved && !reconnect && !renew) {
+        retryAt = now + delayMs + esp_random() % 900;
+        delayMs = min<uint32_t>(delayMs * 2, 300000);
+      } else {
+        retryAt = now;
+        delayMs = 2500;
+      }
+    }
+    if (establish && (state != Connecting || !client)) {
+      handshake.clear();
+      establish = false;
+    }
+    if (!enabled && !client) {
+      // Publish retirement while holding the same lock as configuration changes.
+      portENTER_CRITICAL(&settingsLock);
+      const bool retire = configuration == broker.revision.load();
+      if (retire) {
+        mbedtls_platform_zeroize(&settings, sizeof(settings));
+        retiredSlots.fetch_or(1U << index);
+      }
+      portEXIT_CRITICAL(&settingsLock);
+      if (retire) vTaskSuspend(nullptr);
+      continue;
+    }
+    generation = nextGeneration;
+
+    TickType_t wait = portMAX_DELAY;
+    if (ready && !client) {
+      if (reached(now, retryAt)) {
+        if (!target.plaintext && heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < MinTlsHeap) {
+          broker.error.store(ESP_ERR_NO_MEM);
+          retryAt = now + 15000;
+        } else if (!target.plaintext && handshake.test_and_set()) {
+          retryAt = now + 1000;
+        } else {
+          establish = !target.plaintext;
+          statusDue = true;
+          startedAt = now;
+          ++broker.attempts;
+          client = connectBroker(broker, settings, target, renewAt);
+          if (!client) {
+            ++broker.failures;
+            broker.connection.store(Idle);
+            if (establish) handshake.clear();
+            establish = false;
+            retryAt = now + delayMs + esp_random() % 900;
+            delayMs = min<uint32_t>(delayMs * 2, 300000);
+          }
+        }
+      }
+      wait = client ? pdMS_TO_TICKS(ConnectTimeoutMs) : pdMS_TO_TICKS(retryAt - now);
+    } else if (client && state == Connecting) {
+      wait = pdMS_TO_TICKS(ConnectTimeoutMs - (now - startedAt));
+    } else if (client && state == Connected) {
+      delayMs = 2500;
+      if (statusDue || reached(now, nextStatus)) {
+        char topic[TopicSize];
+        char json[StatusJsonSize];
+        const int length = makeStatus(broker, settings, true, json, sizeof(json));
+        const bool queued = makeTopic(settings, target, "status", topic) &&
+                            publish(client, topic, json, length, 1, target.retain);
+        const uint32_t interval = settings.statusMinutes ? settings.statusMinutes * 60000U : StatusIntervalMs;
+        nextStatus = now + (queued ? interval : 15000);
+        statusDue = false;
+      }
+
+      if (wantsNeighbors(settings.config, settings.neighbors, settings.options.neighbors)) {
+        const uint64_t monotonicNow = esp_timer_get_time() / 1000;
+        const uint32_t request = neighborRequest.load();
+        if (monotonicNow >= nextNeighbors || request != snapshotRequest) {
+          const bool queued = publishNeighbors(client, settings, target, monotonicNow);
+          const uint64_t interval = (settings.neighborHours ? settings.neighborHours : 24) * 3600000ULL;
+          nextNeighbors = monotonicNow + (queued ? interval : 60000);
+          snapshotRequest = request;
+        }
+      }
+
+      Capture event;
+      if (xQueueReceive(broker.queue, &event, 0) == pdTRUE) {
+        if (settings.captureRevision == broker.captureRevision.load()) {
+          publishCapture(broker, client, event, settings, target);
+        } else {
+          ++broker.dropped;
+        }
+        taskYIELD();
+        continue;
+      }
+      uint32_t waitMs = nextStatus - now;
+      if (renewAt) waitMs = min<uint64_t>(waitMs, (renewAt - utc) * 1000);
+      if (wantsNeighbors(settings.config, settings.neighbors, settings.options.neighbors)) {
+        const uint64_t monotonicNow = esp_timer_get_time() / 1000;
+        const uint64_t until = nextNeighbors > monotonicNow ? nextNeighbors - monotonicNow : 0;
+        if (until < waitMs) waitMs = static_cast<uint32_t>(until);
+      }
+      wait = pdMS_TO_TICKS(waitMs);
+    }
+    xSemaphoreTake(broker.wake, max<TickType_t>(wait, 1));
+  }
+}
+
+}
+
+static void retireBrokers() {
+  if (!retiredSlots.load(std::memory_order_relaxed)) return;
+  const uint32_t retired = retiredSlots.exchange(0);
+  for (size_t i = 0; i < BrokerCount; ++i) {
+    if (!(retired & (1U << i))) continue;
+    Broker& broker = brokers[i];
+    vTaskDelete(broker.task);
+    vQueueDelete(broker.queue);
+    broker.task = nullptr;
+    broker.queue = nullptr;
+  }
+}
+
+void poll(const mesh::Dispatcher& mesh, uint16_t errors, RegionMap& regions, const NodePrefs& prefs) {
+  retireBrokers();
+  if (!snapshotRequests.load(std::memory_order_relaxed)) return;
+  const uint32_t requests = snapshotRequests.exchange(0);
+  NodeStatus status{};
+  status.received = mesh.getNumRecvFlood() + mesh.getNumRecvDirect();
+  status.sent = mesh.getNumSentFlood() + mesh.getNumSentDirect();
+  status.txAirSecs = mesh.getTotalAirTime() / 1000;
+  status.rxAirSecs = mesh.getReceiveAirTime() / 1000;
+  status.errors = errors;
+  status.noiseFloor = radio_driver.getNoiseFloor();
+  status.receiveErrors = radio_driver.getPacketsRecvErrors();
+  status.battery = board.getBattMilliVolts();
+  portENTER_CRITICAL(&radioLock);
+  radioStats = status;
+  portEXIT_CRITICAL(&radioLock);
+#ifdef OBSERVER_ONLY
+  const bool repeating = false;
+#else
+  const bool repeating = !prefs.disable_fwd;
+#endif
+  reportRadio(repeating);
+  if (captureNeighbors) {
+    char scopes[sizeof(neighbors.scopes)]{};
+    regions.exportNamesTo(scopes, sizeof(scopes), REGION_DENY_FLOOD);
+    auto region = regions.getDefaultRegion();
+    const char* name = region ? region->name : "*";
+    if (*name == '#') ++name;
+    portENTER_CRITICAL(&neighborLock);
+    memcpy(neighbors.scopes, scopes, sizeof(scopes));
+    strlcpy(neighbors.defaultScope, name, sizeof(neighbors.defaultScope));
+    portEXIT_CRITICAL(&neighborLock);
+  }
+  for (size_t i = 0; i < BrokerCount; ++i) {
+    if ((requests & (1U << i)) && brokers[i].task) xTaskNotifyGive(brokers[i].task);
+  }
+}
+
+static void startConfiguredBrokers() {
+  retireBrokers();
+  activeSlots = 0;
+  uint32_t configured = 0;
+  captureNeighbors = false;
+  for (size_t i = 0; i < BrokerCount; ++i) {
+    Broker& broker = brokers[i];
+    BrokerEndpoint target;
+    if (!endpoint(runtime.brokers[i], target)) continue;
+    configured |= 1U << i;
+    if (!broker.task) {
+      broker.queue = xQueueCreate(QueueDepth, sizeof(Capture));
+      TaskHandle_t task = nullptr;
+      if (!broker.queue ||
+          xTaskCreatePinnedToCore(runBroker, "mqtt-uplink", 10500, &broker, 1, &task, 0) != pdPASS) {
+        if (broker.queue) vQueueDelete(broker.queue);
+        broker.queue = nullptr;
+        broker.error.store(ESP_ERR_NO_MEM);
+        continue;
+      }
+      broker.task = task;
+    }
+    activeSlots |= 1U << i;
+    captureNeighbors |= wantsNeighbors(runtime.brokers[i], runtime.options.neighbors, runtime.options.slots[i].neighbors);
+  }
+  portENTER_CRITICAL(&radioLock);
+  configuredSlots = configured;
+  portEXIT_CRITICAL(&radioLock);
+  running = activeSlots != 0;
+  if (captureNeighbors && !neighborQueue.load()) {
+    neighborQueue.store(xQueueCreate(4, sizeof(Capture)));
+    if (!neighborQueue.load()) Serial.println("Observer neighbor queue allocation failed");
+  }
+  linkEnabled.store(running);
+  if (running && !networkTask &&
+      xTaskCreatePinnedToCore(runNetwork, "observer-link", 4096, nullptr, 1, &networkTask, 0) != pdPASS) {
+    for (Broker& broker : brokers) {
+      if (!broker.task) continue;
+      vTaskDelete(broker.task);
+      vQueueDelete(broker.queue);
+      broker.task = nullptr;
+      broker.queue = nullptr;
+    }
+    running = false;
+    activeSlots = 0;
+    linkEnabled.store(false);
+    Serial.println("Observer network task allocation failed");
+  }
+  if (networkTask) xTaskNotifyGive(networkTask);
+}
+
+void loadConfig() {
+  if (!load(runtime)) Serial.println("MQTT storage fault. Reporting off. Check configuration before saving.");
+}
+
+bool start(const mesh::LocalIdentity& localIdentity, const char* name) {
+  identity = localIdentity;
+  mesh::Utils::toHex(deviceKey, identity.pub_key, PUB_KEY_SIZE);
+  snprintf(origin, sizeof(origin), "%s", name);
+  for (Broker& broker : brokers) broker.wake = xSemaphoreCreateBinaryStatic(&broker.wakeStorage);
+  canStart = true;
+  startConfiguredBrokers();
+  return running;
+}
+
+bool active() {
+  return running;
+}
+
+void reportRadio(bool repeating) {
+  char current[sizeof(radioDescription)]{};
+  const auto& p = radio_driver.appliedProfile();
+  snprintf(current, sizeof(current), "%.6f,%.1f,%u,%u", p.freq, p.bw, p.sf, p.cr);
+  portENTER_CRITICAL(&radioLock);
+  memcpy(radioDescription, current, sizeof(current));
+  repeatEnabled = repeating;
+  portEXIT_CRITICAL(&radioLock);
+}
+
+void capture(const uint8_t* raw, uint8_t length, float snr, float rssi, float score,
+             bool transmitted) {
+  if (!running || length < 2) return;
+  const unsigned type = (raw[0] >> PH_TYPE_SHIFT) & PH_TYPE_MASK;
+
+  Capture event{};
+  event.receivedAt = esp_timer_get_time() / 1000;
+  event.length = length;
+  event.transmitted = transmitted;
+  event.snr = snr;
+  event.rssi = rssi;
+  event.profile = radio_driver.completedProfile();
+  event.score = transmitted ? score : radio_driver.receptionScore(snr, length);
+  memcpy(event.bytes, raw, length);
+  if (captureNeighbors && !transmitted && type == PAYLOAD_TYPE_ADVERT) {
+    const unsigned route = raw[0] & PH_ROUTE_MASK;
+    const size_t path = route == ROUTE_TYPE_TRANSPORT_FLOOD || route == ROUTE_TYPE_TRANSPORT_DIRECT ? 5 : 1;
+    const QueueHandle_t queue = neighborQueue.load();
+    if (queue && length > path && !(raw[path] & 0x3f) && xQueueSend(queue, &event, 0) == pdTRUE) {
+      xTaskNotifyGive(networkTask);
+    }
+  }
+  for (size_t i = 0; i < BrokerCount; ++i) {
+    Broker& broker = brokers[i];
+    const auto& config = runtime.brokers[i];
+    const auto& options = runtime.options.slots[i];
+    if (!(activeSlots & (1U << i)) || !(config.filter & (1U << type)) ||
+        (transmitted ? !config.tx : options.rxDisabled) || (options.packetsDisabled && !config.raw)) continue;
+    if (xQueueSend(broker.queue, &event, 0) == pdTRUE) xSemaphoreGive(broker.wake);
+    else ++broker.dropped;
+  }
+}
+
+static void printBroker(size_t index) {
+  const Broker& broker = brokers[index];
+  const BrokerConfig& config = runtime.brokers[index];
+  const char* states[] = {"waiting", "connecting", "connected", "retrying"};
+  BrokerEndpoint target;
+  const bool enabled = endpoint(config, target);
+  const TaskHandle_t task = broker.task;
+  const char* status = enabled ? (broker.queue ? states[broker.connection.load()] : "unavailable") : "off";
+  Serial.printf("mqtt%u preset=%s state=%s attempts=%lu queued=%u published=%lu dropped=%lu error=%d stack_low=%u\n",
+                static_cast<unsigned>(index + 1), config.preset[0] ? config.preset : "none", status,
+                static_cast<unsigned long>(broker.attempts.load()),
+                broker.queue ? uxQueueMessagesWaiting(broker.queue) : 0,
+                static_cast<unsigned long>(broker.published.load()),
+                static_cast<unsigned long>(broker.dropped.load()), broker.error.load(),
+                task ? uxTaskGetStackHighWaterMark(task) : 0);
+}
+
+bool handleCommand(const char* command) {
+  if (strcmp(command, "get mqtt.presets") == 0) {
+    printPresets();
+    return true;
+  }
+  if (strcmp(command, "mqtt discard") == 0) {
+    if (settings) {
+      mbedtls_platform_zeroize(settings, sizeof(*settings));
+      delete settings;
+      settings = nullptr;
+    }
+    Serial.println("Observer changes discarded");
+    return true;
+  }
+  if (strcmp(command, "get mqtt.status") == 0 || strcmp(command, "get mqtt.stats") == 0) {
+    const char* linkNames[] = {"down", "ethernet", "wifi"};
+    Serial.printf("link=%s time=%s free_heap=%u min_heap=%u largest_internal=%u%s\n",
+                  linkNames[transport.load()], clockReady.load() ? "synced" : "waiting",
+                  ESP.getFreeHeap(), ESP.getMinFreeHeap(),
+                  static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+                  settings ? " unsaved" : "");
+    for (size_t i = 0; i < BrokerCount; ++i) printBroker(i);
+    return true;
+  }
+  if (strcmp(command, "get mqtt.neighbors") == 0) {
+    portENTER_CRITICAL(&neighborLock);
+    const unsigned count = neighbors.count;
+    const bool truncated = neighbors.truncated;
+    portEXIT_CRITICAL(&neighborLock);
+    Serial.printf("passive=%s neighbors=%u%s\n", captureNeighbors ? "on" : "off", count, truncated ? " truncated" : "");
+    return true;
+  }
+  if (strcmp(command, "mqtt neighbors") == 0) {
+    if (captureNeighbors) {
+      ++neighborRequest;
+      wakeBrokers();
+      Serial.println("Neighbor snapshot requested");
+    } else {
+      Serial.println("Neighbor snapshots disabled");
+    }
+    return true;
+  }
+  if (strncmp(command, "get mqtt", 8) == 0 && command[8] >= '1' &&
+      command[8] <= '0' + BrokerCount && strcmp(command + 9, ".diag") == 0) {
+    printBroker(command[8] - '1');
+    return true;
+  }
+  if (strcmp(command, "mqtt save") == 0) {
+    if (!settings) Serial.println("No pending observer settings");
+    else if (!save(*settings)) Serial.println("Save failed. Check the selected brokers and regional settings.");
+    else {
+      bool changed[BrokerCount], discard[BrokerCount];
+      const bool commonChanged = strcmp(settings->region, runtime.region) ||
+                                 strcmp(settings->owner, runtime.owner) || strcmp(settings->email, runtime.email) ||
+                                 strcmp(settings->options.origin, runtime.options.origin) ||
+                                 settings->options.neighbors != runtime.options.neighbors ||
+                                 settings->options.neighborHours != runtime.options.neighborHours ||
+                                 settings->options.statusMinutes != runtime.options.statusMinutes;
+      const bool linkChanged = strcmp(settings->wifiSsid, runtime.wifiSsid) ||
+                               strcmp(settings->wifiPassword, runtime.wifiPassword) || strcmp(settings->ntp, runtime.ntp);
+      for (size_t i = 0; i < BrokerCount; ++i) {
+        changed[i] = commonChanged || memcmp(&settings->brokers[i], &runtime.brokers[i], sizeof(BrokerConfig)) ||
+                     memcmp(&settings->options.slots[i], &runtime.options.slots[i], sizeof(BrokerOptions));
+        // Capture and configuration run on the mesh task. A worker may be draining in parallel.
+        discard[i] = changed[i] && invalidatesCaptures(runtime, *settings, i);
+        if (discard[i] && brokers[i].queue) {
+          Capture pending;
+          while (xQueueReceive(brokers[i].queue, &pending, 0) == pdTRUE) ++brokers[i].dropped;
+        }
+      }
+      portENTER_CRITICAL(&settingsLock);
+      runtime = *settings;
+      for (size_t i = 0; i < BrokerCount; ++i) {
+        if (discard[i]) ++brokers[i].captureRevision;
+        if (changed[i]) ++brokers[i].revision;
+      }
+      if (linkChanged) ++linkRevision;
+      portEXIT_CRITICAL(&settingsLock);
+      mbedtls_platform_zeroize(settings, sizeof(*settings));
+      delete settings;
+      settings = nullptr;
+      if (canStart) {
+        startConfiguredBrokers();
+        wakeBrokers();
+        Serial.println("Saved and applied");
+      } else {
+        Serial.println("Saved. Observer requires a persistent node identity.");
+      }
+    }
+    return true;
+  }
+  if (strncmp(command, "set mqtt", 8) != 0) return false;
+  const char* field = command + 4;
+  const char* value = strchr(field, ' ');
+  const size_t len = value ? static_cast<size_t>(value - field) : strlen(field);
+  char setting[32];
+  if (len >= sizeof(setting)) {
+    Serial.println("Unknown observer setting");
+    return true;
+  }
+  memcpy(setting, field, len);
+  setting[len] = 0;
+  Config* draft = settings ? settings : new (std::nothrow) Config(runtime);
+  if (draft && configure(*draft, setting, value ? value + 1 : "")) {
+    settings = draft;
+    Serial.println("OK");
+  } else {
+    if (draft && !settings) {
+      mbedtls_platform_zeroize(draft, sizeof(*draft));
+      delete draft;
+    }
+    Serial.println("Invalid observer setting or value");
+  }
+  return true;
+}
+
+}

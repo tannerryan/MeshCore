@@ -3,6 +3,21 @@
 #include "nrf_gpio.h"
 
 #include "RAK4631Board.h"
+#ifdef BLE_PIN_CODE
+#include <bluefruit.h>
+#endif
+
+void RAK4631Board::shutdownPeripherals() {
+#ifdef BLE_PIN_CODE
+  Bluefruit.autoConnLed(false);
+#endif
+  NRF52Board::shutdownPeripherals();
+  digitalWrite(SX126X_POWER_EN, LOW);
+  pinMode(LED_GREEN, OUTPUT);
+  pinMode(LED_BLUE, OUTPUT);
+  digitalWrite(LED_GREEN, LOW);
+  digitalWrite(LED_BLUE, LOW);
+}
 
 #ifdef ETHERNET_ENABLED
 // Drive WB_IO2 HIGH as early as possible using direct register access.

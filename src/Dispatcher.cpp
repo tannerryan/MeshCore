@@ -1,4 +1,7 @@
 #include "Dispatcher.h"
+#ifdef WITH_MQTT_OBSERVER
+#include <helpers/observer/Observer.h>
+#endif
 
 #if MESH_PACKET_LOGGING
   #include <Arduino.h>
@@ -16,7 +19,26 @@ namespace mesh {
   #define NOISE_FLOOR_CALIB_INTERVAL   2000     // 2 seconds
 #endif
 
+void Radio::setTxAllowed(bool enabled) {
+#ifdef OBSERVER_ONLY
+  enabled = false;
+#endif
+  if (permitted == enabled) return;
+  permitted = enabled;
+  if (dispatcher) dispatcher->permissionChanged();
+}
+
+void Dispatcher::permissionChanged() {
+  // Leave a frame already on air to complete normally.
+  while (_mgr->getOutboundTotal()) releasePacket(_mgr->removeOutboundByIdx(_mgr->getOutboundTotal() - 1));
+  // Bridge frames may also have queued while transmission was disabled.
+  _mgr->inhibitDelayedReplies();
+  cad_busy = false;
+  onTxPermissionChanged();
+}
+
 void Dispatcher::begin() {
+  _radio->dispatcher = this;
   n_sent_flood = n_sent_direct = 0;
   n_recv_flood = n_recv_direct = 0;
   _err_flags = 0;
@@ -38,6 +60,7 @@ float Dispatcher::getAirtimeBudgetFactor() const {
 void Dispatcher::updateTxBudget() {
   unsigned long now = _ms->getMillis();
   unsigned long elapsed = now - last_budget_update;
+  if (elapsed == 0) return;
 
   float duty_cycle = 1.0f / (1.0f + getAirtimeBudgetFactor());
   unsigned long max_budget = (unsigned long)(getDutyCycleWindowMs() * duty_cycle);
@@ -104,9 +127,17 @@ void Dispatcher::loop() {
       } else {
         next_tx_time = _ms->getMillis();
       }
+      tx_waiting = true;
 
       _radio->onSendFinished();
-      logTx(outbound, 2 + outbound->getPathByteLen() + outbound->payload_len);
+      logTx(outbound, outbound->getRawLength());
+#ifdef WITH_MQTT_OBSERVER
+      if (observer::active()) {
+        uint8_t raw[MAX_TRANS_UNIT];
+        const uint8_t length = outbound->writeTo(raw);
+        observer::capture(raw, length, 0, 0, 0, true);
+      }
+#endif
       if (outbound->isRouteFlood()) {
         n_sent_flood++;
       } else {
@@ -143,124 +174,102 @@ void Dispatcher::loop() {
     }
   }
   checkRecv();
+#ifndef OBSERVER_ONLY
   checkSend();
+#endif
 }
 
 bool Dispatcher::tryParsePacket(Packet* pkt, const uint8_t* raw, int len) {
-  int i = 0;
-
-  pkt->header = raw[i++];
-  if (pkt->getPayloadVer() > PAYLOAD_VER_1) {
-    MESH_DEBUG_PRINTLN("%s Dispatcher::checkRecv(): unsupported packet version", getLogDateTime());
-    return false;
-  }
-
-  if (pkt->hasTransportCodes()) {
-    memcpy(&pkt->transport_codes[0], &raw[i], 2); i += 2;
-    memcpy(&pkt->transport_codes[1], &raw[i], 2); i += 2;
-  } else {
-    pkt->transport_codes[0] = pkt->transport_codes[1] = 0;
-  }
-
-  pkt->path_len = raw[i++];
-  uint8_t path_mode = pkt->path_len >> 6;  // upper 2 bits (legacy firmware: 00)
-  if (path_mode == 3) {   // Reserved for future
-    MESH_DEBUG_PRINTLN("%s Dispatcher::checkRecv(): unsupported path mode: 3", getLogDateTime());
-    return false;
-  }
-
-  uint8_t path_byte_len = (pkt->path_len & 63) * pkt->getPathHashSize();
-  if (path_byte_len > MAX_PATH_SIZE || i + path_byte_len > len) {
-    MESH_DEBUG_PRINTLN("%s Dispatcher::checkRecv(): partial or corrupt packet received, len=%d", getLogDateTime(), len);
-    return false;
-  }
-
-  memcpy(pkt->path, &raw[i], path_byte_len); i += path_byte_len;
-
-  pkt->payload_len = len - i;  // payload is remainder
-  if (pkt->payload_len > sizeof(pkt->payload)) {
-    MESH_DEBUG_PRINTLN("%s Dispatcher::checkRecv(): packet payload too big, payload_len=%d", getLogDateTime(), (uint32_t)pkt->payload_len);
-    return false;
-  }
-
-  memcpy(pkt->payload, &raw[i], pkt->payload_len);
-
-  return true;  // success
+  return len > 0 && pkt->readFromRadio(raw, static_cast<size_t>(len));
 }
 
 void Dispatcher::checkRecv() {
-  Packet* pkt;
-  float score;
-  uint32_t air_time;
-  {
-    uint8_t raw[MAX_TRANS_UNIT+1];
-    int len = _radio->recvRaw(raw, MAX_TRANS_UNIT);
-    if (len > 0) {
-      logRxRaw(_radio->getLastSNR(), _radio->getLastRSSI(), raw, len);
+  uint8_t raw[MAX_TRANS_UNIT];
+  const int len = _radio->recvRaw(raw, sizeof(raw));
+  if (len <= 0 || len > static_cast<int>(sizeof(raw))) return;
 
-      pkt = _mgr->allocNew();
-      if (pkt == NULL) {
-        MESH_DEBUG_PRINTLN("%s Dispatcher::checkRecv(): WARNING: received data, no unused packets available!", getLogDateTime());
-      } else {
-        if (tryParsePacket(pkt, raw, len)) {
-          pkt->_snr = _radio->getLastSNR() * 4.0f;
-          score = _radio->packetScore(_radio->getLastSNR(), len);
-          air_time = _radio->getEstAirtimeFor(len);
-          rx_air_time += air_time;
-        } else {
-          _mgr->free(pkt);  // put back into pool
-          pkt = NULL;
-        }
-      }
-    } else {
-      pkt = NULL;
-    }
+  const float snr = _radio->getLastSNR();
+  const bool raw_output = wantsRawRx();
+  bool needs_rssi = raw_output;
+#if MESH_PACKET_LOGGING
+  needs_rssi = true;
+#endif
+#ifdef WITH_MQTT_OBSERVER
+  const bool observing = observer::active();
+  needs_rssi = needs_rssi || observing;
+#endif
+  const float rssi = needs_rssi ? _radio->getLastRSSI() : 0;
+  if (raw_output) logRxRaw(snr, rssi, raw, len);
+
+  Packet* pkt = _mgr->allocNew();
+  if (!pkt) {
+    MESH_DEBUG_PRINTLN("%s Dispatcher::checkRecv(): no unused packets available", getLogDateTime());
+    return;
   }
-  if (pkt) {
-    #if MESH_PACKET_LOGGING
-    Serial.print(getLogDateTime());
-    Serial.printf(": RX, len=%d (type=%d, route=%s, payload_len=%d) SNR=%d RSSI=%d score=%d time=%d", 
-            pkt->getRawLength(), pkt->getPayloadType(), pkt->isRouteDirect() ? "D" : "F", pkt->payload_len,
-            (int)pkt->getSNR(), (int)_radio->getLastRSSI(), (int)(score*1000), air_time);
-
-    static uint8_t packet_hash[MAX_HASH_SIZE];
-    pkt->calculatePacketHash(packet_hash);
-    Serial.print(" hash=");
-    mesh::Utils::printHex(Serial, packet_hash, MAX_HASH_SIZE);
-
-    if (pkt->getPayloadType() == PAYLOAD_TYPE_PATH || pkt->getPayloadType() == PAYLOAD_TYPE_REQ
-        || pkt->getPayloadType() == PAYLOAD_TYPE_RESPONSE || pkt->getPayloadType() == PAYLOAD_TYPE_TXT_MSG) {
-      Serial.printf(" [%02X -> %02X]\n", (uint32_t)pkt->payload[1], (uint32_t)pkt->payload[0]);
-    } else {
-      Serial.printf("\n");
-    }
-    #endif
-    logRx(pkt, pkt->getRawLength(), score);   // hook for custom logging
-
-    if (pkt->isRouteFlood()) {
-      n_recv_flood++;
-
-      int _delay = calcRxDelay(score, air_time);
-      if (_delay < 50) {
-        MESH_DEBUG_PRINTLN("%s Dispatcher::checkRecv(), score delay below threshold (%d)", getLogDateTime(), _delay);
-        processRecvPacket(pkt);   // is below the score delay threshold, so process immediately
-      } else {
-        MESH_DEBUG_PRINTLN("%s Dispatcher::checkRecv(), score delay is: %d millis", getLogDateTime(), _delay);
-        if (_delay > MAX_RX_DELAY_MILLIS) {
-          _delay = MAX_RX_DELAY_MILLIS;
-        }
-        _mgr->queueInbound(pkt, futureMillis(_delay)); // add to delayed inbound queue
-      }
-    } else {
-      n_recv_direct++;
-      processRecvPacket(pkt);
-    }
+  if (!tryParsePacket(pkt, raw, len)) {
+    _mgr->free(pkt);
+    return;
   }
+
+  pkt->_snr = snr * 4.0f;
+  pkt->_localOnly = _radio->rxLocalOnly || !_radio->txAllowed();
+  const float score = _radio->packetScore(snr, len);
+  const uint32_t air_time = _radio->receivedAirtime(len);
+  rx_air_time += air_time;
+  if (pkt->isRouteFlood()) ++n_recv_flood;
+  else ++n_recv_direct;
+#ifdef WITH_MQTT_OBSERVER
+  if (observing) observer::capture(raw, len, snr, rssi, score, false);
+#endif
+
+#if OBSERVER_ONLY
+  _mgr->free(pkt);
+#else
+  #if MESH_PACKET_LOGGING
+  Serial.print(getLogDateTime());
+  Serial.printf(": RX, len=%d (type=%d, route=%s, payload_len=%d) SNR=%d RSSI=%d score=%d time=%d",
+          pkt->getRawLength(), pkt->getPayloadType(), pkt->isRouteDirect() ? "D" : "F", pkt->payload_len,
+          (int)pkt->getSNR(), (int)rssi, (int)(score*1000), air_time);
+
+  static uint8_t packet_hash[MAX_HASH_SIZE];
+  pkt->calculatePacketHash(packet_hash);
+  Serial.print(" hash=");
+  mesh::Utils::printHex(Serial, packet_hash, MAX_HASH_SIZE);
+
+  if (pkt->payload_len >= 2 && (pkt->getPayloadType() == PAYLOAD_TYPE_PATH || pkt->getPayloadType() == PAYLOAD_TYPE_REQ
+      || pkt->getPayloadType() == PAYLOAD_TYPE_RESPONSE || pkt->getPayloadType() == PAYLOAD_TYPE_TXT_MSG)) {
+    Serial.printf(" [%02X -> %02X]\n", (uint32_t)pkt->payload[1], (uint32_t)pkt->payload[0]);
+  } else {
+    Serial.printf("\n");
+  }
+  #endif
+  _radio->handlingLocalRx = pkt->_localOnly;
+  logRx(pkt, pkt->getRawLength(), score);   // hook for custom logging
+
+  _radio->handlingLocalRx = false;
+  if (!pkt->_localOnly && pkt->isRouteFlood()) {
+    int _delay = calcRxDelay(score, air_time);
+    if (_delay < 50) {
+      MESH_DEBUG_PRINTLN("%s Dispatcher::checkRecv(), score delay below threshold (%d)", getLogDateTime(), _delay);
+      processRecvPacket(pkt);   // is below the score delay threshold, so process immediately
+    } else {
+      MESH_DEBUG_PRINTLN("%s Dispatcher::checkRecv(), score delay is: %d millis", getLogDateTime(), _delay);
+      if (_delay > MAX_RX_DELAY_MILLIS) {
+        _delay = MAX_RX_DELAY_MILLIS;
+      }
+      _mgr->queueInbound(pkt, futureMillis(_delay)); // add to delayed inbound queue
+    }
+  } else {
+    processRecvPacket(pkt);
+  }
+#endif
 }
 
 void Dispatcher::processRecvPacket(Packet* pkt) {
+  _radio->handlingLocalRx = pkt->_localOnly;
   DispatcherAction action = onRecvPacket(pkt);
-  if (action == ACTION_RELEASE) {
+  _radio->handlingLocalRx = false;
+  if (action == ACTION_RELEASE || (action != ACTION_MANUAL_HOLD && (pkt->_localOnly || !_radio->txAllowed()))) {
     _mgr->free(pkt);
   } else if (action == ACTION_MANUAL_HOLD) {
     // sub-class is wanting to manually hold Packet instance, and call releasePacket() at appropriate time
@@ -273,21 +282,37 @@ void Dispatcher::processRecvPacket(Packet* pkt) {
 }
 
 void Dispatcher::checkSend() {
-  if (_mgr->getOutboundCount(_ms->getMillis()) == 0) return;
+  if (!_radio->txAllowed() || _mgr->getOutboundCount(_ms->getMillis()) == 0) {
+    // Expire a scheduled holdoff even while the outbound queue is empty.
+    if (tx_waiting && millisHasNowPassed(next_tx_time)) tx_waiting = false;
+    return;
+  }
   
+  if (estimateFailed && tx_waiting && !millisHasNowPassed(next_tx_time)) return;
   updateTxBudget();
-  
+
   uint32_t est_airtime = _radio->getEstAirtimeFor(MAX_TRANS_UNIT);
+  estimateFailed = !est_airtime;
+  if (estimateFailed) {
+    if (!tx_waiting || millisHasNowPassed(next_tx_time)) {
+      next_tx_time = futureMillis(100);
+      tx_waiting = true;
+    }
+    return;
+  }
   if (tx_budget_ms < est_airtime / MIN_TX_BUDGET_AIRTIME_DIV) {
     float duty_cycle = 1.0f / (1.0f + getAirtimeBudgetFactor());
     unsigned long needed = est_airtime / MIN_TX_BUDGET_AIRTIME_DIV - tx_budget_ms;
     next_tx_time = futureMillis((unsigned long)(needed / duty_cycle));
+    tx_waiting = true;
     return;
   }
   
-  if (!millisHasNowPassed(next_tx_time)) return;
+  if (tx_waiting && !millisHasNowPassed(next_tx_time)) return;
+  tx_waiting = false;
   if (_radio->isReceiving()) {
-    if (cad_busy_start == 0) {
+    if (!cad_busy) {
+      cad_busy = true;
       cad_busy_start = _ms->getMillis();   // record when CAD busy state started
     }
 
@@ -299,10 +324,11 @@ void Dispatcher::checkSend() {
       // force the pending transmit below...
     } else {
       next_tx_time = futureMillis(getCADFailRetryDelay());
+      tx_waiting = true;
       return;
     }
   }
-  cad_busy_start = 0;  // reset busy state
+  cad_busy = false;  // reset busy state
 
   outbound = _mgr->getNextOutbound(_ms->getMillis());
   if (outbound) {
@@ -324,7 +350,8 @@ void Dispatcher::checkSend() {
     } else {
       memcpy(&raw[len], outbound->payload, outbound->payload_len); len += outbound->payload_len;
 
-      uint32_t max_airtime = _radio->getEstAirtimeFor(len)*3/2;
+      const uint32_t estimate = _radio->getEstAirtimeFor(len);
+      const uint32_t max_airtime = (estimate ? estimate : est_airtime) * 3 / 2;
       outbound_start = _ms->getMillis();
       bool success = _radio->startSendRaw(raw, len);
       if (!success) {
@@ -354,7 +381,7 @@ void Dispatcher::checkSend() {
 }
 
 Packet* Dispatcher::obtainNewPacket() {
-  auto pkt = _mgr->allocNew();  // TODO: zero out all fields
+  auto pkt = _mgr->allocNew();  // Packet fields can retain values from the previous use.
   if (pkt == NULL) {
     _err_flags |= ERR_EVENT_FULL;
   } else {
@@ -369,6 +396,10 @@ void Dispatcher::releasePacket(Packet* packet) {
 }
 
 void Dispatcher::sendPacket(Packet* packet, uint8_t priority, uint32_t delay_millis) {
+  if (!_radio->txAllowed()) {
+    _mgr->free(packet);
+    return;
+  }
   if (!Packet::isValidPathLen(packet->path_len) || packet->payload_len > MAX_PACKET_PAYLOAD) {
     MESH_DEBUG_PRINTLN("%s Dispatcher::sendPacket(): ERROR: invalid packet... path_len=%d, payload_len=%d", getLogDateTime(), (uint32_t) packet->path_len, (uint32_t) packet->payload_len);
     _mgr->free(packet);
@@ -380,7 +411,7 @@ void Dispatcher::sendPacket(Packet* packet, uint8_t priority, uint32_t delay_mil
 // Utility function -- handles the case where millis() wraps around back to zero
 //   2's complement arithmetic will handle any unsigned subtraction up to HALF the word size (32-bits in this case)
 bool Dispatcher::millisHasNowPassed(unsigned long timestamp) const {
-  return (long)(_ms->getMillis() - timestamp) > 0;
+  return static_cast<int32_t>(_ms->getMillis() - timestamp) > 0;
 }
 
 unsigned long Dispatcher::futureMillis(int millis_from_now) const {

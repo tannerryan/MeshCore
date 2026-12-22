@@ -1,13 +1,13 @@
 #include "ConfigSerializer.h"
 #include <stdlib.h>   // atoi/atol/atof (Arduino.h pulls this in on-device, native builds do not)
 
-bool ConfigSerializer::saveSerial(Stream& s) {
+bool ConfigSerializer::saveSerial(Stream& s, bool closeObject) {
   Context context(&s, OP::WRITE);
   _context = &context;  // set the context for structure() call
   s.print("{");   // root object
   _first = true;
   structure();
-  if (s.print("}") != 1) context.success = false;  // failure detect
+  if (closeObject && s.print("}") != 1) context.success = false;  // failure detect
   _context = NULL;
   return context.success;
 }
@@ -100,38 +100,40 @@ int ConfigSerializer::Context::readNext() {
   return TOK_ERROR;   // unknown mode
 }
 
-bool ConfigSerializer::loadSerial(Stream& s) {
+bool ConfigSerializer::loadSerial(Stream& s, bool apply) {
   Context context(&s, OP::READ);
   _context = &context;  // set the context for structure() call
   uint8_t sp = 0;   // object nesting stack pointer
+  bool closed = false;
   int next_tok;
 
   // parse the Json file
   while ((next_tok = context.readNext()) > TOK_EOF) {
     if (next_tok == TOK_KEY) {
       context.setKey(sp, context.getToken());
-    } else if (next_tok == TOK_VALUE) {
+    } else if (next_tok == TOK_VALUE && apply) {
       _depth = 1;  // re-run the structure() hierarchy again (looking for specific key, at specific depth)
       structure();
     } else if (next_tok == TOK_START_OBJ) {
       if (sp < CONFIG_MAX_DEPTH - 1) {
         sp++;
       } else {
-        //Serial.printf("Error: max nesting reached"); // TODO: debug logging
+
         context.success = false;
         break;
       }
     } else if (next_tok == TOK_END_OBJ) {
       if (sp > 0) {
         sp--;
+        if (sp == 0) closed = true;
       } else {
-        //Serial.printf("Error: too many closing '}'"); // TODO: debug logging
+
         context.success = false;
         break;
       }
     }
   }
-  if (sp != 0 || next_tok == TOK_ERROR) {
+  if (!closed || next_tok == TOK_ERROR) {
     context.success = false;   // unmatched { }, or other parse error
   }
   _context = NULL;
@@ -169,7 +171,7 @@ void ConfigSerializer::def(const char* key, char* value, size_t max_len) {
     _context->file()->print(key);
     _context->file()->print(":\"");
     char c;
-    while ((c = *value++) != 0) {  // TODO: handle UTF-8 encoding
+    while ((c = *value++) != 0) {  // Strings are escaped byte by byte without UTF-8 validation.
       if (c == '"') {
         _context->file()->print("\\\"");
       } else if (c == '\\') {
@@ -290,7 +292,7 @@ void ConfigSerializer::def(const char* key, double& value) {
     if (value == 0.0) {
       _context->file()->print("0");  // shorter encoding
     } else {
-      _context->file()->print(value, 6);  // REVISIT: how many dec places?
+      _context->file()->print(value, 6);
     }
   } else {
     if (_context->keyMatch(_depth, key)) {
@@ -299,7 +301,7 @@ void ConfigSerializer::def(const char* key, double& value) {
   }
 }
 
-void ConfigSerializer::def(const char* key, float& value) {
+void ConfigSerializer::def(const char* key, float& value, int decimals) {
   if (_context->op() == OP::WRITE) {
     writeComma();
     _context->file()->print(key);
@@ -307,7 +309,7 @@ void ConfigSerializer::def(const char* key, float& value) {
     if (value == 0.0f) {
       _context->file()->print("0");  // shorter encoding
     } else {
-      _context->file()->print(value, 4);  // REVISIT: how many dec places?
+      _context->file()->print(value, decimals);
     }
   } else {
     if (_context->keyMatch(_depth, key)) {

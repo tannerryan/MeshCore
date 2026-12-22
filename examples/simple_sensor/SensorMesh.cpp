@@ -5,9 +5,6 @@
 
 /* ------------------------------ Config -------------------------------- */
 
-#ifndef LORA_FREQ
-  #define LORA_FREQ   915.0
-#endif
 #ifndef LORA_BW
   #define LORA_BW     250
 #endif
@@ -29,10 +26,6 @@
 #endif
 #ifndef ADVERT_LON
   #define  ADVERT_LON  0.0
-#endif
-
-#ifndef ADMIN_PASSWORD
-  #define  ADMIN_PASSWORD  "password"
 #endif
 
 #ifndef SERVER_RESPONSE_DELAY
@@ -71,10 +64,8 @@
 #define ALERT_ACK_EXPIRY_MILLIS         8000   // wait 8 secs for ACKs to alert messages
 
 static File openAppend(FILESYSTEM* _fs, const char* fname) {
-  #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
+  #if defined(NRF52_PLATFORM)
     return _fs->open(fname, FILE_O_WRITE);
-  #elif defined(RP2040_PLATFORM)
-    return _fs->open(fname, "a");
   #else
     return _fs->open(fname, "a", true);
   #endif
@@ -208,7 +199,7 @@ uint8_t SensorMesh::handleRequest(ClientInfo* from, uint32_t sender_timestamp, u
   memcpy(reply_data, &sender_timestamp, 4);   // reflect sender_timestamp back in response packet (kind of like a 'tag')
 
   if (req_type == REQ_TYPE_GET_TELEMETRY_DATA) {  // allow all
-    uint8_t perm_mask = ~(payload[0]);    // NEW: first reserved byte (of 4), is now inverse mask to apply to permissions
+    uint8_t perm_mask = ~(payload[0]);    // Inverted permission mask
 
     telemetry.reset();
     telemetry.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);
@@ -219,7 +210,7 @@ uint8_t SensorMesh::handleRequest(ClientInfo* from, uint32_t sender_timestamp, u
       perm_mask &= ~TELEM_PERM_LOCATION;   // shared read-only password, no location
     }
     sensors.querySensors(perm_mask, telemetry);
-    // TODO: let requester know permissions they have:  telemetry.addPresence(TELEM_CHANNEL_SELF, perms);
+
     float temperature = board.getMCUTemperature();
     if (!isnan(temperature)) {   // Supported boards with built-in temperature sensor. ESP32-C3 may return NAN
       telemetry.addTemperature(TELEM_CHANNEL_SELF, temperature);    // Built-in MCU Temperature
@@ -312,7 +303,7 @@ uint8_t SensorMesh::handleRequest(ClientInfo* from, uint32_t sender_timestamp, u
     from->extra.sensor.push_tag = 0;
     from->extra.sensor.expiry_timestamp = 0;
     from->extra.sensor.min_deltas_len = 0;
-    // REVISIT: maybe return some stats, eg total number of telemetry pushes since SUBSCRIBE?
+
     memset(&reply_data[4], 0, 8);  // success
     getRNG()->random(&reply_data[12], 2);   // just some entropy for better packet-hash uniqueness
     return 12 + 2;
@@ -349,14 +340,16 @@ void SensorMesh::sendAlert(const ClientInfo* c, Trigger* t) {
     }
   }
   t->send_expiry = futureMillis(ALERT_ACK_EXPIRY_MILLIS);
+  t->waiting_for_ack = true;
 }
 
 void SensorMesh::alertIf(bool condition, Trigger& t, AlertPriority pri, const char* text) {
   if (condition) {
+    if (!_radio->txAllowed()) return;
     if (!t.isTriggered() && num_alert_tasks < MAX_CONCURRENT_ALERTS) {
       StrHelper::strncpy(t.text, text, sizeof(t.text));
       t.pri = pri;
-      t.send_expiry = 0;  // signal that initial send is needed
+      t.waiting_for_ack = false;
       t.attempt = 4;
       t.curr_contact_idx = -1;  // start iterating thru contacts[]
 
@@ -444,7 +437,7 @@ uint8_t SensorMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* 
     }
   } else {
     uint8_t perms;
-    if (strcmp((char *) data, _prefs.password) == 0) {  // check for valid admin password
+    if (_prefs.password[0] && strcmp((const char*)data, _prefs.password) == 0) {  // check for valid admin password
       perms = PERM_ACL_ADMIN;
     } else if (_prefs.ro_password[0] && strcmp((char *) data, _prefs.ro_password) == 0) {  // check read-only password
       perms = PERM_ACL_READ_ONLY;
@@ -452,7 +445,7 @@ uint8_t SensorMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* 
       perms = PERM_ACL_GUEST;
     } else {
     #if MESH_DEBUG
-      MESH_DEBUG_PRINTLN("Invalid password: %s", &data[0]);
+      MESH_DEBUG_PRINTLN("Invalid login");
     #endif
       return 0;
     }
@@ -472,7 +465,7 @@ uint8_t SensorMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* 
       if (!saved) client->permissions |= PERM_RECV_ALERTS_HI | PERM_RECV_ALERTS_LO;  // same defaults as a new admin
       client->permissions |= PERM_ACL_ADMIN;
       client->shared_login = false;
-      dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);
+      dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
     } else if (!saved) {  // shared passwords don't change saved entries
       client->permissions = perms;
       client->shared_login = true;
@@ -497,7 +490,7 @@ uint8_t SensorMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* 
   return 13;  // reply length
 }
 
-void SensorMesh::handleCommand(ClientInfo* from, uint32_t sender_timestamp, char* command, char* reply) {
+void SensorMesh::handleCommand(ClientInfo* from, uint32_t sender_timestamp, char* command, char* reply, bool usbConsole) {
   if (region_load_active) {
     if (StrHelper::isBlank(command)) {  // empty/blank line, signal to terminate 'load' operation
       region_map = temp_map;  // copy over the temp instance as new current map
@@ -560,8 +553,9 @@ void SensorMesh::handleCommand(ClientInfo* from, uint32_t sender_timestamp, char
       if (mesh::Utils::fromHex(pubkey, hex_len / 2, hex)) {
         uint8_t perms = atoi(sp);
         if (acl.applyPermissions(self_id, pubkey, hex_len / 2, perms)) {
-          dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);   // trigger acl.save()
-          strcpy(reply, "OK");
+          const bool saved = acl.save(_fs);
+          dirty_contacts_expiry = saved ? 0 : futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
+          strcpy(reply, saved ? "OK" : "Err - permissions changed but not saved");
         } else {
           strcpy(reply, "Err - invalid params");
         }
@@ -605,7 +599,7 @@ void SensorMesh::handleCommand(ClientInfo* from, uint32_t sender_timestamp, char
     }
     sprintf(reply, "%x", board.getGpio());
   } else{
-    _cli.handleCommand(sender_timestamp, command, reply);  // common CLI commands
+    _cli.handleCommand(sender_timestamp, command, reply, usbConsole);  // common CLI commands
   }
 }
 
@@ -634,7 +628,7 @@ void SensorMesh::onAnonDataRecv(mesh::Packet* packet, const uint8_t* secret, con
     if (data[4] == 0 || data[4] >= ' ') {   // is password, ie. a login request
       reply_len = handleLoginReq(sender, secret, timestamp, &data[4], packet->isRouteFlood());
     //} else if (data[4] == ANON_REQ_TYPE_*) {   // future type codes
-      // TODO
+
     } else {
       reply_len = 0;  // unknown request type
     }
@@ -811,7 +805,7 @@ bool SensorMesh::handleIncomingMsg(ClientInfo& from, uint32_t timestamp, uint8_t
 void SensorMesh::onControlDataRecv(mesh::Packet* packet) {
   uint8_t type = packet->payload[0] & 0xF0;    // just test upper 4 bits
   if (type == CTL_TYPE_NODE_DISCOVER_REQ && packet->payload_len >= 6) {
-    // TODO: apply rate limiting to these!
+    // Requests here have no rate limit.
     int i = 1;
     uint8_t  filter = packet->payload[i++];
     uint32_t tag;
@@ -849,14 +843,19 @@ bool SensorMesh::onPeerPathRecv(mesh::Packet* packet, int sender_idx, const uint
 
   MESH_DEBUG_PRINTLN("PATH to contact, path_len=%d", (uint32_t) path_len);
   // NOTE: for this impl, we just replace the current 'out_path' regardless, whenever sender sends us a new out_path.
-  // FUTURE: could store multiple out_paths per contact, and try to find which is the 'best'(?)
+
   from->out_path_len = mesh::Packet::copyPath(from->out_path, path, path_len);  // store a copy of path, for sendDirect()
   from->last_activity = getRTCClock()->getCurrentTime();
 
-  // REVISIT: maybe make ALL out_paths non-persisted to minimise flash writes??
   if (from->isAdmin()) {
     // only do saveContacts() (of this out_path change) if this is an admin
-    dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);
+    dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
+  }
+
+  if (extra_type == PAYLOAD_TYPE_ACK && extra_len >= sizeof(uint32_t)) {
+    uint32_t ack;
+    memcpy(&ack, extra, sizeof(ack));
+    onAckRecv(packet, ack);
   }
 
   // NOTE: no reciprocal path send!!
@@ -866,10 +865,11 @@ bool SensorMesh::onPeerPathRecv(mesh::Packet* packet, int sender_idx, const uint
 void SensorMesh::onAckRecv(mesh::Packet* packet, uint32_t ack_crc) {
   if (num_alert_tasks > 0) {
     auto t = alert_tasks[0];   // check current alert task
-    for (int i = 0; i < t->attempt; i++) {
+    if (!t->waiting_for_ack) return;
+    for (int i = t->pri == LOW_PRI_ALERT ? 3 : 0; i < t->attempt; i++) {
       if (ack_crc == t->expected_acks[i]) {   // matching ACK!
         t->attempt = 4;  // signal to move to next contact
-        t->send_expiry = 0;
+        t->waiting_for_ack = false;
         packet->markDoNotRetransmit();   // ACK was for this node, so don't retransmit
         return;
       }
@@ -885,7 +885,7 @@ SensorMesh::SensorMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::Millise
 {
   next_local_advert = next_flood_advert = 0;
   dirty_contacts_expiry = 0;
-  last_read_time = 0;
+  last_read_ms = 0;
   num_alert_tasks = 0;
   set_radio_at = revert_radio_at = 0;
   recv_pkt_region = NULL;
@@ -893,19 +893,19 @@ SensorMesh::SensorMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::Millise
 
   // defaults
   _prefs.airtime_factor = 1.0;
-  _prefs.rx_delay_base =   0.0f;  // turn off by default, was 10.0;
-  _prefs.tx_delay_factor = 0.5f;   // was 0.25f
-  _prefs.direct_tx_delay_factor = 0.2f; // was zero
+  _prefs.rx_delay_base =   0.0f;
+  _prefs.tx_delay_factor = 0.5f;
+  _prefs.direct_tx_delay_factor = 0.2f;
   StrHelper::strncpy(_prefs.node_name, ADVERT_NAME, sizeof(_prefs.node_name));
   _prefs.node_lat = ADVERT_LAT;
   _prefs.node_lon = ADVERT_LON;
-  StrHelper::strncpy(_prefs.password, ADMIN_PASSWORD, sizeof(_prefs.password));
+  _prefs.password[0] = 0;
   _prefs.freq = LORA_FREQ;
   _prefs.sf = LORA_SF;
   _prefs.bw = LORA_BW;
   _prefs.cr = LORA_CR;
   _prefs.tx_power_dbm = LORA_TX_POWER;
-  _prefs.advert_interval = 1;  // default to 2 minutes for NEW installs
+  _prefs.advert_interval = 0;
   _prefs.flood_advert_interval = 0;   // disabled
   _prefs.disable_fwd = true;
   _prefs.flood_max = 64;
@@ -923,10 +923,11 @@ SensorMesh::SensorMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::Millise
 }
 
 void SensorMesh::begin(FILESYSTEM* fs) {
+  last_read_ms = static_cast<uint32_t>(_ms->getMillis()) - SENSOR_READ_INTERVAL_SECS * 1000U;
   mesh::Mesh::begin();
   _fs = fs;
   // load persisted prefs
-  _cli.loadPrefs(_fs);
+  const bool restoreTx = _cli.loadPrefs(_fs, radio_driver);
 
   acl.load(_fs, self_id);
   region_map.load(_fs);
@@ -951,8 +952,7 @@ void SensorMesh::begin(FILESYSTEM* fs) {
     }
   }
 
-  radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
-  radio_driver.setTxPower(_prefs.tx_power_dbm);
+  radio_driver.configure(LoRaProfile::from(_prefs), restoreTx);
 
   board.attachDynamicPrefs(_prefs.getCustom());
 
@@ -967,10 +967,8 @@ void SensorMesh::begin(FILESYSTEM* fs) {
 }
 
 bool SensorMesh::formatFileSystem() {
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-    return InternalFS.format();
-#elif defined(RP2040_PLATFORM)
-    return LittleFS.format();
+#if defined(NRF52_PLATFORM)
+    return m1::reset(InternalFS);
 #elif defined(ESP32)
     return SPIFFS.format();
 #else
@@ -979,27 +977,14 @@ bool SensorMesh::formatFileSystem() {
 #endif
 }
 
-void SensorMesh::saveIdentity(const mesh::LocalIdentity& new_id) {
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-  IdentityStore store(*_fs, "");
-#elif defined(ESP32)
-  IdentityStore store(*_fs, "/identity");
-#elif defined(RP2040_PLATFORM)
-  IdentityStore store(*_fs, "/identity");
-#else
-  #error "need to define saveIdentity()"
-#endif
-  store.save("_main", new_id);
-}
-
 void SensorMesh::applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) {
-  set_radio_at = futureMillis(2000);   // give CLI reply some time to be sent back, before applying temp radio params
+  set_radio_at = futureMillis(2000) | 1;   // give CLI reply some time to be sent back, before applying temp radio params
   pending_freq = freq;
   pending_bw = bw;
   pending_sf = sf;
   pending_cr = cr;
 
-  revert_radio_at = futureMillis(2000 + timeout_mins*60*1000);   // schedule when to revert radio params
+  revert_radio_at = futureMillis(2000 + timeout_mins*60*1000) | 1;   // schedule when to revert radio params
 }
 
 void SensorMesh::sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint32_t delay_millis, uint8_t path_hash_size) {
@@ -1008,7 +993,7 @@ void SensorMesh::sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, u
   } else {
     uint16_t codes[2];
     codes[0] = scope.calcTransportCode(pkt);
-    codes[1] = 0;  // REVISIT: set to 'home' Region, for sender/return region?
+    codes[1] = 0;
     sendFlood(pkt, codes, delay_millis, path_hash_size);
   }
 }
@@ -1045,6 +1030,13 @@ void SensorMesh::sendSelfAdvertisement(int delay_millis, bool flood) {
   } else {
     MESH_DEBUG_PRINTLN("ERROR: unable to create advertisement packet!");
   }
+}
+
+void SensorMesh::onTxPermissionChanged() {
+  updateAdvertTimer();
+  updateFloodAdvertTimer();
+  last_read_ms = _ms->getMillis();
+  num_alert_tasks = 0;
 }
 
 void SensorMesh::updateAdvertTimer() {
@@ -1090,21 +1082,21 @@ bool  SensorMesh::getGPS(uint8_t channel, float& lat, float& lon, float& alt) {
     alt = sensors.node_altitude;
     return true;
   }
-  // REVISIT: custom GPS channels??
+
   return false;
 }
 
 void SensorMesh::loop() {
   mesh::Mesh::loop();
 
-  if (next_flood_advert && millisHasNowPassed(next_flood_advert)) {
+  if (_radio->txAllowed() && _prefs.flood_advert_interval && millisHasNowPassed(next_flood_advert)) {
     mesh::Packet* pkt = createSelfAdvert();
     unsigned long delay_millis = 0;
     if (pkt) sendFloodScoped(default_scope, pkt, delay_millis, _prefs.path_hash_mode + 1);
 
     updateFloodAdvertTimer();   // schedule next flood advert
     updateAdvertTimer();   // also schedule local advert (so they don't overlap)
-  } else if (next_local_advert && millisHasNowPassed(next_local_advert)) {
+  } else if (_radio->txAllowed() && _prefs.advert_interval && millisHasNowPassed(next_local_advert)) {
     mesh::Packet* pkt = createSelfAdvert();
     if (pkt) sendZeroHop(pkt);
 
@@ -1120,11 +1112,13 @@ void SensorMesh::loop() {
   if (revert_radio_at && millisHasNowPassed(revert_radio_at)) {   // revert radio params to orig
     revert_radio_at = 0;  // clear timer
     radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
+    _cli.radioRestored();
     MESH_DEBUG_PRINTLN("Radio params restored");
   }
 
-  uint32_t curr = getRTCClock()->getCurrentTime();
-  if (curr >= last_read_time + SENSOR_READ_INTERVAL_SECS) {
+  const uint32_t now_ms = _ms->getMillis();
+  if (now_ms - last_read_ms >= SENSOR_READ_INTERVAL_SECS * 1000U) {
+    const uint32_t curr = getRTCClock()->getCurrentTime();
     telemetry.reset();
     telemetry.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);
     // query other sensors -- target specific
@@ -1135,8 +1129,8 @@ void SensorMesh::loop() {
       telemetry.addTemperature(TELEM_CHANNEL_SELF, temperature);    // Built-in MCU Temperature
     }
 
-    // compare with previous telemetry, check if any deltas are greater than subscriber minimums
-    for (int i = 0; i < acl.getNumClients(); i++) {
+    // Compare with the previous sample for subscribed clients.
+    for (int i = 0; _radio->txAllowed() && i < acl.getNumClients(); i++) {
       auto c = acl.getClientByIdx(i);
       if (c->permissions == 0 || c->extra.sensor.scope_region_id == 0 || c->extra.sensor.min_deltas_len == 0) continue;  // skip deleted entries, or Not subscribed to deltas
       RegionEntry* r = region_map.findById(c->extra.sensor.scope_region_id);
@@ -1168,16 +1162,17 @@ void SensorMesh::loop() {
       }
     }
 
-    onSensorDataRead();
+    onSensorDataRead(now_ms);
 
-    last_read_time = curr;
+    last_read_ms = now_ms;
   }
 
   // check the alert send queue
   if (num_alert_tasks > 0) {
     auto t = alert_tasks[0];   // process head of queue
 
-    if (millisHasNowPassed(t->send_expiry)) {  // next send needed?
+    if (!t->waiting_for_ack || millisHasNowPassed(t->send_expiry)) {
+      t->waiting_for_ack = false;
       if (t->attempt >= 4) {  // max attempts reached, try next contact
         t->curr_contact_idx++;
         if (t->curr_contact_idx >= acl.getNumClients()) {  // no more contacts to try?
@@ -1211,7 +1206,6 @@ void SensorMesh::loop() {
 
   // pending dirty contacts write needed?
   if (dirty_contacts_expiry && millisHasNowPassed(dirty_contacts_expiry)) {
-    acl.save(_fs);
-    dirty_contacts_expiry = 0;
+    dirty_contacts_expiry = acl.save(_fs) ? 0 : futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
   }
 }

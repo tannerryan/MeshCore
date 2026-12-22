@@ -1,4 +1,5 @@
 #include "CommonRadioPrefs.h"
+#include "LoRaProfile.h"
 #include "TxtDataHelpers.h"
 #include "Utils.h"
 #include "target.h"
@@ -52,20 +53,13 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     sprintf(reply, "> %s,%s,%d,%d", freq, bw, (uint32_t)getSpreadFactor(), (uint32_t)getCodingRate());
     return true;
   }
-  if (memcmp(command, "set radio ", 10) == 0) {
-    char tmp[132];
-    strcpy(tmp, &command[10]);
-    const char *parts[4];
-    int num = mesh::Utils::parseTextParts(tmp, parts, 4);
-    float freq  = num > 0 ? strtof(parts[0], nullptr) : 0.0f;
-    float bw    = num > 1 ? strtof(parts[1], nullptr) : 0.0f;
-    uint8_t sf  = num > 2 ? atoi(parts[2]) : 0;
-    uint8_t cr  = num > 3 ? atoi(parts[3]) : 0;
-    if (freq >= 150.0f && freq <= 2500.0f && sf >= 5 && sf <= 12 && cr >= 5 && cr <= 8 && bw >= 7.0f && bw <= 500.0f) {
-      setSpreadFactor(sf);
-      setCodingRate(cr);
-      setFreq(freq);
-      setBandwidth(bw);
+  if (strncmp(command, "set radio ", 10) == 0) {
+    LoRaProfile profile{};
+    if (profile.parse(command + 10)) {
+      setSpreadFactor(profile.sf);
+      setCodingRate(profile.cr);
+      setFreq(profile.freq);
+      setBandwidth(profile.bw);
       strcpy(reply, "OK - reboot to apply");
     } else {
       strcpy(reply, "Error, invalid radio params");
@@ -82,7 +76,7 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     sprintf(reply, "> %s", StrHelper::ftoa(getAirtimeFactor()));
     return true;
   }
-  if (memcmp(command, "set af ", 7) == 0) {
+  if (strncmp(command, "set af ", 7) == 0) {
     char* end;
     float af = strtof(&command[7], &end);
     if (end == &command[7] || !looksLikeANumber(&command[7]) || af < 0 || af > 9) {
@@ -101,7 +95,7 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     sprintf(reply, "> %d.%d%%", dc_int, dc_frac);
     return true;
   }
-  if (memcmp(command, "set dutycycle ", 14) == 0) {
+  if (strncmp(command, "set dutycycle ", 14) == 0) {
     float dc = atof(&command[14]);
     if (!looksLikeANumber(&command[14]) || dc < 1 || dc > 100) {
       strcpy(reply, "ERROR: dutycycle must be 1-100");
@@ -119,7 +113,7 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     sprintf(reply, "> %d", (uint32_t) getIntThresh());
     return true;
   }
-  if (memcmp(command, "set int.thresh ", 15) == 0) {
+  if (strncmp(command, "set int.thresh ", 15) == 0) {
     setIntThresh(atoi(&command[15]));
     strcpy(reply, "OK");
     return true;
@@ -129,7 +123,7 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     sprintf(reply, "> %s", isCadEnabled() ? "on" : "off");
     return true;
   }
-  if (memcmp(command, "set cad ", 8) == 0) {
+  if (strncmp(command, "set cad ", 8) == 0) {
     setCadEnabled(memcmp(&command[8], "on", 2) == 0);
     strcpy(reply, "OK");
     return true;
@@ -139,7 +133,7 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     sprintf(reply, "> %s", getRxGain() != 0 ? "on" : "off");
     return true;
   }
-  if (memcmp(command, "set radio.rxgain ", 17) == 0) {
+  if (strncmp(command, "set radio.rxgain ", 17) == 0) {
     bool enabled = memcmp(&command[17], "on", 2) == 0;
     setRxGain(enabled);
     if (radio_driver.setRxBoostedGainMode(enabled)) {
@@ -150,12 +144,18 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     return true;
   }
 
-  if (memcmp(command, "get tx", 6) == 0 && (command[6] == 0 || command[6] == ' ')) {
+  if (strncmp(command, "get tx", 6) == 0 && (command[6] == 0 || command[6] == ' ')) {
     sprintf(reply, "> %d", (int32_t) getTxPower());
     return true;
   }
-  if (memcmp(command, "set tx ", 7) == 0) {
-    setTxPower(atoi(&command[7]));
+  if (strncmp(command, "set tx ", 7) == 0) {
+    char* end;
+    const long power = strtol(command + 7, &end, 10);
+    if (*end || end == command + 7 || power < -17 || power > 22 || !LoRaProfile::validPower(power)) {
+      strcpy(reply, "Error: invalid power");
+      return true;
+    }
+    setTxPower(power);
     radio_driver.setTxPower(getTxPower());
     strcpy(reply, "OK");
     return true;
@@ -165,7 +165,7 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     sprintf(reply, "> %s", StrHelper::ftoa(getRxDelay()));
     return true;
   }
-  if (memcmp(command, "set rxdelay ", 12) == 0) {
+  if (strncmp(command, "set rxdelay ", 12) == 0) {
     float db = atof(&command[12]);
     if (db >= 0 && db <= 20.0f) {
       setRxDelay(db);
@@ -180,7 +180,7 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     sprintf(reply, "> %d", (uint32_t) getAgcResetInt());
     return true;
   }
-  if (memcmp(command, "set agc.reset.interval ", 23) == 0) {
+  if (strncmp(command, "set agc.reset.interval ", 23) == 0) {
     int secs = atoi(&command[23]);
     secs = constrain(secs, 0, 255 * 4);
     setAgcResetInt((uint16_t) secs);
@@ -192,7 +192,7 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     sprintf(reply, "> %d", (uint32_t)getHashMode());
     return true;
   }
-  if (memcmp(command, "set path.hash.mode ", 19) == 0) {
+  if (strncmp(command, "set path.hash.mode ", 19) == 0) {
     const char* config = command + 19;
     uint8_t mode = atoi(config);
     if (mode < 3) {
@@ -208,7 +208,7 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     sprintf(reply, "> %d", (uint32_t) getMultiAcks());
     return true;
   }
-  if (memcmp(command, "set multi.acks ", 15) == 0) {
+  if (strncmp(command, "set multi.acks ", 15) == 0) {
     setMultiAcks(atoi(&command[15]));
     strcpy(reply, "OK");
     return true;
@@ -218,7 +218,7 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     sprintf(reply, "> %s", StrHelper::ftoa(getFloodTxDelay()));
     return true;
   }
-  if (memcmp(command, "set txdelay ", 12) == 0) {
+  if (strncmp(command, "set txdelay ", 12) == 0) {
     float f = atof(&command[12]);
     if (f >= 0 && f <= 2.0f) {
       setFloodTxDelay(f);
@@ -233,7 +233,7 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     sprintf(reply, "> %s", StrHelper::ftoa(getDirectTxDelay()));
     return true;
   }
-  if (memcmp(command, "set direct.txdelay ", 19) == 0) {
+  if (strncmp(command, "set direct.txdelay ", 19) == 0) {
     float f = atof(&command[19]);
     if (f >= 0 && f <= 2.0f) {
       setDirectTxDelay(f);

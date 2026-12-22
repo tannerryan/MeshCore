@@ -1,61 +1,48 @@
 #include "ClientACL.h"
+#include <helpers/FileSnapshot.h>
 
-static File openWrite(FILESYSTEM* _fs, const char* filename) {
-  #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-    _fs->remove(filename);
-    return _fs->open(filename, FILE_O_WRITE);
-  #elif defined(RP2040_PLATFORM)
-    return _fs->open(filename, "w");
-  #else
-    return _fs->open(filename, "w", true);
-  #endif
+static bool readClients(File& file, ClientInfo* clients = nullptr) {
+  constexpr unsigned size = 136;
+  if (file.size() % size || file.size() > MAX_CLIENTS * size) return false;
+  uint8_t keys[MAX_CLIENTS][PUB_KEY_SIZE];
+  for (size_t i = 0; i < file.size() / size; ++i) {
+    ClientInfo c{};
+    uint16_t reserved;
+    if (file.read(keys[i], PUB_KEY_SIZE) != PUB_KEY_SIZE ||
+        file.read(&c.permissions, 1) != 1 || !(c.permissions & PERM_ACL_ROLE_MASK) ||
+        file.read(reinterpret_cast<uint8_t*>(&c.extra.room.sync_since), 4) != 4 ||
+        file.read(reinterpret_cast<uint8_t*>(&reserved), 2) != 2 || reserved ||
+        file.read(&c.out_path_len, 1) != 1 ||
+        (c.out_path_len != OUT_PATH_UNKNOWN && !mesh::Packet::isValidPathLen(c.out_path_len)) ||
+        file.read(c.out_path, MAX_PATH_SIZE) != MAX_PATH_SIZE ||
+        file.read(c.shared_secret, PUB_KEY_SIZE) != PUB_KEY_SIZE) return false;
+    for (size_t j = 0; j < i; ++j) if (!memcmp(keys[j], keys[i], PUB_KEY_SIZE)) return false;
+    if (clients) {
+      c.id = mesh::Identity(keys[i]);
+      clients[i] = c;
+    }
+  }
+  return true;
 }
 
 void ClientACL::load(FILESYSTEM* fs, const mesh::LocalIdentity& self_id) {
   _fs = fs;
   num_clients = 0;
-  if (_fs->exists("/s_contacts")) {
-  #if defined(RP2040_PLATFORM)
-    File file = _fs->open("/s_contacts", "r");
-  #else
-    File file = _fs->open("/s_contacts");
-  #endif
-    if (file) {
-      bool full = false;
-      while (!full) {
-        ClientInfo c;
-        uint8_t pub_key[32];
-        uint8_t unused[2];
-
-        memset(&c, 0, sizeof(c));
-
-        bool success = (file.read(pub_key, 32) == 32);
-        success = success && (file.read((uint8_t *) &c.permissions, 1) == 1);
-        success = success && (file.read((uint8_t *) &c.extra.room.sync_since, 4) == 4);
-        success = success && (file.read(unused, 2) == 2);
-        success = success && (file.read((uint8_t *)&c.out_path_len, 1) == 1);
-        success = success && (file.read(c.out_path, 64) == 64);
-        success = success && (file.read(c.shared_secret, PUB_KEY_SIZE) == PUB_KEY_SIZE); // will be recalculated below
-
-        if (!success) break; // EOF
-
-        c.id = mesh::Identity(pub_key);
-        self_id.calcSharedSecret(c.shared_secret, pub_key);  // recalculate shared secrets in case our private key changed
-        if (num_clients < MAX_CLIENTS) {
-          clients[num_clients++] = c;
-        } else {
-          full = true;
-        }
-      }
-      file.close();
-    }
+  bool found;
+  if (!file_snapshot::load(fs, "/s_contacts", [](File& file) { return readClients(file); },
+      [&](File& file) {
+        if (!readClients(file, clients)) return false;
+        num_clients = file.size() / 136;
+        return true;
+      }, found)) file_snapshot::storageError();
+  for (int i = 0; i < num_clients; ++i) {
+    self_id.calcSharedSecret(clients[i].shared_secret, clients[i].id.pub_key);
   }
 }
 
-void ClientACL::save(FILESYSTEM* fs, bool (*filter)(ClientInfo*)) {
+bool ClientACL::save(FILESYSTEM* fs, bool (*filter)(ClientInfo*)) {
   _fs = fs;
-  File file = openWrite(_fs, "/s_contacts");
-  if (file) {
+  return file_snapshot::save(_fs, "/s_contacts", [&](File& file) {
     uint8_t unused[2];
     memset(unused, 0, sizeof(unused));
 
@@ -71,17 +58,15 @@ void ClientACL::save(FILESYSTEM* fs, bool (*filter)(ClientInfo*)) {
       success = success && (file.write(c->out_path, 64) == 64);
       success = success && (file.write(c->shared_secret, PUB_KEY_SIZE) == PUB_KEY_SIZE);
 
-      if (!success) break; // write failed
+      if (!success) return false;
     }
-    file.close();
-  }
+    return true;
+  }, [](File& file) { return readClients(file); });
 }
 
 bool ClientACL::clear() {
   if (!_fs) return false; // no filesystem, nothing to clear
-  if (_fs->exists("/s_contacts")) {
-    _fs->remove("/s_contacts");
-  }
+  if (!file_snapshot::remove(_fs, "/s_contacts")) return false;
   memset(clients, 0, sizeof(clients));
   num_clients = 0;
   return true;
@@ -127,6 +112,7 @@ ClientInfo* ClientACL::putClient(const mesh::Identity& id, uint8_t init_perms, b
 }
 
 bool ClientACL::applyPermissions(const mesh::LocalIdentity& self_id, const uint8_t* pubkey, int key_len, uint8_t perms) {
+  if (key_len <= 0 || key_len > PUB_KEY_SIZE) return false;
   ClientInfo* c;
   if ((perms & PERM_ACL_ROLE_MASK) == PERM_ACL_GUEST) {  // guest role is not persisted in contacts
     c = getClient(pubkey, key_len);

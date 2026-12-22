@@ -202,6 +202,32 @@ TEST_F(KissModemFixture, PingResponseKeepsStandardKissFraming) {
   EXPECT_EQ(serial.writesSnapshot(), expected);
 }
 
+TEST_F(KissModemFixture, HostInputBudgetLeavesTimeForTransmitCompletion) {
+  serial.pushRx(dataFrame({0x01}));
+  advanceToTxSending();
+  ASSERT_EQ(radio.startSendCount(), 1);
+
+  serial.pushRx(std::vector<uint8_t>(4096, 0));
+  modem.loop();
+
+  EXPECT_GT(serial.available(), 0);
+  EXPECT_LT(serial.available(), 4096);
+  EXPECT_EQ(radio.sendFinishedCount(), 1);
+}
+
+TEST_F(KissModemFixture, HostFrameContinuesAcrossInputBudgetBoundary) {
+  std::vector<uint8_t> input(254, 0);
+  input.insert(input.end(), {KISS_FEND, KISS_CMD_SETHARDWARE, HW_CMD_PING, KISS_FEND});
+  serial.pushRx(input);
+
+  modem.loop();
+  EXPECT_EQ(serial.writesCount(), 0U);
+  modem.loop();
+
+  const std::vector<uint8_t> expected = {KISS_FEND, KISS_CMD_SETHARDWARE, HW_RESP(HW_CMD_PING), KISS_FEND};
+  EXPECT_EQ(serial.writesSnapshot(), expected);
+}
+
 TEST_F(KissModemFixture, PingResponseKeepsFramingWithPartialBulkWrites) {
   serial.setMaxWriteChunk(TEST_PARTIAL_WRITE_CHUNK);
   serial.pushRx({KISS_FEND, KISS_CMD_SETHARDWARE, HW_CMD_PING, KISS_FEND});

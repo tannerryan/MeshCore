@@ -1,36 +1,19 @@
-# QR Codes
+# Channel and contact QR codes
 
-This document provides an overview of QR Code formats that can be used for sharing MeshCore channels and contacts. The formats described below are supported by the MeshCore mobile app.
+Encode the link as a QR code for a compatible MeshCore client. URL-encode names and scope values.
 
-## Add Channel
+## Share a channel
 
-**Example URL**:
+**Anyone who can scan the code gets the channel key.** Keep private channel codes out of public screenshots. Use a unique 16-byte key written as 32 hex digits. Add the optional `region_scope` parameter for a scoped channel.
 
+```text
+meshcore://channel/add?name=Example&secret=0123456789abcdef0123456789abcdef
 ```
-meshcore://channel/add?name=Public&secret=8b3387e9c5cdea6ac9e5edbaa115cd72
-```
 
-**Parameters**:
+## Share a contact
 
-- `name`: Channel name (URL-encoded)
-- `secret`: 16-byte secret represented as 32 hex characters
-- `region_scope`: Region Scope (optional, URL-encoded if provided)
-    - Supported by MeshCore App v1.47.0+
+Use the contact's 64-digit hexadecimal public key. Set `type` to 1 for a companion, 2 for a repeater, 3 for a room server or 4 for a sensor.
 
-## Add Contact
-
-**Example URL**:
-
-```
+```text
 meshcore://contact/add?name=Example+Contact&public_key=9cd8fcf22a47333b591d96a2b848b73f457b1bb1a3ea2453a885f9e5787765b1&type=1
 ```
-
-**Parameters**:
-
-- `name`: Contact name (URL-encoded if needed)
-- `public_key`: 32-byte public key represented as 64 hex characters
-- `type`: numeric contact type
-    - `1`: Companion
-    - `2`: Repeater
-    - `3`: Room Server
-    - `4`: Sensor

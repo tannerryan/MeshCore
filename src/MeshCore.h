@@ -4,6 +4,13 @@
 #include <stddef.h>
 #include <math.h>
 
+#ifndef FIRMWARE_VERSION
+#define FIRMWARE_VERSION "1.0.0"
+#endif
+#ifndef FIRMWARE_BUILD_DATE
+#define FIRMWARE_BUILD_DATE "unknown"
+#endif
+
 #define MAX_HASH_SIZE        8
 #define PUB_KEY_SIZE        32
 #define PRV_KEY_SIZE        64
@@ -63,7 +70,7 @@ public:
   virtual void setGpio(uint32_t values) {}
   virtual uint8_t getStartupReason() const = 0;
   virtual bool getBootloaderVersion(char* version, size_t max_len) { return false; }
-  virtual bool startOTAUpdate(const char* id, char reply[]) { return false; }   // not supported
+  virtual bool startOTAUpdate(const char* id, char reply[]) { return false; }
 
   // Power management interface (boards with power management override these)
   virtual bool isPwrMgtInitialised() const { return false; }

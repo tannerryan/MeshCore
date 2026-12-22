@@ -2,8 +2,9 @@
 #include "CommonCLI.h"
 #include "TxtDataHelpers.h"
 #include "AdvertDataHelpers.h"
-#include "TxtDataHelpers.h"
 #include <RTClib.h>
+#include <helpers/LoRaStorage.h>
+#include <helpers/radiolib/RadioLibWrappers.h>
 
 #ifndef BRIDGE_MAX_BAUD
 #define BRIDGE_MAX_BAUD 115200
@@ -27,144 +28,43 @@ static bool isValidName(const char *n) {
   return true;
 }
 
-void CommonCLI::loadPrefs(FILESYSTEM* fs) {
-  if (fs->exists("/prefs.json")) {
-#if defined(RP2040_PLATFORM)
-    File file = fs->open("/prefs.json", "r");
-#else
-    File file = fs->open("/prefs.json");
-#endif
-    if (file) {
-      _prefs->loadSerial(file);   // new Serial prefs
-      file.close();
-    }
-  } else if (fs->exists("/com_prefs")) {
-    loadPrefsInt(fs, "/com_prefs");
-    if (savePrefs(fs)) {  // save to new Serial prefs
-  //    fs->remove("/com_prefs");  // remove old
-    }
+bool CommonCLI::loadPrefs(FILESYSTEM* fs, RadioLibWrapper& radio) {
+  driver = &radio;
+  storage = fs;
+  lora::State state;
+  lora::loadConfig(fs, _callbacks->getRole(), *_prefs, state);
+  if (state == lora::State::Fault) file_snapshot::storageError();
+  if (state == lora::State::Unknown) {
+    _prefs->advert_interval = _prefs->flood_advert_interval = 0;
   }
-}
-
-void CommonCLI::loadPrefsInt(FILESYSTEM* fs, const char* filename) {  // Legacy prefs loader
-#if defined(RP2040_PLATFORM)
-  File file = fs->open(filename, "r");
-#else
-  File file = fs->open(filename);
-#endif
-  if (file) {
-    uint8_t pad[8];
-
-    file.read((uint8_t *)&_prefs->airtime_factor, sizeof(_prefs->airtime_factor));    // 0
-    file.read((uint8_t *)&_prefs->node_name, sizeof(_prefs->node_name));              // 4
-    file.read(pad, 4);                                                                // 36
-    file.read((uint8_t *)&_prefs->node_lat, sizeof(_prefs->node_lat));                // 40
-    file.read((uint8_t *)&_prefs->node_lon, sizeof(_prefs->node_lon));                // 48
-    file.read((uint8_t *)&_prefs->password[0], sizeof(_prefs->password));             // 56
-    file.read((uint8_t *)&_prefs->freq, sizeof(_prefs->freq));                        // 72
-    file.read((uint8_t *)&_prefs->tx_power_dbm, sizeof(_prefs->tx_power_dbm));        // 76
-    file.read((uint8_t *)&_prefs->disable_fwd, sizeof(_prefs->disable_fwd));          // 77
-    file.read((uint8_t *)&_prefs->advert_interval, sizeof(_prefs->advert_interval));  // 78
-    file.read(pad, 1);                                                                // 79 : 1 byte unused (was rx_boosted_gain in v1.14.1, moved to end for upgrade compat)
-    file.read((uint8_t *)&_prefs->rx_delay_base, sizeof(_prefs->rx_delay_base));      // 80
-    file.read((uint8_t *)&_prefs->tx_delay_factor, sizeof(_prefs->tx_delay_factor));  // 84
-    file.read((uint8_t *)&_prefs->guest_password[0], sizeof(_prefs->guest_password)); // 88
-    file.read((uint8_t *)&_prefs->direct_tx_delay_factor, sizeof(_prefs->direct_tx_delay_factor)); // 104
-    file.read(pad, 4); // 108 : 4 bytes unused
-    file.read((uint8_t *)&_prefs->sf, sizeof(_prefs->sf));                                         // 112
-    file.read((uint8_t *)&_prefs->cr, sizeof(_prefs->cr));                                         // 113
-    file.read((uint8_t *)&_prefs->allow_read_only, sizeof(_prefs->allow_read_only));               // 114
-    file.read((uint8_t *)&_prefs->multi_acks, sizeof(_prefs->multi_acks));                         // 115
-    file.read((uint8_t *)&_prefs->bw, sizeof(_prefs->bw));                                         // 116
-    file.read((uint8_t *)&_prefs->agc_reset_interval, sizeof(_prefs->agc_reset_interval));         // 120
-    file.read((uint8_t *)&_prefs->path_hash_mode, sizeof(_prefs->path_hash_mode));                 // 121
-    file.read((uint8_t *)&_prefs->loop_detect, sizeof(_prefs->loop_detect));                       // 122
-    file.read(pad, 1);                                                                             // 123
-    file.read((uint8_t *)&_prefs->flood_max, sizeof(_prefs->flood_max));                           // 124
-    file.read((uint8_t *)&_prefs->flood_advert_interval, sizeof(_prefs->flood_advert_interval));   // 125
-    file.read((uint8_t *)&_prefs->interference_threshold, sizeof(_prefs->interference_threshold)); // 126
-    file.read((uint8_t *)&_prefs->bridge_enabled, sizeof(_prefs->bridge_enabled));                 // 127
-    file.read((uint8_t *)&_prefs->bridge_delay, sizeof(_prefs->bridge_delay));                     // 128
-    file.read((uint8_t *)&_prefs->bridge_pkt_src, sizeof(_prefs->bridge_pkt_src));                 // 130
-    file.read((uint8_t *)&_prefs->bridge_baud, sizeof(_prefs->bridge_baud));                       // 131
-    file.read((uint8_t *)&_prefs->bridge_channel, sizeof(_prefs->bridge_channel));                 // 135
-    file.read((uint8_t *)&_prefs->bridge_secret, sizeof(_prefs->bridge_secret));                   // 136
-    file.read((uint8_t *)&_prefs->powersaving_enabled, sizeof(_prefs->powersaving_enabled));       // 152
-    file.read(pad, 3);                                                                             // 153
-    file.read((uint8_t *)&_prefs->gps_enabled, sizeof(_prefs->gps_enabled));                       // 156
-    file.read((uint8_t *)&_prefs->gps_interval, sizeof(_prefs->gps_interval));                     // 157
-    file.read((uint8_t *)&_prefs->advert_loc_policy, sizeof (_prefs->advert_loc_policy));          // 161
-    file.read((uint8_t *)&_prefs->discovery_mod_timestamp, sizeof(_prefs->discovery_mod_timestamp)); // 162
-    file.read((uint8_t *)&_prefs->adc_multiplier, sizeof(_prefs->adc_multiplier));                 // 166
-    file.read((uint8_t *)_prefs->owner_info, sizeof(_prefs->owner_info));                          // 170
-    file.read((uint8_t *)&_prefs->rx_boosted_gain, sizeof(_prefs->rx_boosted_gain));               // 290
-    file.read((uint8_t *)&_prefs->flood_max_unscoped, sizeof(_prefs->flood_max_unscoped));         // 291
-    file.read((uint8_t *)&_prefs->flood_max_advert, sizeof(_prefs->flood_max_advert));             // 292
-    file.read((uint8_t *)&_prefs->radio_fem_rxgain, sizeof(_prefs->radio_fem_rxgain));             // 293
-    file.read((uint8_t *)&_prefs->cad_enabled, sizeof(_prefs->cad_enabled));                       // 294
-    // next: 295
-
-    // sanitise bad pref values
-    _prefs->rx_delay_base = constrain(_prefs->rx_delay_base, 0, 20.0f);
-    _prefs->tx_delay_factor = constrain(_prefs->tx_delay_factor, 0, 2.0f);
-    _prefs->direct_tx_delay_factor = constrain(_prefs->direct_tx_delay_factor, 0, 2.0f);
-    _prefs->airtime_factor = constrain(_prefs->airtime_factor, 0, 9.0f);
-    _prefs->freq = constrain(_prefs->freq, 150.0f, 2500.0f);
-    _prefs->bw = constrain(_prefs->bw, 7.8f, 500.0f);
-    _prefs->sf = constrain(_prefs->sf, 5, 12);
-    _prefs->cr = constrain(_prefs->cr, 5, 8);
-    _prefs->tx_power_dbm = constrain(_prefs->tx_power_dbm, -9, 30);
-    _prefs->multi_acks = constrain(_prefs->multi_acks, 0, 1);
-    _prefs->adc_multiplier = constrain(_prefs->adc_multiplier, 0.0f, 10.0f);
-    _prefs->path_hash_mode = constrain(_prefs->path_hash_mode, 0, 2);   // NOTE: mode 3 reserved for future
-
-    // sanitise bad bridge pref values
-    _prefs->bridge_enabled = constrain(_prefs->bridge_enabled, 0, 1);
-    _prefs->bridge_delay = constrain(_prefs->bridge_delay, 0, 10000);
-    _prefs->bridge_pkt_src = constrain(_prefs->bridge_pkt_src, 0, 1);
-    _prefs->bridge_baud = constrain(_prefs->bridge_baud, 9600, BRIDGE_MAX_BAUD);
-    _prefs->bridge_channel = constrain(_prefs->bridge_channel, 0, 14);
-
-    _prefs->powersaving_enabled = constrain(_prefs->powersaving_enabled, 0, 1);
-
-    _prefs->gps_enabled = constrain(_prefs->gps_enabled, 0, 1);
-    _prefs->advert_loc_policy = constrain(_prefs->advert_loc_policy, 0, 2);
-
-    // sanitise settings
-    _prefs->rx_boosted_gain = constrain(_prefs->rx_boosted_gain, 0, 1); // boolean
-    _prefs->radio_fem_rxgain = constrain(_prefs->radio_fem_rxgain, 0, 1); // boolean
-    _prefs->radio_fem_txgain = constrain(_prefs->radio_fem_txgain, 0, 1); // boolean
-    _prefs->cad_enabled = constrain(_prefs->cad_enabled, 0, 1); // boolean
-
-    file.close();
-  }
+  return state == lora::State::On;
 }
 
 bool CommonCLI::savePrefs(FILESYSTEM* fs) {
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-  fs->remove("/prefs.json");
-  File file = fs->open("/prefs.json", FILE_O_WRITE);
-#elif defined(RP2040_PLATFORM)
-  File file = fs->open("/prefs.json", "w");
-#else
-  File file = fs->open("/prefs.json", "w", true);
-#endif
-  if (file) {
-    bool success = _prefs->saveSerial(file);
-    file.close();
-    return success;
-  }
-  return false;
+  driver->checkProfile(LoRaProfile::from(*_prefs));
+  return lora::saveConfig(fs, _callbacks->getRole(), *_prefs, driver->txGranted());
 }
 
 #define MIN_LOCAL_ADVERT_INTERVAL   60
 
-void CommonCLI::savePrefs() {
-  if (_prefs->advert_interval * 2 < MIN_LOCAL_ADVERT_INTERVAL) {
-    _prefs->advert_interval = 0;  // turn it off, now that device has been manually configured
-  }
-  _callbacks->savePrefs();
+bool CommonCLI::savePrefs() {
+  if (!_callbacks->savePrefs()) return false;
   _prefs->clearDirty();
+  return true;
+}
+
+void CommonCLI::savePassword(char (&field)[sizeof(NodePrefs::password)], const char* value, char* reply) {
+  char previous[sizeof(field)];
+  memcpy(previous, field, sizeof(field));
+  const auto interval = _prefs->advert_interval;
+  StrHelper::strzcpy(field, value, sizeof(field));
+  if (savePrefs()) {
+    strcpy(reply, "OK");
+  } else {
+    memcpy(field, previous, sizeof(field));
+    _prefs->advert_interval = interval;
+    strcpy(reply, "Error, could not save password");
+  }
 }
 
 uint8_t CommonCLI::buildAdvertData(uint8_t node_type, uint8_t* app_data) {
@@ -180,9 +80,20 @@ uint8_t CommonCLI::buildAdvertData(uint8_t node_type, uint8_t* app_data) {
   }
 }
 
-void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* reply) {
+void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* reply, bool usbConsole) {
+    if (temporary && !strcmp(command, "lora tx confirm")) {
+      strcpy(reply, "Error: temporary radio settings");
+      return;
+    }
+    if (lora::command(*driver, storage, "/prefs.json", _callbacks->getRole(),
+          LoRaProfile::from(*_prefs), command, reply, usbConsole,
+          [&](bool enable) { return lora::saveConfig(storage, _callbacks->getRole(), *_prefs, enable); })) return;
+    if (!driver->txAllowed() && strncmp(command, "advert", 6) == 0) {
+      strcpy(reply, "Error: LoRa TX off");
+      return;
+    }
     if (_prefs->getRadioPrefs()->handleCommand(command, sender_timestamp, reply)) {   // is a radio CLI command?
-      if (_prefs->getRadioPrefs()->isDirty()) { savePrefs(); }
+      if (_prefs->getRadioPrefs()->isDirty() && !savePrefs()) strcpy(reply, "Error: save failed, check after reboot");
       return;
     }
     // hook for variant-specific CLI processing
@@ -218,10 +129,14 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
       } else {
         strcpy(reply, "ERR: clock cannot go backwards");
       }
-    } else if (memcmp(command, "start ota", 9) == 0) {
-      if (!_board->startOTAUpdate(_prefs->node_name, reply)) {
-        strcpy(reply, "Error");
+#ifdef NRF52_PLATFORM
+    } else if (strcmp(command, "start ota") == 0) {
+      if (!usbConsole) {
+        strcpy(reply, "Start DFU from the USB console");
+      } else if (!_board->startOTAUpdate(_prefs->node_name, reply)) {
+        strcpy(reply, "Could not start DFU");
       }
+#endif
     } else if (memcmp(command, "clock", 5) == 0) {
       uint32_t now = getRTCClock()->getCurrentTime();
       DateTime dt = DateTime(now);
@@ -252,6 +167,10 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
         strcpy(reply, "ERR: bad pubkey");
       }
     } else if (memcmp(command, "tempradio ", 10) == 0) {
+      if (strlen(command + 10) >= sizeof(tmp)) {
+        strcpy(reply, "Error, invalid params");
+        return;
+      }
       strcpy(tmp, &command[10]);
       const char *parts[5];
       int num = mesh::Utils::parseTextParts(tmp, parts, 5);
@@ -260,7 +179,16 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
       uint8_t sf  = num > 2 ? atoi(parts[2]) : 0;
       uint8_t cr  = num > 3 ? atoi(parts[3]) : 0;
       int temp_timeout_mins  = num > 4 ? atoi(parts[4]) : 0;
-      if (freq >= 150.0f && freq <= 2500.0f && sf >= 5 && sf <= 12 && cr >= 5 && cr <= 8 && bw >= 7.0f && bw <= 500.0f && temp_timeout_mins > 0) {
+      if (LoRaProfile::validParams(freq, bw, sf, cr) && temp_timeout_mins > 0 && temp_timeout_mins <= 35791) {
+        const LoRaProfile requested{freq, bw, sf, cr, _prefs->tx_power_dbm};
+        if (!(requested == LoRaProfile::from(*_prefs))) {
+          driver->disableTx();
+          if (!savePrefs()) {
+            strcpy(reply, "Error: TX off locally, save failed. Check after reboot");
+            return;
+          }
+        }
+        temporary = true;
         _callbacks->applyTempRadioParams(freq, bw, sf, cr, temp_timeout_mins);
         sprintf(reply, "OK - temp params for %d mins", temp_timeout_mins);
       } else {
@@ -270,13 +198,14 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
       // change admin password
       char pw[sizeof(_prefs->password)];
       StrHelper::strncpy(pw, &command[9], sizeof(pw));
-      if (strcmp(pw, _prefs->guest_password) == 0 || (_prefs->ro_password[0] && strcmp(pw, _prefs->ro_password) == 0)) {
+      if (strlen(&command[9]) >= sizeof(pw)) {
+        strcpy(reply, "Error, password too long");
+      } else if (pw[0] && strcmp(pw, _prefs->ethernet_password) == 0) {
+        strcpy(reply, "Error, must differ from the Ethernet password");
+      } else if (pw[0] && (strcmp(pw, _prefs->guest_password) == 0 || strcmp(pw, _prefs->ro_password) == 0)) {
         strcpy(reply, "Error, must differ from guest and ro passwords");
       } else {
-        strcpy(_prefs->password, pw);
-        savePrefs();
-        sprintf(reply, "password now: ");
-        StrHelper::strncpy(&reply[14], _prefs->password, 160-15);   // echo back just to let admin know for sure!!
+        savePassword(_prefs->password, pw, reply);
       }
     } else if (memcmp(command, "clear stats", 11) == 0) {
       _callbacks->clearStats();
@@ -284,12 +213,27 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
     } else if (memcmp(command, "get ", 4) == 0) {
       handleGetCmd(sender_timestamp, command, reply);
     } else if (memcmp(command, "set ", 4) == 0) {
-      handleSetCmd(sender_timestamp, command, reply);
-    } else if (sender_timestamp == 0 && strcmp(command, "erase") == 0) {
-      bool s = _callbacks->formatFileSystem();
-      sprintf(reply, "File system erase: %s", s ? "OK" : "Err");
+      handleSetCmd(sender_timestamp, command, reply, usbConsole);
+    } else if (strcmp(command, "erase") == 0) {
+      if (!usbConsole) {
+        strcpy(reply, "File system erase requires the USB console");
+        return;
+      }
+      driver->disableTx();
+      if (_callbacks->formatFileSystem()) {
+        memset(_prefs->ethernet_password, 0, sizeof(_prefs->ethernet_password));
+        strcpy(reply, "File system erase: OK");
+      } else {
+        strcpy(reply, "File system erase: Err");
+      }
     } else if (memcmp(command, "ver", 3) == 0) {
-      sprintf(reply, "%s (Build: %s)", _callbacks->getFirmwareVer(), _callbacks->getBuildDate());
+      if (usbConsole) {
+        // Repeater Setup gates supported commands on the first version number in this reply.
+        snprintf(reply, 160, "v1.19.0 (Build: %s) tannerryan/MeshCore %s",
+                 _callbacks->getBuildDate(), _callbacks->getFirmwareVer());
+      } else {
+        snprintf(reply, 160, "%s (Build: %s)", _callbacks->getFirmwareVer(), _callbacks->getBuildDate());
+      }
     } else if (memcmp(command, "board", 5) == 0) {
       sprintf(reply, "%s", _board->getManufacturerName());
     } else if (strcmp(command, "power") == 0) {
@@ -446,7 +390,7 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
     }
 }
 
-void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* reply) {
+void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* reply, bool usbConsole) {
   const char* config = &command[4];
 
   if (memcmp(config, "allow.read.only ", 16) == 0) {
@@ -460,8 +404,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
     } else {
       _prefs->flood_advert_interval = (uint8_t)(hours);
       _callbacks->updateFloodAdvertTimer();
-      savePrefs();
-      strcpy(reply, "OK");
+      strcpy(reply, savePrefs() ? "OK" : "Error: save failed");
     }
   } else if (memcmp(config, "advert.interval ", 16) == 0) {
     int mins = _atoi(&config[16]);
@@ -470,8 +413,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
     } else {
       _prefs->advert_interval = (uint8_t)(mins / 2);
       _callbacks->updateAdvertTimer();
-      savePrefs();
-      strcpy(reply, "OK");
+      strcpy(reply, savePrefs() ? "OK" : "Error: save failed");
     }
   } else if (memcmp(config, "advert.loc ", 11) == 0) {
     if (memcmp(config+11, "none", 4) == 0) {
@@ -489,38 +431,56 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
     } else {
       strcpy(reply, "Error, invalid policy");
     }    
-  } else if (memcmp(config, "guest.password ", 15) == 0) {
+#ifdef ETHERNET_ENABLED
+  } else if (strncmp(config, "eth.password", 12) == 0 && (config[12] == 0 || config[12] == ' ')) {
+    const char* value = config[12] ? config + 13 : "";
+    auto& password = _prefs->ethernet_password;
+    if (!usbConsole) {
+      strcpy(reply, "Set the Ethernet password from the USB console");
+    } else if (strlen(value) >= sizeof(password)) {
+      strcpy(reply, "Error, password too long");
+    } else if (*value && (strcmp(value, _prefs->password) == 0 ||
+                         strcmp(value, _prefs->guest_password) == 0 ||
+                         strcmp(value, _prefs->ro_password) == 0)) {
+      strcpy(reply, "Error, must differ from the mesh passwords");
+    } else {
+      char previous[sizeof(password)];
+      memcpy(previous, password, sizeof(password));
+      memset(password, 0, sizeof(password));
+      strcpy(password, value);
+      if (_callbacks->savePrefs()) {
+        strcpy(reply, *value ? "OK" : "Ethernet login disabled");
+      } else {
+        memcpy(password, previous, sizeof(password));
+        strcpy(reply, "Error, could not save Ethernet password");
+      }
+    }
+#endif
+  } else if (strncmp(config, "guest.password", 14) == 0 && (config[14] == 0 || config[14] == ' ')) {
     char pw[sizeof(_prefs->guest_password)];
-    StrHelper::strncpy(pw, &config[15], sizeof(pw));
-    if (pw[0] && (strcmp(pw, _prefs->password) == 0 || strcmp(pw, _prefs->ro_password) == 0)) {
+    const char* value = config[14] ? config + 15 : "";
+    StrHelper::strncpy(pw, value, sizeof(pw));
+    if (strlen(value) >= sizeof(pw)) {
+      strcpy(reply, "Error, password too long");
+    } else if (pw[0] && strcmp(pw, _prefs->ethernet_password) == 0) {
+      strcpy(reply, "Error, must differ from the Ethernet password");
+    } else if (pw[0] && (strcmp(pw, _prefs->password) == 0 || strcmp(pw, _prefs->ro_password) == 0)) {
       strcpy(reply, "Error, must differ from admin and ro passwords");
     } else {
-      strcpy(_prefs->guest_password, pw);
-      savePrefs();
-      strcpy(reply, "OK");
+      savePassword(_prefs->guest_password, pw, reply);
     }
   } else if (memcmp(config, "ro.password", 11) == 0 && (config[11] == 0 || config[11] == ' ')) {
     char pw[sizeof(_prefs->ro_password)];
-    StrHelper::strncpy(pw, config[11] ? &config[12] : "", sizeof(pw));   // no value clears it
-    if (pw[0] && (strcmp(pw, _prefs->password) == 0 || strcmp(pw, _prefs->guest_password) == 0)) {
+    const char* value = config[11] ? config + 12 : "";
+    StrHelper::strncpy(pw, value, sizeof(pw));
+    if (strlen(value) >= sizeof(pw)) {
+      strcpy(reply, "Error, password too long");
+    } else if (pw[0] && strcmp(pw, _prefs->ethernet_password) == 0) {
+      strcpy(reply, "Error, must differ from the Ethernet password");
+    } else if (pw[0] && (strcmp(pw, _prefs->password) == 0 || strcmp(pw, _prefs->guest_password) == 0)) {
       strcpy(reply, "Error, must differ from admin and guest passwords");
     } else {
-      strcpy(_prefs->ro_password, pw);   // blank disables read-only logins
-      savePrefs();
-      strcpy(reply, "OK");
-    }
-  } else if (memcmp(config, "prv.key ", 8) == 0) {
-    uint8_t prv_key[PRV_KEY_SIZE];
-    bool success = mesh::Utils::fromHex(prv_key, PRV_KEY_SIZE, &config[8]);
-    // only allow rekey if key is valid
-    if (success && mesh::LocalIdentity::validatePrivateKey(prv_key)) {
-      mesh::LocalIdentity new_id;
-      new_id.readFrom(prv_key, PRV_KEY_SIZE);
-      _callbacks->saveIdentity(new_id);
-      strcpy(reply, "OK, reboot to apply! New pubkey: ");
-      mesh::Utils::toHex(&reply[33], new_id.pub_key, PUB_KEY_SIZE);
-    } else {
-      strcpy(reply, "Error, bad key");
+      savePassword(_prefs->ro_password, pw, reply);
     }
   } else if (memcmp(config, "name ", 5) == 0) {
     if (isValidName(&config[5])) {
@@ -602,9 +562,14 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
       strcpy(reply, "OK");
     }
   } else if (sender_timestamp == 0 && memcmp(config, "freq ", 5) == 0) {
-    _prefs->freq = atof(&config[5]);
-    savePrefs();
-    strcpy(reply, "OK - reboot to apply");
+    char* end;
+    const float frequency = strtof(config + 5, &end);
+    if (*end || !LoRaProfile::validFrequency(frequency)) {
+      strcpy(reply, "Error: invalid frequency");
+      return;
+    }
+    _prefs->freq = frequency;
+    strcpy(reply, savePrefs() ? "OK - reboot to apply" : "Error: save failed, check after reboot");
 #ifdef WITH_BRIDGE
   } else if (memcmp(config, "bridge.enabled ", 15) == 0) {
     _prefs->bridge_enabled = memcmp(&config[15], "on", 2) == 0;
@@ -621,7 +586,13 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
       strcpy(reply, "Error: delay must be between 0-10000 ms");
     }
   } else if (memcmp(config, "bridge.source ", 14) == 0) {
-    _prefs->bridge_pkt_src = memcmp(&config[14], "rx", 2) == 0;
+    const char* source = config + 14;
+    const bool rx = strcmp(source, "rx") == 0 || strcmp(source, "logRx") == 0;
+    if (!rx && strcmp(source, "tx") != 0 && strcmp(source, "logTx") != 0) {
+      strcpy(reply, "Error: use rx or tx");
+      return;
+    }
+    _prefs->bridge_pkt_src = rx;
     savePrefs();
     strcpy(reply, "OK");
 #endif
@@ -637,26 +608,12 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
       sprintf(reply, "Error: baud rate must be between 9600-%d",BRIDGE_MAX_BAUD);
     }
 #endif
-#ifdef WITH_ESPNOW_BRIDGE
-  } else if (memcmp(config, "bridge.channel ", 15) == 0) {
-    int ch = atoi(&config[15]);
-    if (ch > 0 && ch < 15) {
-      _prefs->bridge_channel = (uint8_t)ch;
-      _callbacks->restartBridge();
-      savePrefs();
-      strcpy(reply, "OK");
-    } else {
-      strcpy(reply, "Error: channel must be between 1-14");
-    }
-  } else if (memcmp(config, "bridge.secret ", 14) == 0) {
-    StrHelper::strncpy(_prefs->bridge_secret, &config[14], sizeof(_prefs->bridge_secret));
-    _callbacks->restartBridge();
-    savePrefs();
-    strcpy(reply, "OK");
-#endif
   } else if (memcmp(config, "adc.multiplier ", 15) == 0) {
-    _prefs->adc_multiplier = atof(&config[15]);
-    if (_board->setAdcMultiplier(_prefs->adc_multiplier)) {
+    const float multiplier = atof(&config[15]);
+    if (!isfinite(multiplier) || multiplier < 0.0f || multiplier > 10.0f) {
+      strcpy(reply, "Error, must be from 0 to 10");
+    } else if (_board->setAdcMultiplier(multiplier)) {
+      _prefs->adc_multiplier = multiplier;
       savePrefs();
       if (_prefs->adc_multiplier == 0.0f) {
         strcpy(reply, "OK - using default board multiplier");
@@ -664,9 +621,8 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
         sprintf(reply, "OK - multiplier set to %.3f", _prefs->adc_multiplier);
       }
     } else {
-      _prefs->adc_multiplier = 0.0f;
       strcpy(reply, "Error: unsupported");
-    };
+    }
   #if defined(USE_LR2021)
   } else if (memcmp(config, "extra.sf ", 9) == 0) {
     strcpy(tmp, &config[9]);
@@ -695,7 +651,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
   }
 }
 
-void CommonCLI::handleGetCmd(uint32_t sender_timestamp, char* command, char* reply) {
+void CommonCLI::handleGetCmd(uint32_t sender_timestamp, char* command, char* reply, bool usbConsole) {
   const char* config = &command[4];
   if (memcmp(config, "allow.read.only", 15) == 0) {
     sprintf(reply, "> %s", _prefs->allow_read_only ? "on" : "off");
@@ -718,14 +674,9 @@ void CommonCLI::handleGetCmd(uint32_t sender_timestamp, char* command, char* rep
         strcpy(reply, "Error, invalid policy");
     }    
   } else if (memcmp(config, "guest.password", 14) == 0) {
-    sprintf(reply, "> %s", _prefs->guest_password);
+    strcpy(reply, _prefs->guest_password[0] ? "> set" : "> disabled");
   } else if (memcmp(config, "ro.password", 11) == 0) {
-    sprintf(reply, "> %s", _prefs->ro_password);
-  } else if (sender_timestamp == 0 && memcmp(config, "prv.key", 7) == 0) {  // from serial command line only
-    uint8_t prv_key[PRV_KEY_SIZE];
-    int len = _callbacks->getSelfId().writeTo(prv_key, PRV_KEY_SIZE);
-    mesh::Utils::toHex(tmp, prv_key, len);
-    sprintf(reply, "> %s", tmp);
+    strcpy(reply, _prefs->ro_password[0] ? "> set" : "> disabled");
   } else if (memcmp(config, "name", 4) == 0) {
     sprintf(reply, "> %s", _prefs->node_name);
   } else if (memcmp(config, "repeat", 6) == 0) {
@@ -769,8 +720,6 @@ void CommonCLI::handleGetCmd(uint32_t sender_timestamp, char* command, char* rep
     sprintf(reply, "> %s",
 #ifdef WITH_RS232_BRIDGE
             "rs232"
-#elif WITH_ESPNOW_BRIDGE
-            "espnow"
 #else
             "none"
 #endif
@@ -786,12 +735,6 @@ void CommonCLI::handleGetCmd(uint32_t sender_timestamp, char* command, char* rep
 #ifdef WITH_RS232_BRIDGE
   } else if (memcmp(config, "bridge.baud", 11) == 0) {
     sprintf(reply, "> %d", (uint32_t)_prefs->bridge_baud);
-#endif
-#ifdef WITH_ESPNOW_BRIDGE
-  } else if (memcmp(config, "bridge.channel", 14) == 0) {
-    sprintf(reply, "> %d", (uint32_t)_prefs->bridge_channel);
-  } else if (memcmp(config, "bridge.secret", 13) == 0) {
-    sprintf(reply, "> %s", _prefs->bridge_secret);
 #endif
   } else if (memcmp(config, "bootloader.ver", 14) == 0) {
   #ifdef NRF52_PLATFORM
@@ -843,7 +786,7 @@ void CommonCLI::handleGetCmd(uint32_t sender_timestamp, char* command, char* rep
       sprintf(reply, "No extra SF configured");
     }
   } else {
-    sprintf(reply, "??: %s", config);
+    snprintf(reply, 160, "??: %s", config);
   }
 }
 
@@ -971,8 +914,7 @@ void CommonCLI::handleRegionCmd(char* command, char* reply) {
     if (strcmp(parts[2], "<null>") == 0) {
       _region_map->setDefaultRegion(NULL);
       _callbacks->onDefaultRegionChanged(NULL);
-      _callbacks->saveRegions();  // persist in one atomic step
-      sprintf(reply, " default scope is now <null>");
+      strcpy(reply, _callbacks->saveRegions() ? " default scope is now <null>" : "Err - scope changed but not saved");
     } else {
       auto def = _region_map->findByNamePrefix(parts[2]);
       if (def == NULL) {
@@ -982,8 +924,8 @@ void CommonCLI::handleRegionCmd(char* command, char* reply) {
         def->flags = 0;   // make sure allow flood enabled
         _region_map->setDefaultRegion(def);
         _callbacks->onDefaultRegionChanged(def);
-        _callbacks->saveRegions();  // persist in one atomic step
-        sprintf(reply, " default scope is now %s", def->name);
+        if (_callbacks->saveRegions()) sprintf(reply, " default scope is now %s", def->name);
+        else strcpy(reply, "Err - scope changed but not saved");
       } else {
         strcpy(reply, "Err - region table full");
       }
@@ -1008,6 +950,7 @@ void CommonCLI::handleRegionCmd(char* command, char* reply) {
     auto region = _region_map->findByName(parts[2]);
     if (region) {
       if (_region_map->removeRegion(*region)) {
+        _callbacks->onDefaultRegionChanged(_region_map->getDefaultRegion());
         strcpy(reply, "OK");
       } else {
         strcpy(reply, "Err - not empty");

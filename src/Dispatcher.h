@@ -19,8 +19,27 @@ public:
 /**
  * \brief  Abstraction of this device's packet radio.
 */
+class Dispatcher;
+
 class Radio {
+  friend class Dispatcher;
+  Dispatcher* dispatcher = nullptr;
+  bool permitted = false;
+  bool handlingLocalRx = false;
+
+protected:
+  void setTxAllowed(bool enabled);
+  bool rxLocalOnly = false;
+
 public:
+  bool txGranted() const {
+#ifdef OBSERVER_ONLY
+    return false;
+#else
+    return permitted;
+#endif
+  }
+  bool txAllowed() const { return txGranted() && !handlingLocalRx; }
   virtual void begin() { }
 
   /**
@@ -35,6 +54,7 @@ public:
    * \returns  estimated transmit air-time needed for packet of 'len_bytes', in milliseconds.
   */
   virtual uint32_t getEstAirtimeFor(int len_bytes) = 0;
+  virtual uint32_t receivedAirtime(int len) { return getEstAirtimeFor(len); }
 
   virtual float packetScore(float snr, int packet_len) = 0;
 
@@ -96,6 +116,7 @@ public:
   virtual int getFreeCount() const = 0;
   virtual Packet* getOutboundByIdx(int i) = 0;
   virtual Packet* removeOutboundByIdx(int i) = 0;
+  virtual void inhibitDelayedReplies() = 0;
   virtual void queueInbound(Packet* packet, uint32_t scheduled_for) = 0;
   virtual Packet* getNextInbound(uint32_t now) = 0;
 };
@@ -117,9 +138,14 @@ typedef uint32_t  DispatcherAction;
  *      and scheduling of outbound Packets.
 */
 class Dispatcher {
+  friend class Radio;
+  void permissionChanged();
   Packet* outbound;  // current outbound packet
   unsigned long outbound_expiry, outbound_start, total_air_time, rx_air_time;
   unsigned long next_tx_time;
+  bool tx_waiting;
+  bool estimateFailed = false;
+  bool cad_busy = false;
   unsigned long cad_busy_start;
   unsigned long radio_nonrx_start;
   unsigned long next_floor_calib_time, next_agc_reset_time;
@@ -145,6 +171,7 @@ protected:
     outbound = NULL;
     total_air_time = rx_air_time = 0;
     next_tx_time = ms.getMillis();
+    tx_waiting = true;
     cad_busy_start = 0;
     next_floor_calib_time = next_agc_reset_time = 0;
     _err_flags = 0;
@@ -157,7 +184,15 @@ protected:
 
   virtual DispatcherAction onRecvPacket(Packet* pkt) = 0;
 
-  virtual void logRxRaw(float snr, float rssi, const uint8_t raw[], int len) { }   // custom hook
+  virtual void onTxPermissionChanged() {}
+  virtual bool wantsRawRx() const {
+#if MESH_PACKET_LOGGING
+    return true;
+#else
+    return false;
+#endif
+  }
+  virtual void logRxRaw(float snr, float rssi, const uint8_t raw[], int len) { }
 
   virtual void logRx(Packet* packet, int len, float score) { }   // hooks for custom logging
   virtual void logTx(Packet* packet, int len) { }

@@ -6,18 +6,8 @@
 /*------------ Frame Protocol --------------*/
 #define FIRMWARE_VER_CODE 14
 
-#ifndef FIRMWARE_BUILD_DATE
-#define FIRMWARE_BUILD_DATE "3 Dec 2026"
-#endif
-
-#ifndef FIRMWARE_VERSION
-#define FIRMWARE_VERSION "v1.19.0"
-#endif
-
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
+#if defined(NRF52_PLATFORM)
 #include <InternalFileSystem.h>
-#elif defined(RP2040_PLATFORM)
-#include <LittleFS.h>
 #elif defined(ESP32)
 #include <SPIFFS.h>
 #endif
@@ -27,7 +17,7 @@
 
 #include <RTClib.h>
 #include <helpers/ArduinoHelpers.h>
-#include <helpers/BaseSerialInterface.h>
+#include <helpers/MultiSerialInterface.h>
 #include <helpers/IdentityStore.h>
 #include <helpers/SimpleMeshTables.h>
 #include <helpers/StaticPoolPacketManager.h>
@@ -35,9 +25,6 @@
 
 /* ---------------------------------- CONFIGURATION ------------------------------------- */
 
-#ifndef LORA_FREQ
-#define LORA_FREQ 915.0
-#endif
 #ifndef LORA_BW
 #define LORA_BW 250
 #endif
@@ -75,6 +62,7 @@
 #define REQ_TYPE_GET_STATUS             0x01 // same as _GET_STATS
 #define REQ_TYPE_KEEP_ALIVE             0x02
 #define REQ_TYPE_GET_TELEMETRY_DATA     0x03
+#define REQ_TYPE_GET_OWNER_INFO         0x07
 
 struct AdvertPath {
   uint8_t pubkey_prefix[7];
@@ -89,7 +77,10 @@ public:
   MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMeshTables &tables, DataStore& store);
 
   void begin();
-  void startInterface(BaseSerialInterface &serial);
+#if defined(ETHERNET_ENABLED) || defined(ENABLE_WIFI_INTERFACE)
+  bool tcpEnabled() const;
+#endif
+  void startInterface(MultiSerialInterface& serial);
   void setListener(MeshEventListener* listener) { _listener = listener; }
 
   const char *getNodeName();
@@ -101,14 +92,26 @@ public:
   void handleCmdFrame(size_t len);
 
   void enterCLIRescue() override;
-  void savePrefs() override {
-    _prefs.node_lat = sensors.node_lat;
-    _prefs.node_lon = sensors.node_lon;
-    _store->savePrefs(_prefs);
-    _prefs.clearDirty();
-  }
+  void savePrefs() override { savePrefsChecked(); }
 
 protected:
+  bool savePin(uint32_t pin) {
+    const auto previous = _prefs.ble_pin;
+    _prefs.ble_pin = pin;
+    if (savePrefsChecked()) return true;
+    _prefs.ble_pin = previous;
+    return false;
+  }
+
+  bool savePrefsChecked() {
+    _prefs.node_lat = sensors.node_lat;
+    _prefs.node_lon = sensors.node_lon;
+    prefsFailed = !_store->savePrefs(_prefs);
+    if (prefsFailed) return false;
+    _prefs.clearDirty();
+    return true;
+  }
+
   float getAirtimeBudgetFactor() const override;
   int getInterferenceThreshold() const override;
   bool getCADEnabled() const override;
@@ -126,6 +129,7 @@ protected:
   void sendFloodScoped(const ContactInfo& recipient, mesh::Packet* pkt, uint32_t delay_millis=0) override;
   void sendFloodScoped(const mesh::GroupChannel& channel, mesh::Packet* pkt, uint32_t delay_millis=0) override;
 
+  bool wantsRawRx() const override { return _serial && _serial->isConnected(); }
   void logRxRaw(float snr, float rssi, const uint8_t raw[], int len) override;
   bool isAutoAddEnabled() const override;
   bool shouldAutoAddContactType(uint8_t type) const override;
@@ -140,6 +144,7 @@ protected:
   void queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packet *pkt, uint32_t sender_timestamp,
                     const uint8_t *extra, int extra_len, const char *text);
 
+  void onContactHeard(const ContactInfo& from, bool syncChanged) override;
   void onMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                      const char *text) override;
   void onCommandDataRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
@@ -166,12 +171,16 @@ protected:
   void onSendTimeout() override;
 
   // DataStoreHost methods
-  bool onContactLoaded(const ContactInfo& contact) override { return addContact(contact); }
+  bool onContactLoaded(const ContactInfo& contact, uint16_t slot) override { return restoreContactAt(contact, slot); }
+  void onContactRemoved(const uint8_t* key) override {
+    if (auto* contact = lookupContactByPubKey(key, PUB_KEY_SIZE)) removeContact(*contact);
+  }
   bool getContactForSave(uint32_t idx, ContactInfo& contact) override { return getContactByIdx(idx, contact); }
   bool onChannelLoaded(uint8_t channel_idx, const ChannelDetails& ch) override { return setChannel(channel_idx, ch); }
   bool getChannelForSave(uint8_t channel_idx, ChannelDetails& ch) override { return getChannel(channel_idx, ch); }
 
   void clearPendingReqs() {
+    pending_owner = false;
     pending_login = pending_status = pending_telemetry = pending_discovery = pending_req = 0;
   }
 
@@ -195,25 +204,66 @@ private:
   void writeOKFrame();
   void writeErrFrame(uint8_t err_code);
   void writeDisabledFrame();
-  void writeContactRespFrame(uint8_t code, const ContactInfo &contact);
+  bool writeContactRespFrame(uint8_t code, const ContactInfo &contact);
   void updateContactFromFrame(ContactInfo &contact, uint32_t& last_mod, const uint8_t *frame, int len);
   void addToOfflineQueue(const uint8_t frame[], int len);
-  int getFromOfflineQueue(uint8_t frame[]);
-  int getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[]) override { 
-    return _store->getBlobByKey(key, key_len, dest_buf);
+  int getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[]) override;
+  // One advert can evict an old contact and enqueue its replacement.
+  struct CacheChange {
+    uint8_t key[PUB_KEY_SIZE];
+    uint8_t bytes[MAX_TRANS_UNIT];
+    uint8_t len;  // zero means deletion
+  } cacheChanges[2];
+  uint8_t cacheCount = 0;
+  uint16_t cacheFailures = 0;
+
+  void cacheFailed() {
+    if (cacheFailures != UINT16_MAX) ++cacheFailures;
   }
+
   bool putBlobByKey(const uint8_t key[], int key_len, const uint8_t src_buf[], int len) override {
-    return _store->putBlobByKey(key, key_len, src_buf, len);
+    if (key_len != PUB_KEY_SIZE || len < 0 || len > MAX_TRANS_UNIT) {
+      cacheFailed();
+      return false;
+    }
+    uint8_t index = 0;
+    while (index < cacheCount && memcmp(cacheChanges[index].key, key, PUB_KEY_SIZE)) ++index;
+    if (index == sizeof(cacheChanges) / sizeof(cacheChanges[0])) {
+      cacheFailed();
+      return false;
+    }
+    if (index == cacheCount) ++cacheCount;
+    auto& pending = cacheChanges[index];
+    memcpy(pending.key, key, PUB_KEY_SIZE);
+    pending.len = len;
+    if (len) memcpy(pending.bytes, src_buf, len);
+    return true;  // queued only, no filesystem access from receive callbacks
+  }
+
+  void flushCache() {
+    for (uint8_t i = 0; i < cacheCount; ++i) {
+      const auto& change = cacheChanges[i];
+      const bool saved = change.len
+          ? _store->putBlobByKey(change.key, PUB_KEY_SIZE, change.bytes, change.len)
+          : _store->deleteBlobByKey(change.key, PUB_KEY_SIZE);
+      if (!saved) cacheFailed();
+    }
+    cacheCount = 0;
   }
 
   void checkCLIRescueCmd();
-  bool handleCommand(const char* text, uint32_t sender_timestamp, char* reply);
+#ifndef ENABLE_USB_INTERFACE
+  void checkLocalProvisioning();
+#endif
+  bool handleCommand(const char* text, uint32_t sender_timestamp, char* reply, bool local = false);
   void checkSerialInterface();
   bool isValidClientRepeatFreq(uint32_t f) const;
 
   // helpers, short-cuts
-  void saveChannels() { _store->saveChannels(this); }
-  void saveContacts();
+  bool saveChannels() { return _store->saveChannels(this); }
+  bool saveContacts();
+  bool flushPendingContacts() { return !dirty_contacts_expiry || saveContacts(); }
+  bool eraseStorage(bool rebuild = false);
 
   DataStore* _store;
   NodePrefs _prefs;
@@ -221,7 +271,9 @@ private:
   uint32_t pending_status;
   uint32_t pending_telemetry, pending_discovery;   // pending _TELEMETRY_REQ
   uint32_t pending_req;   // pending _BINARY_REQ
-  BaseSerialInterface *_serial;
+  bool pending_owner = false;
+  MultiSerialInterface* _serial;
+  uint32_t _serialGeneration = 0;
   MeshEventListener* _listener;
 
   ContactsIterator _iter;
@@ -237,6 +289,9 @@ private:
   uint8_t *sign_data;
   uint32_t sign_data_len;
   unsigned long dirty_contacts_expiry;
+  bool contactsFailed = false, prefsFailed = false;
+  void scheduleContacts(const uint8_t* key);
+  void reportRadioApply();
 
   TransportKey send_scope;
 

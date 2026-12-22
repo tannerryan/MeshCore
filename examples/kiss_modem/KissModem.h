@@ -69,6 +69,7 @@
 #define HW_CMD_GET_FEM_STATE     0x1F
 #define HW_CMD_SET_RX_BOOSTED_GAIN 0x20
 #define HW_CMD_GET_RX_BOOSTED_GAIN 0x21
+#define HW_CMD_LORA_TX          0x22
 
 /* Response code = command code | 0x80.  Generic / unsolicited use 0xF0+. */
 #define HW_RESP(cmd)             ((cmd) | 0x80)
@@ -89,6 +90,7 @@
 #define HW_ERR_ENCRYPT_FAILED    0x06
 #define HW_ERR_TX_BUSY           0x07
 #define HW_ERR_UNSUPPORTED       0x08
+#define HW_ERR_STORAGE           0x09
 
 /* GetCapabilities feature bits */
 #define HW_CAP_AGC_RESET         (1UL << 0)
@@ -175,6 +177,7 @@ class KissModem {
 
   TxState _tx_state;
   uint32_t _tx_timer;
+  uint32_t _tx_timeout = 0;
 
   SetRadioCallback _setRadioCallback;
   SetTxPowerCallback _setTxPowerCallback;
@@ -185,6 +188,13 @@ class KissModem {
   PollRxCallback _pollRxCallback;
 
   RadioConfig _config;
+  bool _grantMayPersist = false;
+  bool _offReplyPending = false;
+  uint8_t _offError = 0;
+  void sendOffResult();
+  uint8_t (*_permission)(const RadioConfig&, bool) = nullptr;
+  bool revokeForChange();
+  void cancelWaitingTx();
   bool _signal_report_enabled;
   uint16_t _agc_reset_interval_sec;
   uint32_t _next_agc_reset_ms;
@@ -267,6 +277,11 @@ public:
   void begin();
   void loop();
 
+  void setProvisioning(const RadioConfig& initial, uint8_t (*callback)(const RadioConfig&, bool), bool storedGrant) {
+    _grantMayPersist = storedGrant;
+    _config = initial;
+    _permission = callback;
+  }
   void setRadioCallback(SetRadioCallback cb) { _setRadioCallback = cb; }
   void setTxPowerCallback(SetTxPowerCallback cb) { _setTxPowerCallback = cb; }
   void setGetCurrentRssiCallback(GetCurrentRssiCallback cb) { _getCurrentRssiCallback = cb; }
@@ -283,5 +298,5 @@ public:
   bool isTxBusy() const { return _tx_state != TX_IDLE; }
   /** True only when radio is actually transmitting; use to skip recvRaw in main loop. */
   bool isActuallyTransmitting() const { return _tx_state == TX_SENDING; }
-  bool isHostOutputBackedUp() const { return _tx_frame_count > 0 || _tx_busy_error_pending || _tx_done_pending; }
+  bool isHostOutputBackedUp() const { return _offReplyPending || _tx_frame_count > 0 || _tx_busy_error_pending || _tx_done_pending; }
 };

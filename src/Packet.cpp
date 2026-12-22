@@ -11,21 +11,16 @@ Packet::Packet() {
 }
 
 bool Packet::isValidPathLen(uint8_t path_len) {
-  uint8_t hash_count = path_len & 63;
-  uint8_t hash_size = (path_len >> 6) + 1;
-  if (hash_size == 4) return false;  // Reserved for future
-  return hash_count*hash_size <= MAX_PATH_SIZE;
+  return (path_len >> 6) != 3 && getPathByteLen(path_len) <= MAX_PATH_SIZE;
 }
 
 size_t Packet::writePath(uint8_t* dest, const uint8_t* src, uint8_t path_len) {
-  uint8_t hash_count = path_len & 63;
-  uint8_t hash_size = (path_len >> 6) + 1;
-  size_t len = hash_count*hash_size;
+  size_t len = getPathByteLen(path_len);
   if (len > MAX_PATH_SIZE) {
     MESH_DEBUG_PRINTLN("Packet::copyPath, invalid path_len=%d", (uint32_t)path_len);
     return 0;   // Error
   }
-  memcpy(dest, src, len);
+  if (len > 0) memcpy(dest, src, len);
   return len;
 }
 
@@ -50,6 +45,8 @@ void Packet::calculatePacketHash(uint8_t* hash) const {
 }
 
 uint8_t Packet::writeTo(uint8_t dest[]) const {
+  if (!dest || path_len > UINT8_MAX || !isValidPathLen(path_len) || payload_len > sizeof(payload)) return 0;
+
   uint8_t i = 0;
   dest[i++] = header;
   if (hasTransportCodes()) {
@@ -62,26 +59,45 @@ uint8_t Packet::writeTo(uint8_t dest[]) const {
   return i;
 }
 
-bool Packet::readFrom(const uint8_t src[], uint8_t len) {
-  uint8_t i = 0;
-  header = src[i++];
-  if (hasTransportCodes()) {
-    memcpy(&transport_codes[0], &src[i], 2); i += 2;
-    memcpy(&transport_codes[1], &src[i], 2); i += 2;
+bool Packet::readFrom(const uint8_t src[], size_t len) {
+  return decode(src, len, false);
+}
+
+bool Packet::readFromRadio(const uint8_t src[], size_t len) {
+  return decode(src, len, true);
+}
+
+bool Packet::decode(const uint8_t src[], size_t len, bool from_radio) {
+  _localOnly = false;
+  if (!src || len < 2 || len > MAX_TRANS_UNIT) return false;
+
+  const uint8_t raw_header = src[0];
+  const uint8_t route = raw_header & PH_ROUTE_MASK;
+  const bool has_transport_codes = route == ROUTE_TYPE_TRANSPORT_FLOOD || route == ROUTE_TYPE_TRANSPORT_DIRECT;
+  const size_t path_offset = 1 + (has_transport_codes ? sizeof(transport_codes) : 0);
+  if (path_offset >= len) return false;
+  if (from_radio && ((raw_header >> PH_VER_SHIFT) & PH_VER_MASK) > PAYLOAD_VER_1) return false;
+
+  const uint8_t raw_path_len = src[path_offset];
+  if (!isValidPathLen(raw_path_len)) return false;
+  const size_t path_bytes = getPathByteLen(raw_path_len);
+  const size_t payload_offset = path_offset + 1 + path_bytes;
+  if (payload_offset > len) return false;
+
+  const size_t payload_bytes = len - payload_offset;
+  if (payload_bytes > sizeof(payload) || (!from_radio && payload_bytes == 0)) return false;
+
+  header = raw_header;
+  path_len = raw_path_len;
+  payload_len = payload_bytes;
+  if (has_transport_codes) {
+    memcpy(transport_codes, &src[1], sizeof(transport_codes));
   } else {
     transport_codes[0] = transport_codes[1] = 0;
   }
-  path_len = src[i++];
-  if (!isValidPathLen(path_len)) return false;   // bad encoding
-
-  uint8_t bl = getPathByteLen();
-  memcpy(path, &src[i], bl); i += bl;
-
-  if (i >= len) return false;   // bad encoding
-  payload_len = len - i;
-  if (payload_len > sizeof(payload)) return false;  // bad encoding
-  memcpy(payload, &src[i], payload_len); //i += payload_len;
-  return true;   // success
+  memcpy(path, &src[path_offset + 1], path_bytes);
+  memcpy(payload, &src[payload_offset], payload_bytes);
+  return true;
 }
 
 }

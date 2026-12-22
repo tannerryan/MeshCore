@@ -9,7 +9,7 @@
 bool DynamicConfigSerializer::setByKeyPrv(const char* key, const char* value) {
   if (_fallback && _fallback->setByKey(key, value)) return true;
 
-  // TODO: guard for bad chars (':' or '|')
+  // The separators ':' and '|' are reserved.
   char tmp[MAX_DYNAMIC_CONFG];
   strcpy(tmp, _config);  // make a (modifiable) copy
 

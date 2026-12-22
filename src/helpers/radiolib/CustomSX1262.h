@@ -1,5 +1,6 @@
 #pragma once
 
+#include <helpers/MonotonicMillis.h>
 #include <RadioLib.h>
 #include "MeshCore.h"
 
@@ -8,15 +9,12 @@ class CustomSX1262 : public SX1262 {
   uint32_t _maxPayloadMillis = 3934;
   uint32_t _activityAt = 0;
   bool _headerSeen = false;
+  bool _preambleSeen = false;
 
   public:
     CustomSX1262(Module *mod) : SX1262(mod) { }
 
-  #ifdef RP2040_PLATFORM
-    bool std_init(SPIClassRP2040* spi = NULL)
-  #else
     bool std_init(SPIClass* spi = NULL)
-  #endif
     {
   #ifdef SX126X_DIO3_TCXO_VOLTAGE
       float tcxo = SX126X_DIO3_TCXO_VOLTAGE;
@@ -41,14 +39,6 @@ class CustomSX1262 : public SX1262 {
   #if defined(P_LORA_SCLK)
     #ifdef NRF52_PLATFORM
       if (spi) { spi->setPins(P_LORA_MISO, P_LORA_SCLK, P_LORA_MOSI); spi->begin(); }
-    #elif defined(RP2040_PLATFORM)
-      if (spi) {
-        spi->setMISO(P_LORA_MISO);
-        //spi->setCS(P_LORA_NSS); // Setting CS results in freeze
-        spi->setSCK(P_LORA_SCLK);
-        spi->setMOSI(P_LORA_MOSI);
-        spi->begin();
-      }
     #else
       if (spi) spi->begin(P_LORA_SCLK, P_LORA_MISO, P_LORA_MOSI);
     #endif
@@ -110,16 +100,16 @@ class CustomSX1262 : public SX1262 {
       bool preamble = irq & RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED; // bit 2
       bool header   = irq & RADIOLIB_SX126X_IRQ_HEADER_VALID;      // bit 4
       bool hdrErr   = irq & RADIOLIB_SX126X_IRQ_HEADER_ERR;        // bit 5
-      uint32_t now  = millis();
+      uint32_t now  = arduinoMonotonicMillis();
       if (hdrErr) {
         clearIrqFlags(RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED | RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_HEADER_ERR | RADIOLIB_SX126X_IRQ_SYNC_WORD_VALID);
-        _activityAt = 0;
+        _preambleSeen = false;
         _headerSeen = false;
         return false;
       }
       if (!header && _headerSeen) {
         // something cleared the header flag, reset our state.
-        _activityAt = 0; _headerSeen = false;
+        _preambleSeen = false; _headerSeen = false;
         return false;
       }
 
@@ -128,23 +118,23 @@ class CustomSX1262 : public SX1262 {
         if (now - _activityAt > _maxPayloadMillis) {
           MESH_DEBUG_PRINTLN("Clearing header IRQ after %ums", _maxPayloadMillis);
           clearIrqFlags(RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED | RADIOLIB_SX126X_IRQ_HEADER_VALID | RADIOLIB_SX126X_IRQ_HEADER_ERR | RADIOLIB_SX126X_IRQ_SYNC_WORD_VALID);
-          _activityAt = 0; _headerSeen = false;
+          _preambleSeen = false; _headerSeen = false;
           return false;
         }
         return true;
       }
       if (preamble) {
-        if (_activityAt == 0) _activityAt = now;
+        if (!_preambleSeen) { _preambleSeen = true; _activityAt = now; }
         if (now - _activityAt > _preambleMillis) {
           clearIrqFlags(RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED);
-          _activityAt = 0;
+          _preambleSeen = false;
           MESH_DEBUG_PRINTLN("Clearing preamble IRQ after %ums", _preambleMillis);
 
           return false;
         }
         return true;
       }
-      _activityAt = 0; _headerSeen = false;
+      _preambleSeen = false; _headerSeen = false;
       return false;
     }
 

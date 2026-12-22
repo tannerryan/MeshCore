@@ -32,6 +32,7 @@ class ContactsIterator {
 public:
   ContactsIterator(int start) { next_idx = start; }
   bool hasNext(const BaseChatMesh* mesh, ContactInfo& dest);
+  void removed(int index) { if (index < next_idx) --next_idx; }
 };
 
 #ifndef MAX_CONTACTS
@@ -92,7 +93,22 @@ protected:
     memset(connections, 0, sizeof(connections));
   }
 
+  void onTxPermissionChanged() override {
+    txt_send_timeout = 0;
+    memset(connections, 0, sizeof(connections));
+  }
+
   void bootstrapRTCfromContacts();
+
+  bool restoreContactAt(const ContactInfo& contact, uint16_t slot) {
+    if (slot > getNumContacts() || getNumContacts() >= MAX_CONTACTS || contact.type == ADV_TYPE_NONE) return false;
+    const int pos = MAX_ANON_CONTACTS + slot;
+    for (int i = num_contacts; i > pos; --i) contacts[i] = contacts[i - 1];
+    contacts[pos] = contact;
+    contacts[pos].shared_secret_valid = false;
+    ++num_contacts;
+    return true;
+  }
 
   void resetContacts() {
     memset(contacts, 0, sizeof(contacts[0])*MAX_ANON_CONTACTS);   // set all to have type = ADV_TYPE_NONE(0)
@@ -112,6 +128,7 @@ protected:
   virtual ContactInfo* processAck(const uint8_t *data) = 0;
   virtual void onContactPathUpdated(const ContactInfo& contact) = 0;
   virtual bool onContactPathRecv(ContactInfo& from, uint8_t* in_path, uint8_t in_path_len, uint8_t* out_path, uint8_t out_path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len);
+  virtual void onContactHeard(const ContactInfo&, bool syncChanged) {}
   virtual void onMessageRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text) = 0;
   virtual void onCommandDataRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text) = 0;
   virtual void onCLICommandRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text, char* reply) = 0;
@@ -171,7 +188,7 @@ public:
   void scanRecentContacts(int last_n, ContactVisitor* visitor);
   ContactInfo* searchContactsByPrefix(const char* name_prefix);
   ContactInfo* lookupContactByPubKey(const uint8_t* pub_key, int prefix_len);
-  bool  removeContact(ContactInfo& contact);
+  bool  removeContact(ContactInfo& contact, ContactsIterator* active = nullptr);
   bool  addContact(const ContactInfo& contact);
   int getTotalContactSlots() const { return num_contacts; }
   int getNumContacts() const { return num_contacts - MAX_ANON_CONTACTS; }  // don't include the reserved slots at start

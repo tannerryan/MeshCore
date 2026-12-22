@@ -4,23 +4,25 @@
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <BLEUtils.h>
-#include <BLE2902.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <atomic>
 
 class SerialBLEInterface : public BaseSerialInterface, BLESecurityCallbacks, BLEServerCallbacks, BLECharacteristicCallbacks {
   BLEServer *pServer;
   BLEService *pService;
   BLECharacteristic * pTxCharacteristic;
-  bool deviceConnected;
+  std::atomic<bool> deviceConnected{false};
   bool oldDeviceConnected;
-  bool _isEnabled;
+  std::atomic<bool> _isEnabled{false};
   uint16_t last_conn_id;
   uint32_t _pin_code;
   unsigned long _last_write;
-  unsigned long adv_restart_time;
+  std::atomic<unsigned long> adv_restart_time{0};
+  std::atomic<uint32_t> generation{0};
 
   struct Frame {
+    uint32_t generation;
     uint8_t len;
     uint8_t buf[MAX_FRAME_SIZE];
   };
@@ -40,16 +42,15 @@ protected:
   void onPassKeyNotify(uint32_t pass_key) override;
   bool onConfirmPIN(uint32_t pass_key) override;
   bool onSecurityRequest() override;
-  void onAuthenticationComplete(esp_ble_auth_cmpl_t cmpl) override;
+  void onAuthenticationComplete(ble_gap_conn_desc* desc, int status) override;
 
   // BLEServerCallbacks methods
-  void onConnect(BLEServer* pServer) override;
-  void onConnect(BLEServer* pServer, esp_ble_gatts_cb_param_t *param) override;
-  void onMtuChanged(BLEServer* pServer, esp_ble_gatts_cb_param_t* param) override;
+  void onConnect(BLEServer* pServer, ble_gap_conn_desc *desc) override;
+  void onMtuChanged(BLEServer* pServer, ble_gap_conn_desc* desc, uint16_t mtu) override;
   void onDisconnect(BLEServer* pServer) override;
 
   // BLECharacteristicCallbacks methods
-  void onWrite(BLECharacteristic* pCharacteristic, esp_ble_gatts_cb_param_t* param) override;
+  void onWrite(BLECharacteristic* pCharacteristic, ble_gap_conn_desc* desc) override;
 
 public:
   SerialBLEInterface() {
@@ -81,6 +82,7 @@ public:
   bool isEnabled() const override { return _isEnabled; }
 
   bool isConnected() const override;
+  uint32_t connectionGeneration() const override { return generation.load(); }
 
   bool isWriteBusy() const override;
   size_t writeFrame(const uint8_t src[], size_t len) override;

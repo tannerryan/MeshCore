@@ -1,4 +1,5 @@
 #include "RegionMap.h"
+#include <helpers/FileSnapshot.h>
 #include <helpers/TxtDataHelpers.h>
 #include <SHA256.h>
 
@@ -58,67 +59,85 @@ static const char* skip_hash(const char* name) {
   return *name == '#' ? name + 1 : name;
 }
 
-static File openWrite(FILESYSTEM* _fs, const char* filename) {
-  #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-    _fs->remove(filename);
-    return _fs->open(filename, FILE_O_WRITE);
-  #elif defined(RP2040_PLATFORM)
-    return _fs->open(filename, "w");
-  #else
-    return _fs->open(filename, "w", true);
-  #endif
+void RegionMap::resolveReferences() {
+  if (!findById(home_id)) home_id = 0;
+  if (!findById(default_id)) default_id = 0;
 }
 
-bool RegionMap::load(FILESYSTEM* _fs, const char* path) {
-  if (_fs->exists(path ? path : "/regions2")) {
-  #if defined(RP2040_PLATFORM)
-    File file = _fs->open(path ? path : "/regions2", "r");
-  #else
-    File file = _fs->open(path ? path : "/regions2");
-  #endif
+bool RegionMap::importLine(char* line, RegionEntry* (&stack)[8], RegionMap& active) {
+  char* name = line;
+  while (*name == ' ') ++name;
+  const unsigned depth = name - line;
+  if (depth >= 8 || (depth && !stack[depth - 1])) return false;
+  char* end = name;
+  if (!depth && *end == '*') ++end;
+  else while (is_name_char(*end) && *end != '^') ++end;
+  if (end == name || size_t(end - name) >= sizeof(wildcard.name)) return false;
+  const bool home = *end == '^';
+  char* flags = end + home;
+  if (*flags && *flags != ' ') return false;
+  while (*flags == ' ') ++flags;
+  const bool allow = *flags == 'F';
+  if (allow) ++flags;
+  while (*flags == ' ') ++flags;
+  if (*flags) return false;
+  *end = 0;
+  RegionEntry* entry = &wildcard;
+  if (depth) {
+    if (findByName(name)) return false;
+    auto old = active.findByName(name);
+    entry = putRegion(name, stack[depth - 1]->id, old ? old->id : 0);
+    if (!entry) return false;
+    if (old) entry->flags = old->flags;
+  } else if (strcmp(name, "*") || num_regions) return false;
+  if (allow) entry->flags &= ~REGION_DENY_FLOOD;
+  if (home) setHomeRegion(entry);
+  stack[depth] = entry;
+  for (unsigned i = depth + 1; i < 8; ++i) stack[i] = nullptr;
+  return true;
+}
 
-    if (file) {
-      uint8_t pad[128];
-
-      num_regions = 0; next_id = 1;
-      default_id = home_id = 0;
-
-      bool success = file.read(pad, 3) == 3;  // reserved header
-      success = success && file.read((uint8_t *) &default_id, sizeof(default_id)) == sizeof(default_id);
-      success = success && file.read((uint8_t *) &home_id, sizeof(home_id)) == sizeof(home_id);
-      success = success && file.read((uint8_t *) &wildcard.flags, sizeof(wildcard.flags)) == sizeof(wildcard.flags);
-      success = success && file.read((uint8_t *) &next_id, sizeof(next_id)) == sizeof(next_id);
-
-      if (success) {
-        while (num_regions < MAX_REGION_ENTRIES) {
-          auto r = &regions[num_regions];
-
-          int n = file.read((uint8_t *) &r->id, sizeof(r->id));
-          if (n == 0) break;  // clean EOF
-          success = (n == sizeof(r->id));
-          success = success && file.read((uint8_t *) &r->parent, sizeof(r->parent)) == sizeof(r->parent);
-          success = success && file.read((uint8_t *) r->name, sizeof(r->name)) == sizeof(r->name);
-          success = success && file.read((uint8_t *) &r->flags, sizeof(r->flags)) == sizeof(r->flags);
-          success = success && file.read(pad, sizeof(pad)) == sizeof(pad);
-
-          if (!success) break;  // partial read or corruption
-
-          if (r->id >= next_id) {    // make sure next_id is valid
-            next_id = r->id + 1;
-          }
-          num_regions++;
-        }
-      }
-      file.close();
-      return success;
+bool RegionMap::readMap(File& file) {
+  uint8_t pad[128];
+  num_regions = 0;
+  if (file.size() < 10 || (file.size() - 10) % 164 || file.size() > 10 + MAX_REGION_ENTRIES * 164 ||
+      file.read(pad, 3) != 3 || pad[0] || pad[1] || pad[2] ||
+      file.read((uint8_t*)&default_id, 2) != 2 || file.read((uint8_t*)&home_id, 2) != 2 ||
+      file.read(&wildcard.flags, 1) != 1 || (wildcard.flags & ~3) ||
+      file.read((uint8_t*)&next_id, 2) != 2 || !next_id) return false;
+  while (file.position() < file.size()) {
+    auto& r = regions[num_regions];
+    if (file.read((uint8_t*)&r.id, 2) != 2 || !r.id || r.id >= next_id || findById(r.id) ||
+        file.read((uint8_t*)&r.parent, 2) != 2 || file.read((uint8_t*)r.name, 31) != 31 ||
+        !r.name[0] || !memchr(r.name, 0, sizeof(r.name)) || findByName(r.name) ||
+        file.read(&r.flags, 1) != 1 || (r.flags & ~3) || file.read(pad, 128) != 128) return false;
+    for (auto byte : pad) if (byte) return false;
+    for (auto p = r.name; *p; ++p) if (!is_name_char(*p)) return false;
+    ++num_regions;
+  }
+  for (unsigned i = 0; i < num_regions; ++i) {
+    auto p = &regions[i];
+    for (unsigned depth = 0; p->parent; ++depth) {
+      if (depth >= num_regions || !(p = findById(p->parent))) return false;
     }
   }
-  return false;  // failed
+  return findById(home_id) && findById(default_id);
+}
+
+bool RegionMap::load(FILESYSTEM* fs, const char* path) {
+  RegionMap candidate(*_store);
+  bool found;
+  auto read = [&](File& file) { return candidate.readMap(file); };
+  if (!file_snapshot::load(fs, path ? path : "/regions2", read, read, found)) {
+    if (!path) file_snapshot::storageError();
+    return false;
+  }
+  if (found) *this = candidate;
+  return found;
 }
 
 bool RegionMap::save(FILESYSTEM* _fs, const char* path) {
-  File file = openWrite(_fs, path ? path : "/regions2");
-  if (file) {
+  return file_snapshot::save(_fs, path ? path : "/regions2", [&](File& file) {
     uint8_t pad[128];
     memset(pad, 0, sizeof(pad));
 
@@ -140,10 +159,11 @@ bool RegionMap::save(FILESYSTEM* _fs, const char* path) {
         if (!success) break; // write failed
       }
     }
-    file.close();
     return success;
-  }
-  return false;  // failed
+  }, [&](File& file) {
+    RegionMap candidate(*_store);
+    return candidate.readMap(file);
+  });
 }
 
 RegionEntry* RegionMap::putRegion(const char* name, uint16_t parent_id, uint16_t id) {
@@ -155,11 +175,18 @@ RegionEntry* RegionMap::putRegion(const char* name, uint16_t parent_id, uint16_t
 
   auto region = findByName(name);
   if (region) {
-    if (region->id == parent_id) return NULL;   // ERROR: invalid parent!
+    // A cycle would hide the entire subtree from root-based export.
+    uint16_t ancestor = parent_id;
+    for (unsigned depth = 0; ancestor; ++depth) {
+      if (ancestor == region->id || depth >= num_regions) return NULL;
+      auto parent = findById(ancestor);
+      if (!parent) return NULL;
+      ancestor = parent->parent;
+    }
 
     region->parent = parent_id;   // re-parent / move this region in the hierarchy
   } else {
-    if (id == 0 && num_regions >= MAX_REGION_ENTRIES) return NULL;  // full!
+    if (num_regions >= MAX_REGION_ENTRIES) return NULL;  // full!
 
     region = &regions[num_regions++];   // alloc new RegionEntry
     region->flags = REGION_DENY_FLOOD;     // DENY by default
@@ -224,7 +251,7 @@ RegionEntry* RegionMap::findByNamePrefix(const char* prefix) {
   for (int i = 0; i < num_regions; i++) {
     auto region = &regions[i];
     if (strcmp(prefix, skip_hash(region->name)) == 0) return region;  // is a complete match, preference this one
-    if (memcmp(prefix, skip_hash(region->name), strlen(prefix)) == 0) {
+    if (strncmp(prefix, skip_hash(region->name), strlen(prefix)) == 0) {
       partial = region;
     }
   }
@@ -272,6 +299,8 @@ bool RegionMap::removeRegion(const RegionEntry& region) {
   }
   if (i >= num_regions) return false;  // failed (not found)
 
+  if (region.id == home_id) home_id = 0;
+  if (region.id == default_id) default_id = 0;
   num_regions--;    // remove from regions array
   while (i < num_regions) {
     regions[i] = regions[i + 1];
@@ -281,11 +310,12 @@ bool RegionMap::removeRegion(const RegionEntry& region) {
 }
 
 bool RegionMap::clear() {
-  num_regions = 0;
+  num_regions = home_id = default_id = 0;
   return true;  // success
 }
 
 void RegionMap::printChildRegions(int indent, const RegionEntry* parent, Stream& out) const {
+  if (indent > num_regions) return;
   for (int i = 0; i < indent; i++) {
     out.print(' ');
   }

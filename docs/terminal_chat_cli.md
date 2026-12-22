@@ -1,108 +1,20 @@
-# Terminal Chat CLI
+# Atlavox M1 terminal chat
 
-Below are the commands you can enter into the Terminal Chat clients:
+**Keep a copy of each contact card.** The terminal holds 100 contacts. It batches changes for five seconds and retries a failed save after five minutes. [Recovery space](installation.md#m1-update) must be available for large lists.
 
-```
-set freq {frequency}
-```
-Set the LoRa frequency. Example:  set freq 915.8
+1. Install `RAK_4631_terminal_chat`. Open the [USB Serial Console](installation.md#connect-after-flashing) and enter `help`. If the web console holds back a reply, enter `ver` or use a 115200 baud terminal.
+2. Check `clock` and advance it with `time <epoch-seconds>` if needed. Set your name with `set name <name>`. It starts as `NONAME` on blank storage. No recipient is selected.
+3. Check `get radio`, `get tx` and `get lora.tx`. Follow the [radio setup steps](radio_presets.md#enable-transmission). Power cycle after changing the radio profile or power. This console has no reboot command.
+4. Exchange contact cards or use `advert` to announce yourself locally. Run `list`, select a contact with `to <name-prefix>`, then use `send <text>`. Check for an acknowledgment.
 
-```
-set tx {tx-power-dbm}
-```
-Sets LoRa transmit power in dBm.
-
-```
-set name {name}
-```
-Sets your advertisement name.
-
-```
-set lat {latitude}
-```
-Sets your advertisement map latitude. (decimal degrees)
-
-```
-set lon {longitude}
-```
-Sets your advertisement map longitude. (decimal degrees)
-
-```
-set af {air-time-factor}
-```
-Sets the transmit air-time-factor.
-
-> **Note:** `set dutycycle` is *not* available in Terminal Chat. Every other
-> firmware — Repeater, Room Server, Sensor and Companion Radio — routes its
-> `set`/`get` commands through the shared radio prefs handler and does support
-> it (see [CLI Commands](./cli_commands.md)). Terminal Chat is the sole
-> exception: it has its own inline `set` handler covering only the six options
-> listed above.
-
-
-```
-time {epoch-secs}
-```
-Set the device clock using UNIX epoch seconds. Example:  time 1738242833
-
-
-```
-advert
-```
-Sends an advertisement packet
-
-```
-clock
-```
-Displays current time per device's clock.
-
-
-```
-ver
-```
-Shows the device version and firmware build date.
-
-```
-card
-```
-Displays *your* 'business card', for others to manually _import_
-
-```
-import {card}
-```
-Imports the given card to your contacts.
-
-```
-list {n}
-```
-List all contacts by most recent. (optional {n}, is the last n by advertisement date)
-
-```
-to
-```
-Shows the name of current recipient contact. (for subsequent 'send' commands)
-
-```
-to {name-prefix}
-```
-Sets the recipient to the _first_ matching contact (in 'list') by the name prefix. (ie. you don't have to type whole name)
-
-```
-send {text}
-```
-Sends the text message (as DM) to current recipient.
-
-```
-reset path
-```
-Resets the path to current recipient, for new path discovery.
-
-```
-public {text}
-```
-Sends the text message to the built-in 'public' group channel
-
-```
-help
-```
-Lists the available commands.
+| Command | Effect |
+| --- | --- |
+| `ver` | Show the firmware version. |
+| `set radio <MHz>,<kHz>,<SF>,<CR>`, `set freq <MHz>`, `set tx <dBm>` | Save a profile, frequency or transmit power. |
+| `lora tx confirm`, `lora tx off` | Enable the checked profile or [stop transmission](radio_presets.md#stop-transmitting). |
+| `set af <factor>` | Change the saved airtime factor. It starts at 1 (50%). |
+| `set lat <degrees>`, `set lon <degrees>` | Set advert coordinates in degrees. Both start at zero. |
+| `card`, `import <card>` | Show your contact card or import another one. |
+| `list [count]`, `to` | List recent contacts or check the selected recipient. |
+| `reset path` | Clear the selected contact's route and save immediately. Look for `Done`. |
+| `public <text>` | Send to Public. Anyone can read it. |

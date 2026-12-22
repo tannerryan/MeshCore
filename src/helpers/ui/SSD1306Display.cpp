@@ -61,7 +61,7 @@ void SSD1306Display::clear() {
 }
 
 void SSD1306Display::startFrame(ColorVal bkg) {
-  display.clearDisplay();  // TODO: apply 'bkg'
+  display.clearDisplay();  // The display ignores the background color.
   _color = SSD1306_WHITE;
   display.setTextColor(_color);
   display.setTextSize(1);

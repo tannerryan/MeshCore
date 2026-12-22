@@ -61,7 +61,7 @@ void SH1106Display::clear()
 
 void SH1106Display::startFrame(ColorVal bkg)
 {
-  display.clearDisplay(); // TODO: apply 'bkg'
+  display.clearDisplay(); // The display ignores the background color.
   _color = SH110X_WHITE;
   display.setTextColor(_color);
   display.setTextSize(1);

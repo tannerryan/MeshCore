@@ -3,10 +3,8 @@
 #include <Arduino.h>   // needed for PlatformIO
 #include <Mesh.h>
 
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
+#if defined(NRF52_PLATFORM)
   #include <InternalFileSystem.h>
-#elif defined(RP2040_PLATFORM)
-  #include <LittleFS.h>
 #elif defined(ESP32)
   #include <SPIFFS.h>
 #endif
@@ -28,17 +26,6 @@
 
 /* ------------------------------ Config -------------------------------- */
 
-#ifndef FIRMWARE_BUILD_DATE
-  #define FIRMWARE_BUILD_DATE   "3 Dec 2026"
-#endif
-
-#ifndef FIRMWARE_VERSION
-  #define FIRMWARE_VERSION   "v1.19.0"
-#endif
-
-#ifndef LORA_FREQ
-  #define LORA_FREQ   915.0
-#endif
 #ifndef LORA_BW
   #define LORA_BW     250
 #endif
@@ -62,10 +49,6 @@
   #define  ADVERT_LON  0.0
 #endif
 
-#ifndef ADMIN_PASSWORD
-  #define  ADMIN_PASSWORD  "password"
-#endif
-
 #ifndef MAX_UNSYNCED_POSTS
   #define MAX_UNSYNCED_POSTS    32
 #endif
@@ -84,6 +67,7 @@
 
 struct PostInfo {
   mesh::Identity author;
+  uint32_t readyAt;
   uint32_t post_timestamp;   // by OUR clock
   char text[MAX_POST_TEXT_LEN+1];
 };
@@ -92,6 +76,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   FILESYSTEM* _fs;
   uint32_t last_millis;
   uint64_t uptime_millis;
+  void onTxPermissionChanged() override;
   unsigned long next_local_advert, next_flood_advert;
   bool _logging;
   bool region_load_active;
@@ -107,6 +92,8 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint16_t _num_posted, _num_post_pushes;
   int next_client_idx;  // for round-robin polling
   int next_post_idx;
+  /** Bound the initial cursor by room time. A login or keepalive cannot acknowledge queued posts. */
+  void reconcileSync(ClientInfo* client, uint32_t since);
   PostInfo posts[MAX_UNSYNCED_POSTS];   // cyclic queue
   CayenneLPP telemetry;
   RegionEntry* load_stack[8];
@@ -120,9 +107,11 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   int  matching_peer_indexes[MAX_CLIENTS];
 
   void addPost(ClientInfo* client, const char* postData);
+  /** Assign a unique room timestamp and hold the post for POST_SYNC_DELAY_SECS before delivery. */
   void storePost(const mesh::Identity& author, const char* postData);
   void pushPostToClient(ClientInfo* client, PostInfo& post);
   uint8_t getUnsyncedCount(ClientInfo* client);
+  /** Consume a pending push ACK once and advance only that client's cursor. */
   bool processAck(const uint8_t *data);
   mesh::Packet* createSelfAdvert();
   File openAppend(const char* fname);
@@ -195,8 +184,8 @@ public:
     return &_prefs;
   }
 
-  void savePrefs() override {
-    _cli.savePrefs(_fs);
+  bool savePrefs() override {
+    return _cli.savePrefs(_fs);
   }
 
   void sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint32_t delay_millis, uint8_t path_hash_size);
@@ -232,8 +221,7 @@ public:
 
   static bool saveFilter(ClientInfo* client);
 
-  void saveIdentity(const mesh::LocalIdentity& new_id) override;
   void clearStats() override;
-  void handleCommand(uint32_t sender_timestamp, char* command, char* reply);
+  void handleCommand(uint32_t sender_timestamp, char* command, char* reply, bool usbConsole = false);
   void loop();
 };

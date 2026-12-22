@@ -1,93 +1,167 @@
 #include "IdentityStore.h"
-
-bool IdentityStore::load(const char *name, mesh::LocalIdentity& id) {
-  bool loaded = false;
-  char filename[40];
-  sprintf(filename, "%s/%s.id", _dir, name);
-  if (_fs->exists(filename)) {
-#if defined(RP2040_PLATFORM)
-    File file = _fs->open(filename, "r");
-#else
-    File file = _fs->open(filename);
+#include "FileSnapshot.h"
+#if defined(NRF52_PLATFORM)
+#include "nrf52/MountFilesystem.h"
 #endif
-    if (file) {
-      loaded = id.readFrom(file);
-      file.close();
-    }
-  }
-  return loaded;
+
+#include <stdio.h>
+
+namespace {
+constexpr size_t IDENTITY_BYTES = PUB_KEY_SIZE + PRV_KEY_SIZE;
+
+bool makePath(char* path, size_t capacity, const char* directory, const char* name, const char* suffix) {
+  if (!name || !name[0]) return false;
+  int length = snprintf(path, capacity, "%s/%s.id%s", directory ? directory : "", name, suffix);
+  return length >= 0 && static_cast<size_t>(length) < capacity;
 }
 
-bool IdentityStore::load(const char *name, mesh::LocalIdentity& id, char display_name[], int max_name_sz) {
-  bool loaded = false;
-  char filename[40];
-  sprintf(filename, "%s/%s.id", _dir, name);
-  if (_fs->exists(filename)) {
-#if defined(RP2040_PLATFORM)
-    File file = _fs->open(filename, "r");
+File openWrite(FILESYSTEM* fs, const char* path) {
+#if defined(NRF52_PLATFORM)
+  return fs->open(path, FILE_O_WRITE);
 #else
-    File file = _fs->open(filename);
+  return fs->open(path, "w", true);
 #endif
-    if (file) {
-      loaded = id.readFrom(file);
-
-      int n = max_name_sz;   // up to 32 bytes
-      if (n > 32) n = 32;
-      file.read((uint8_t *) display_name, n);
-      display_name[n - 1] = 0;  // ensure null terminator
-
-      file.close();
-    }
-  }
-  return loaded;
 }
 
-bool IdentityStore::save(const char *name, const mesh::LocalIdentity& id) {
-  char filename[40];
-  sprintf(filename, "%s/%s.id", _dir, name);
+bool removeIfPresent(FILESYSTEM* fs, const char* path) {
+  return !fs->exists(path) || fs->remove(path);
+}
 
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-  _fs->remove(filename);
-  File file = _fs->open(filename, FILE_O_WRITE);
-#elif defined(RP2040_PLATFORM)
-  File file = _fs->open(filename, "w");
+void clearBytes(uint8_t* bytes, size_t size) {
+  volatile uint8_t* clear = bytes;
+  for (size_t i = 0; i < size; ++i) clear[i] = 0;
+}
+
+bool copyBackup(FILESYSTEM* fs, const char* path, const char* backup) {
+  File source = fs->open(path);
+  if (!source) return false;
+
+  const size_t size = source.size();
+  uint8_t bytes[IDENTITY_BYTES];
+  const bool read = size == sizeof(bytes) && source.read(bytes, size) == size;
+  source.close();
+  bool written = false;
+  if (read && removeIfPresent(fs, backup)) {
+    File destination = openWrite(fs, backup);
+    if (destination) {
+      written = destination.write(bytes, size) == size;
+      destination.close();
+    }
+  }
+  if (written) {
+    File check = fs->open(backup);
+    uint8_t saved[sizeof(bytes)];
+    written = check && check.size() == size && check.read(saved, size) == size &&
+              memcmp(bytes, saved, size) == 0;
+    check.close();
+    clearBytes(saved, sizeof(saved));
+  }
+  clearBytes(bytes, sizeof(bytes));
+  return written;
+}
+}
+
+bool IdentityStore::readIdentity(const char* path, mesh::LocalIdentity& id) {
+  if (!_fs->exists(path)) return false;
+  File file = _fs->open(path);
+  if (!file) return false;
+
+  const size_t size = file.size();
+  mesh::LocalIdentity candidate;
+  const bool success = size == IDENTITY_BYTES && candidate.readFrom(file) && candidate.validKeyPair();
+  file.close();
+  if (success) id = candidate;
+  return success;
+}
+
+bool IdentityStore::mainMissing() const {
+  char path[64];
+  const char* suffixes[] = {"", ".bak"};
+  for (const char* suffix : suffixes) {
+    if (!makePath(path, sizeof(path), _dir, "_main", suffix)) return false;
+    if (!file_snapshot::missing(_fs, path)) return false;
+  }
+  return true;
+}
+
+bool IdentityStore::loadOrCreateMain(mesh::LocalIdentity& id, mesh::LocalIdentity (*generate)()) {
+  if (load("_main", id)) {
+#if defined(NRF52_PLATFORM)
+    return m1::identityReady();
+#elif defined(ARDUINO_ARCH_ESP32)
+    return m7::identityReady(id.pub_key);
 #else
-  File file = _fs->open(filename, "w", true);
-#endif
-  if (file) {
-    bool success = id.writeTo(file);
-    file.close();
-    MESH_DEBUG_PRINTLN("IdentityStore::save() write - %s", success ? "OK" : "Err");
     return true;
+#endif
   }
-  MESH_DEBUG_PRINTLN("IdentityStore::save() failed");
+#if defined(NRF52_PLATFORM)
+  if (!m1::canProvision()) return false;
+#elif defined(ARDUINO_ARCH_ESP32)
+  if (!m7::canProvision() || !file_snapshot::missing(_fs, "/identity/_main.id.tmp")) return false;
+#endif
+
+  // A failed read of either committed copy is not a first boot.
+  if (!mainMissing()) return false;
+
+  for (int attempt = 0; attempt <= 10; ++attempt) {
+    id = generate();
+    if (id.pub_key[0] != 0 && id.pub_key[0] != 0xff) return save("_main", id);
+  }
   return false;
 }
 
-bool IdentityStore::save(const char *name, const mesh::LocalIdentity& id, const char display_name[]) {
-  char filename[40];
-  sprintf(filename, "%s/%s.id", _dir, name);
+bool IdentityStore::load(const char* name, mesh::LocalIdentity& id) {
+  char path[64];
+  return (makePath(path, sizeof(path), _dir, name, "") &&
+          readIdentity(path, id)) ||
+         (makePath(path, sizeof(path), _dir, name, ".bak") &&
+          readIdentity(path, id));
+}
 
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-  _fs->remove(filename);
-  File file = _fs->open(filename, FILE_O_WRITE);
-#elif defined(RP2040_PLATFORM)
-  File file = _fs->open(filename, "w");
-#else
-  File file = _fs->open(filename, "w", true);
-#endif
-  if (file) {
-    id.writeTo(file);
+bool IdentityStore::save(const char* name, const mesh::LocalIdentity& id) {
+  if (!id.validKeyPair()) return false;
+  char path[64], backup[64], pending[64];
+  if (!makePath(path, sizeof(path), _dir, name, "") ||
+      !makePath(backup, sizeof(backup), _dir, name, ".bak") ||
+      !makePath(pending, sizeof(pending), _dir, name, ".tmp") ||
+      !removeIfPresent(_fs, pending)) return false;
 
-    uint8_t tmp[32];
-    memset(tmp, 0, sizeof(tmp));
-    int n = strlen(display_name);
-    if (n > sizeof(tmp)-1) n = sizeof(tmp)-1;
-    memcpy(tmp, display_name, n);
-    file.write(tmp, sizeof(tmp));
+  File file = openWrite(_fs, pending);
+  if (!file) return false;
+  bool success = id.writeTo(file);
+  file.close();
 
-    file.close();
-    return true;
+  if (success) {
+    File written = _fs->open(pending);
+    mesh::LocalIdentity candidate;
+    success = written && written.size() == IDENTITY_BYTES &&
+              candidate.readFrom(written) && candidate.matchesKeyPair(id);
+    written.close();
   }
-  return false;
+  if (!success) {
+    _fs->remove(pending);
+    return false;
+  }
+
+  // The primary stays readable until a separate backup is on disk.
+  mesh::LocalIdentity previous;
+  if (_fs->exists(path)) {
+    if (readIdentity(path, previous)) {
+      if (!copyBackup(_fs, path, backup)) return false;
+    } else if (!readIdentity(backup, previous)) {
+      return false;
+    }
+  }
+  if (!removeIfPresent(_fs, path)) return false;
+  if (!_fs->rename(pending, path)) return false;
+
+  mesh::LocalIdentity committed;
+  if (!readIdentity(path, committed) || !committed.matchesKeyPair(id)) return false;
+  _fs->remove(backup);
+#if defined(NRF52_PLATFORM)
+  if (!strcmp(name, "_main")) return m1::identityReady();
+#elif defined(ARDUINO_ARCH_ESP32)
+  if (!strcmp(name, "_main")) return m7::identityReady(id.pub_key);
+#endif
+  return true;
 }

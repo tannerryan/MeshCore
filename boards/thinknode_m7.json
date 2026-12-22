@@ -16,7 +16,7 @@
     "f_flash": "80000000L",
     "flash_mode": "qio",
     "psram_type": "qio_opi",
-    "hwids": [["0x303A", "0x1001"]],
+    "hwids": [["0x1A86", "0x7522"]],
     "mcu": "esp32s3",
     "variant": "ELECROW-ThinkNode-M7"
   },
@@ -29,11 +29,9 @@
   "frameworks": ["arduino", "espidf"],
   "name": "ELECROW ThinkNode M7",
   "upload": {
-    "flash_size": "8MB",
+    "flash_size": "4MB",
     "maximum_ram_size": 524288,
-    "maximum_size": 8388608,
-    "use_1200bps_touch": true,
-    "wait_for_upload_port": true,
+    "maximum_size": 4194304,
     "require_upload_port": true,
     "speed": 921600
   },

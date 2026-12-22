@@ -4,12 +4,9 @@ void ThinkNodeM7Board::begin() {
   ESP32Board::begin();
 }
 
-void ThinkNodeM7Board::enterDeepSleep(uint32_t secs, int pin_wake_btn) {
-  esp_deep_sleep_start();
-}
-
 void ThinkNodeM7Board::powerOff()  {
-  enterDeepSleep(0);
+  digitalWrite(P_LORA_TX_LED, HIGH);
+  ESP32Board::powerOff();
 }
 
 const char* ThinkNodeM7Board::getManufacturerName() const {

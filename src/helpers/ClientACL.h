@@ -29,6 +29,9 @@ struct ClientInfo {
       uint32_t push_post_timestamp;
       unsigned long ack_timeout;
       uint8_t  push_failures;
+      bool lastWasPost;
+      uint8_t lastPostFlags;
+      uint32_t lastPostHash;
     } room;
     struct {
       uint32_t expiry_timestamp;  // epoch seconds
@@ -58,7 +61,7 @@ public:
     num_clients = 0;
   }
   void load(FILESYSTEM* _fs, const mesh::LocalIdentity& self_id);
-  void save(FILESYSTEM* _fs, bool (*filter)(ClientInfo*)=NULL);
+  bool save(FILESYSTEM* _fs, bool (*filter)(ClientInfo*)=NULL);
   bool clear();
 
   ClientInfo* getClient(const uint8_t* pubkey, int key_len);

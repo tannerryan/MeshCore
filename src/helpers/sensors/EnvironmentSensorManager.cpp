@@ -20,6 +20,7 @@
 #include <bsec.h>
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
+#include <helpers/FileSnapshot.h>
 static const uint8_t bsec_config_iaq[] = {
 #include "config/generic_33v_3s_28d/bsec_iaq.txt" // 3.3v, LP, 28 day background calibration window
 };
@@ -33,8 +34,10 @@ static bool     bsec_active          = false;
 static bool     bsec_data_ready      = false;
 static bool     bsec_first_save_done = false;
 static uint32_t bsec_last_save_ms    = 0;
+static uint32_t bsec_last_save_attempt_ms = 0;
 #define BSEC_STATE_FILE "/bsec_state.bin"
 #define BSEC_SAVE_INTERVAL_MS (8UL * 60 * 60 * 1000) // 8 hour state-save interval
+#define BSEC_SAVE_RETRY_MS 60000UL
 #endif
 
 #ifdef ENV_INCLUDE_BME680
@@ -166,13 +169,6 @@ static RAK12035_SoilMoisture RAK12035;
 // This runs before any sensor library is touched, so a missing
 // or misbehaving device cannot stall or crash the boot sequence.
 // ============================================================
-
-static void scanI2CBus(TwoWire* wire, bool found[128]) {
-  for (uint8_t addr = 0x08; addr < 0x78; addr++) {
-    wire->beginTransmission(addr);
-    found[addr] = (wire->endTransmission() == 0);
-  }
-}
 
 // ============================================================
 // Per-sensor init and query functions
@@ -329,6 +325,14 @@ static Adafruit_INA219 INA219_ALT((TELEM_INA219_ADDRESS == 0x40) ? 0x41 : 0x40);
 static Adafruit_INA219* active_ina219 = &INA219;
 
 static uint8_t init_ina219(TwoWire* wire, uint8_t addr) {
+  // INA226, INA260 and INA3221 report TI's manufacturer ID at register 0xfe.
+  wire->beginTransmission(addr);
+  wire->write(0xfe);
+  if (wire->endTransmission(false) == 0 && wire->requestFrom(addr, uint8_t{2}) == 2) {
+    const int high = wire->read();
+    const int low = wire->read();
+    if (high == 0x54 && low == 0x49) return 0;
+  }
   active_ina219 = (addr == TELEM_INA219_ADDRESS) ? &INA219 : &INA219_ALT;
   return active_ina219->begin(wire) ? 1 : 0;
 }
@@ -429,30 +433,34 @@ static void query_rak12035(uint8_t ch, uint8_t sub_ch, CayenneLPP& lpp) {
 #endif
 
 #if ENV_INCLUDE_BME680_BSEC
-static void bsec_load_state() {
-  using namespace Adafruit_LittleFS_Namespace;
-  File f = InternalFS.open(BSEC_STATE_FILE, FILE_O_READ);
-  if (!f) return;
+static bool bsec_read_state(File file) {
+  if (!file) return false;
   uint8_t state[BSEC_MAX_STATE_BLOB_SIZE];
-  f.read(state, BSEC_MAX_STATE_BLOB_SIZE);
-  f.close();
+  const bool complete = file.size() == sizeof(state) && file.read(state, sizeof(state)) == sizeof(state);
+  file.close();
+  if (!complete) return false;
   bsec_iaq.setState(state);
+  return bsec_iaq.bsecStatus == BSEC_OK;
 }
 
-static void bsec_save_state() {
-  using namespace Adafruit_LittleFS_Namespace;
-  uint8_t state[BSEC_MAX_STATE_BLOB_SIZE];
+static void bsec_load_state() {
+  if (!bsec_read_state(InternalFS.open(BSEC_STATE_FILE, FILE_O_READ))) {
+    bsec_read_state(file_snapshot::openBackup(&InternalFS, BSEC_STATE_FILE));
+  }
+}
+
+static bool bsec_save_state() {
+  uint8_t state[BSEC_MAX_STATE_BLOB_SIZE]{};
   bsec_iaq.getState(state);
-  InternalFS.remove(BSEC_STATE_FILE);
-  File f = InternalFS.open(BSEC_STATE_FILE, FILE_O_WRITE);
-  if (!f) return;
-  f.write(state, BSEC_MAX_STATE_BLOB_SIZE);
-  f.close();
+  return bsec_iaq.bsecStatus == BSEC_OK &&
+         file_snapshot::save(&InternalFS, BSEC_STATE_FILE,
+                            [&](File& file) { return file.write(state, sizeof(state)) == sizeof(state); },
+                            [](File& file) { return file.size() == BSEC_MAX_STATE_BLOB_SIZE; });
 }
 
 static uint8_t init_bme680_bsec(TwoWire* wire, uint8_t addr) {
   bsec_iaq.begin(addr, *wire);
-  if (bsec_iaq.bsecStatus != BSEC_OK) return 0;
+  if (bsec_iaq.bme68xStatus != BME68X_OK || bsec_iaq.bsecStatus != BSEC_OK) return 0;
 
   bsec_iaq.setConfig(bsec_config_iaq);
   if (bsec_iaq.bsecStatus != BSEC_OK) return 0;
@@ -572,10 +580,7 @@ static const SensorDef SENSOR_TABLE[] = {
 static const size_t SENSOR_TABLE_SIZE = (sizeof(SENSOR_TABLE) / sizeof(SENSOR_TABLE[0])) - 1;
 
 // ============================================================
-// begin() — scan the I2C bus, then initialize only what was
-// found. A sensor whose address does not ACK during the scan
-// is never touched by a library call, preventing hangs or
-// crashes caused by absent or misbehaving hardware.
+// Probe supported addresses before running sensor drivers.
 // ============================================================
 
 bool EnvironmentSensorManager::begin() {
@@ -594,11 +599,12 @@ bool EnvironmentSensorManager::begin() {
   MESH_DEBUG_PRINTLN("Second I2C initialized on pins SDA: %d SCL: %d", ENV_PIN_SDA, ENV_PIN_SCL);
   #endif
 
-  // Scan the I2C bus before touching any sensor library.
-  bool detected[128] = {};
-  scanI2CBus(TELEM_WIRE, detected);
+  if (SENSOR_TABLE_SIZE == 0) return true;
 
-  // Walk the sensor table and initialize only detected devices.
+  // A shared address is probed once, in driver preference order.
+  enum AddressState : uint8_t { Unprobed, Detected, Unavailable };
+  AddressState addresses[128]{};
+  auto* wire = TELEM_WIRE;
   _active_sensor_count = 0;
   for (size_t i = 0; i < SENSOR_TABLE_SIZE && _active_sensor_count < MAX_ACTIVE_SENSORS; i++) {
     const SensorDef& def = SENSOR_TABLE[i];
@@ -608,17 +614,22 @@ bool EnvironmentSensorManager::begin() {
       if (_active_sensors[j].query == def.query) { already_active = true; break; }
     }
     if (already_active) continue;
-    if (!detected[def.address]) {
+    AddressState& state = addresses[def.address];
+    if (state == Unprobed) {
+      wire->beginTransmission(def.address);
+      state = wire->endTransmission() == 0 ? Detected : Unavailable;
+    }
+    if (state != Detected) {
       MESH_DEBUG_PRINTLN("%s not detected at I2C address %02X", def.name, def.address);
       continue;
     }
-    uint8_t n = def.init(TELEM_WIRE, def.address);
+    uint8_t n = def.init(wire, def.address);
     if (n == 0) {
       MESH_DEBUG_PRINTLN("%s found at %02X but failed to initialize", def.name, def.address);
       continue;
     }
     MESH_DEBUG_PRINTLN("Found %s at address: %02X", def.name, def.address);
-    detected[def.address] = false;  // consumed; later entries must not re-claim this device
+    state = Unavailable;
     for (uint8_t sub = 0; sub < n && _active_sensor_count < MAX_ACTIVE_SENSORS; sub++) {
       _active_sensors[_active_sensor_count++] = { def.query, sub };
     }
@@ -755,14 +766,13 @@ void EnvironmentSensorManager::loop() {
     bsec_accuracy     = bsec_iaq.iaqAccuracy;
     bsec_data_ready   = true;
 
-    if (bsec_accuracy == 3) {
-      if (!bsec_first_save_done) {
-        bsec_save_state();
-        bsec_last_save_ms = millis();
+    const uint32_t now = millis();
+    if (bsec_accuracy == 3 && (!bsec_first_save_done || now - bsec_last_save_ms >= BSEC_SAVE_INTERVAL_MS) &&
+        (bsec_last_save_attempt_ms == 0 || now - bsec_last_save_attempt_ms >= BSEC_SAVE_RETRY_MS)) {
+      bsec_last_save_attempt_ms = now;
+      if (bsec_save_state()) {
+        bsec_last_save_ms = now;
         bsec_first_save_done = true;
-      } else if ((millis() - bsec_last_save_ms) >= BSEC_SAVE_INTERVAL_MS) {
-        bsec_save_state();
-        bsec_last_save_ms = millis();
       }
     }
   }

@@ -17,6 +17,11 @@ class MeshTables {
 public:
   virtual bool wasSeen(const Packet* packet) = 0;
   virtual void markSeen(const Packet* packet) = 0;
+  virtual bool checkAndMark(const Packet* packet) {
+    if (wasSeen(packet)) return true;
+    markSeen(packet);
+    return false;
+  }
   virtual void clear(const Packet* packet) = 0;    // remove this packet hash from table
 };
 
@@ -183,7 +188,8 @@ public:
   RTCClock* getRTCClock() const { return _rtc; }
 
   Packet* createAdvert(const LocalIdentity& id, const uint8_t* app_data=NULL, size_t app_data_len=0);
-  Packet* createDatagram(uint8_t type, const Identity& dest, const uint8_t* secret, const uint8_t* data, size_t len);
+  Packet* createDatagram(uint8_t type, const Identity& dest, const uint8_t* secret, const uint8_t* data,
+                         size_t len, bool fullResponse = false);
   Packet* createAnonDatagram(uint8_t type, const LocalIdentity& sender, const Identity& dest, const uint8_t* secret, const uint8_t* data, size_t data_len);
   Packet* createGroupDatagram(uint8_t type, const GroupChannel& channel, const uint8_t* data, size_t data_len);
   Packet* createAck(const uint8_t* ack, uint8_t len);

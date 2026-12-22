@@ -11,6 +11,7 @@ void ArduinoSerialInterface::enable() {
 }
 void ArduinoSerialInterface::disable() {
   _isEnabled = false;
+  pending = 0;
 }
 
 bool ArduinoSerialInterface::isConnected() const { 
@@ -18,25 +19,31 @@ bool ArduinoSerialInterface::isConnected() const {
 }
 
 bool ArduinoSerialInterface::isWriteBusy() const {
-  return false;
+  return pending != 0;
 }
 
 size_t ArduinoSerialInterface::writeFrame(const uint8_t src[], size_t len) {
-  if (len > MAX_FRAME_SIZE) {
-    // frame is too big!
-    return 0;
-  }
+  if (!_isEnabled || pending || !len || len > MAX_FRAME_SIZE) return 0;
 
-  uint8_t hdr[3];
-  hdr[0] = '>';
-  hdr[1] = (len & 0xFF);  // LSB
-  hdr[2] = (len >> 8);    // MSB
+  tx_buf[0] = '>';
+  tx_buf[1] = len & 0xFF;
+  tx_buf[2] = len >> 8;
+  memcpy(tx_buf + 3, src, len);
+  sent = _serial->write(tx_buf, len + 3);
+  if (!sent) return 0;
 
-  _serial->write(hdr, 3);
-  return _serial->write(src, len);
+  // Once the header starts, this transport owns the unsent suffix.
+  pending = len + 3 - sent;
+  return len;
 }
 
 size_t ArduinoSerialInterface::checkRecvFrame(uint8_t dest[]) {
+  if (pending) {
+    const size_t written = _serial->write(tx_buf + sent, pending);
+    sent += written;
+    pending -= written;
+    if (pending) return 0;
+  }
   while (_serial->available()) {
     int c = _serial->read();
     if (c < 0) break;
@@ -62,9 +69,9 @@ size_t ArduinoSerialInterface::checkRecvFrame(uint8_t dest[]) {
         }
         rx_len++;
         if (rx_len >= _frame_len) {  // received a complete frame?
-          if (_frame_len > MAX_FRAME_SIZE) _frame_len = MAX_FRAME_SIZE;    // truncate
+          _state = RECV_STATE_IDLE;
+          if (_frame_len > MAX_FRAME_SIZE) break;
           memcpy(dest, rx_buf, _frame_len);
-          _state = RECV_STATE_IDLE;  // reset state, for next frame
           return _frame_len;
         }
     }

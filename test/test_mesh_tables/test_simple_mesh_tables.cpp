@@ -101,3 +101,14 @@ int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }
+
+TEST(SimpleMeshTables, CheckAndMarkCountsOnlyRepeatedReceives) {
+  SimpleMeshTables tables;
+  Packet packet = makeFloodPacket(91);
+  EXPECT_FALSE(tables.checkAndMark(&packet));
+  EXPECT_TRUE(tables.checkAndMark(&packet));
+  packet.header = ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_ACK << PH_TYPE_SHIFT);
+  EXPECT_TRUE(tables.checkAndMark(&packet));
+  EXPECT_EQ(1u, tables.getNumFloodDups());
+  EXPECT_EQ(1u, tables.getNumDirectDups());
+}

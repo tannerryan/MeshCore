@@ -119,6 +119,12 @@ bool LocalIdentity::validatePrivateKey(const uint8_t prv[64]) {
     return false;
 }
 
+bool LocalIdentity::validKeyPair() const {
+  uint8_t expected[PUB_KEY_SIZE];
+  ed25519_derive_pub(expected, prv_key);
+  return matches(expected) && validatePrivateKey(prv_key);
+}
+
 bool LocalIdentity::readFrom(Stream& s) {
   bool success = (s.readBytes(pub_key, PUB_KEY_SIZE) == PUB_KEY_SIZE);
   success = success && (s.readBytes(prv_key, PRV_KEY_SIZE) == PRV_KEY_SIZE);

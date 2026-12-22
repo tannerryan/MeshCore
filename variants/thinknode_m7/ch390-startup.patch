@@ -1,0 +1,136 @@
+--- a/esp_eth_mac_ch390_arduino.cpp
++++ b/esp_eth_mac_ch390_arduino.cpp
+@@ -1,5 +1,6 @@
+ /*
+  * Arduino-compatible port of the CH390 SPI Ethernet MAC driver.
++ * MeshCore changes, 2026-12-20: bounded reset retries and deferred RX startup.
+  *
+  * Derived from the ESP-IDF CH390 driver:
+  *   SPDX-FileCopyrightText: 2024-2025 Espressif Systems (Shanghai) CO LTD
+@@ -752,17 +753,10 @@
+   return ret;
+ }
+
+-static esp_err_t ch390_init(esp_eth_mac_t *mac) {
+-  esp_err_t ret = ESP_OK;
+-  emac_ch390_t *emac = __containerof(mac, emac_ch390_t, parent);
+-  esp_eth_mediator_t *eth = emac->eth;
++static esp_err_t ch390_reset_and_verify(emac_ch390_t *emac) {
++  esp_err_t ret = ESP_OK;
+   uint8_t ncr;
+   uint32_t timeout = 0;
+-
+-  if (eth) {
+-    ESP_GOTO_ON_ERROR(eth->on_state_changed(eth, ETH_STATE_LLINIT, NULL), err,
+-                      TAG, "lowlevel init failed");
+-  }
+
+   ESP_GOTO_ON_ERROR(ch390_write_reg(emac, CH390_NCR, NCR_RST), err, TAG,
+                     "write NCR failed");
+@@ -780,6 +774,29 @@
+   ESP_GOTO_ON_ERROR(ch390_verify_id(emac), err, TAG,
+                     "chip ID verification failed");
+
++err:
++  return ret;
++}
++
++static esp_err_t ch390_init(esp_eth_mac_t *mac) {
++  esp_err_t ret = ESP_OK;
++  emac_ch390_t *emac = __containerof(mac, emac_ch390_t, parent);
++  esp_eth_mediator_t *eth = emac->eth;
++
++  if (eth) {
++    ESP_GOTO_ON_ERROR(eth->on_state_changed(eth, ETH_STATE_LLINIT, NULL), err,
++                      TAG, "lowlevel init failed");
++  }
++
++  // A cold CH390 can fail its first SPI reset or chip ID read. Retry on the
++  // existing MAC and SPI device before unwinding the Ethernet driver install.
++  for (unsigned attempt = 0; attempt < 3; ++attempt) {
++    if (attempt != 0) vTaskDelay(pdMS_TO_TICKS(50));
++    ret = ch390_reset_and_verify(emac);
++    if (ret == ESP_OK) break;
++  }
++  if (ret != ESP_OK) goto err;
++
+   ESP_GOTO_ON_ERROR(ch390_write_reg(emac, CH390_GPCR, 0x00), err, TAG,
+                     "write GPCR failed");
+
+@@ -840,14 +857,16 @@
+
+   if (emac->rx_task_hdl) {
+     vTaskDelete(emac->rx_task_hdl);
++    emac->rx_task_hdl = NULL;
++  }
++
++  if (emac->spi_hdl) {
++    esp_err_t ret = spi_bus_remove_device(emac->spi_hdl);
++    if (ret != ESP_OK) return ret;
+   }
+
+   if (emac->spi_lock) {
+     vSemaphoreDelete(emac->spi_lock);
+-  }
+-
+-  if (emac->spi_hdl) {
+-    spi_bus_remove_device(emac->spi_hdl);
+   }
+
+   if (emac->rx_buffer) {
+@@ -867,12 +886,30 @@
+   }
+ }
+
++// Called once, after driver install, netif attachment and start have succeeded.
++// No ISR or RX traffic can race with teardown on failed attempts.
++void meshcore_start_ch390_rx(esp_eth_mac_t *mac) {
++  emac_ch390_t *emac = __containerof(mac, emac_ch390_t, parent);
++  if (emac->int_gpio_num >= 0) {
++    const gpio_num_t pin = (gpio_num_t)emac->int_gpio_num;
++    if (gpio_set_direction(pin, GPIO_MODE_INPUT) != ESP_OK ||
++        gpio_set_pull_mode(pin, GPIO_PULLDOWN_ONLY) != ESP_OK ||
++        gpio_set_intr_type(pin, GPIO_INTR_POSEDGE) != ESP_OK ||
++        gpio_isr_handler_add(pin, ch390_isr_handler, emac) != ESP_OK) {
++      ESP_LOGW(TAG, "Interrupt unavailable, using polling");
++      emac->int_gpio_num = -1;
++    }
++  }
++  xTaskNotifyGive(emac->rx_task_hdl);
++}
++
+ static void emac_ch390_task(void *arg) {
+   emac_ch390_t *emac = (emac_ch390_t *)arg;
+   uint8_t status = 0;
+   uint8_t *buffer;
+   uint32_t rx_len;
+
++  ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+   while (1) {
+     if (emac->int_gpio_num >= 0) {
+       if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)) == 0 &&
+@@ -1004,24 +1041,11 @@
+     return NULL;
+   }
+
+-  // Configure interrupt GPIO if specified
+-  if (emac->int_gpio_num >= 0) {
+-    gpio_set_direction((gpio_num_t)emac->int_gpio_num, GPIO_MODE_INPUT);
+-    gpio_set_pull_mode((gpio_num_t)emac->int_gpio_num, GPIO_PULLDOWN_ONLY);
+-    gpio_set_intr_type((gpio_num_t)emac->int_gpio_num, GPIO_INTR_POSEDGE);
+-    gpio_intr_enable((gpio_num_t)emac->int_gpio_num);
+-    gpio_isr_handler_add((gpio_num_t)emac->int_gpio_num, ch390_isr_handler,
+-                         emac);
+-  }
+-
+   // Create RX task
+   BaseType_t xReturned = xTaskCreatePinnedToCore(
+       emac_ch390_task, "ch390_tsk", mac_config->rx_task_stack_size, emac,
+       mac_config->rx_task_prio, &emac->rx_task_hdl, tskNO_AFFINITY);
+   if (xReturned != pdPASS) {
+-    if (emac->int_gpio_num >= 0) {
+-      gpio_isr_handler_remove((gpio_num_t)emac->int_gpio_num);
+-    }
+     heap_caps_free(emac->rx_buffer);
+     spi_bus_remove_device(emac->spi_hdl);
+     vSemaphoreDelete(emac->spi_lock);

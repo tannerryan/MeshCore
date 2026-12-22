@@ -248,6 +248,7 @@ void BaseChatMesh::onPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender
       MESH_DEBUG_PRINTLN("onPeerDataRecv: invalid text payload!");
     } else if (flags == TXT_TYPE_PLAIN) {
       from.lastmod = getRTCClock()->getCurrentTime(); // update last heard time
+      onContactHeard(from, false);
       onMessageRecv(from, packet, sender_timestamp, (const char *) &data[5]);  // let UI know
 
       int text_len = strlen((char *)&data[5]);
@@ -299,10 +300,10 @@ void BaseChatMesh::onPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender
         }
       }
     } else if (flags == TXT_TYPE_SIGNED_PLAIN) {
-      if (sender_timestamp > from.sync_since) {  // make sure 'sync_since' is up-to-date
-        from.sync_since = sender_timestamp;
-      }
-      from.lastmod = getRTCClock()->getCurrentTime(); // update last heard time
+      const bool syncChanged = sender_timestamp > from.sync_since;
+      if (syncChanged) from.sync_since = sender_timestamp;
+      from.lastmod = getRTCClock()->getCurrentTime();
+      onContactHeard(from, syncChanged);
       onSignedMessageRecv(from, packet, sender_timestamp, &data[5], (const char *) &data[9]);  // let UI know
 
       uint32_t ack_hash;    // calc truncated hash of the message timestamp + text + OUR pub_key, to prove to sender that we got it
@@ -363,7 +364,7 @@ bool BaseChatMesh::onPeerPathRecv(mesh::Packet* packet, int sender_idx, const ui
 
 bool BaseChatMesh::onContactPathRecv(ContactInfo& from, uint8_t* in_path, uint8_t in_path_len, uint8_t* out_path, uint8_t out_path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len) {
   // NOTE: default impl, we just replace the current 'out_path' regardless, whenever sender sends us a new out_path.
-  // FUTURE: could store multiple out_paths per contact, and try to find which is the 'best'(?)
+
   from.out_path_len = mesh::Packet::copyPath(from.out_path, out_path, out_path_len);  // store a copy of path, for sendDirect()
   from.lastmod = getRTCClock()->getCurrentTime();
 
@@ -591,7 +592,10 @@ bool BaseChatMesh::shareContactZeroHop(const ContactInfo& contact) {
   auto packet = obtainNewPacket();
   if (packet == NULL) return false;  // no Packets available
 
-  packet->readFrom(temp_buf, plen);  // restore Packet from 'blob'
+  if (!packet->readFrom(temp_buf, plen)) {
+    releasePacket(packet);
+    return false;
+  }
   uint16_t codes[2];
   codes[0] = codes[1] = 0;   // { 0, 0 } means 'send this nowhere'
   sendZeroHop(packet, codes);
@@ -908,14 +912,14 @@ bool BaseChatMesh::addContact(const ContactInfo& contact) {
   return false;
 }
 
-bool BaseChatMesh::removeContact(ContactInfo& contact) {
+bool BaseChatMesh::removeContact(ContactInfo& contact, ContactsIterator* active) {
   int idx = 0;
   while (idx < num_contacts && (contacts[idx].isEmptySlot() || !contacts[idx].id.matches(contact.id))) {
     idx++;
   }
   if (idx >= num_contacts) return false;   // not found
 
-  // remove from contacts array
+  if (active) active->removed(idx);
   num_contacts--;
   while (idx < num_contacts) {
     contacts[idx] = contacts[idx + 1];

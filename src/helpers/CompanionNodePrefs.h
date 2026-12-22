@@ -45,8 +45,7 @@ public:
   uint8_t rx_boosted_gain = 0; // SX126x RX boosted gain mode (0=power saving, 1=boosted)
   uint8_t radio_fem_rxgain = 0; // external LoRa FEM RX gain (LNA)
   uint8_t radio_fem_txgain = 0; // external LoRa FEM TX gain (low by default)
-  uint8_t _client_repeat = 0;  // DEPRECATED -> use repeat.disable_fwd
-  uint8_t path_hash_mode = 0;    // which path mode to use when sending
+  uint8_t path_hash_mode = 1;    // which path mode to use when sending
   uint8_t autoadd_max_hops = 0;  // 0 = no limit, 1 = direct (0 hops), N = up to N-1 hops (max 64)
   uint8_t cad_enabled = 0;
   uint8_t interference_threshold = 0;
@@ -56,14 +55,9 @@ public:
   float tz_offset = 0;
   float adc_multiplier = 0;   // battery ADC multiplier, 0 = board default
 #ifdef ENABLE_WIFI_INTERFACE
-  #ifndef WIFI_SSID
-    #define WIFI_SSID ""
-  #endif
-  char wifi_ssid[33] = {0};   // if empty, the compile-time WIFI_SSID is used
+  char wifi_ssid[33] = {0};
   char wifi_pwd[64] = {0};
-  uint8_t wifi_enabled = 1; // enabled by default to allow wifi only builds to work. wifi won't be started if ssid is empty
-  // use ssid from prefs, or fallback to ssid from build flags
-  const char* getWifiSSID() const { return wifi_ssid[0] ? wifi_ssid : WIFI_SSID; }
+  uint8_t wifi_enabled = 0;
 #endif
 #ifdef DISPLAY_CLASS
   #ifndef UI_SHOW_CLOCK
@@ -104,14 +98,14 @@ private:
     NodePrefs* _parent;
   protected:
     void structure() override {
-      def("freq", _parent->freq);
-      def("bw", _parent->bw);
+      def("freq", _parent->freq, 6);
+      def("bw", _parent->bw, 6);
       def("sf", _parent->sf);
       def("cr", _parent->cr);
       def("cad", _parent->cad_enabled);
       def("int_thr", _parent->interference_threshold);
       def("rxgain", _parent->rx_boosted_gain);
-      def("fem_rxgain", _parent->radio_fem_rxgain);   // fem_rxgain WAS mapped to wrong JSON property previously
+      def("fem_rxgain", _parent->radio_fem_rxgain);
       def("fem_txgain", _parent->radio_fem_txgain);
       def("tx", _parent->tx_power_dbm);
       def("af", _parent->airtime_factor);
@@ -203,7 +197,7 @@ private:
   };
   GPSPrefs gps;
 
-  class RepeatPrefs : public ConfigSerializer {  // COPIED from CommonCLI (for now)
+  class RepeatPrefs : public ConfigSerializer {
   public:
     uint8_t disable_fwd = 1;
   protected:

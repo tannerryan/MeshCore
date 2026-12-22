@@ -1,0 +1,303 @@
+import binascii
+import hashlib
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import firmware
+
+
+class FirmwareArtifactsTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name)
+
+    def write_dfu_fixture(self, path, firmware_bytes):
+        crc = binascii.crc_hqx(firmware_bytes, 0xffff)
+        init = {
+            "device_type": 0x0052, "device_revision": 0xffff, "application_version": 0xffffffff,
+            "softdevice_req": [0x00b6], "firmware_crc16": crc,
+        }
+        dfu = {"manifest": {"application": {"bin_file": "fw.bin", "dat_file": "fw.dat",
+                                             "init_packet_data": init}, "dfu_version": 0.5}}
+        with ZipFile(path, "w") as package:
+            package.writestr("fw.dat", struct.pack("<HHIHHH", 0x0052, 0xffff, 0xffffffff, 1, 0x00b6, crc))
+            package.writestr("manifest.json", json.dumps(dfu))
+            package.writestr("fw.bin", firmware_bytes)
+
+    def write_uf2_block(self, path):
+        block = bytearray(512)
+        struct.pack_into("<8I", block, 0, 0x0A324655, 0x9E5D5157, 0x2000,
+                         firmware.FLASH_START_NRF, 256, 0, 1, 0xADA52840)
+        struct.pack_into("<I", block, 508, 0x0AB16F30)
+        path.write_bytes(block)
+        return block
+
+    def test_inventory_uses_resolved_graph_and_includes_framework_libraries(self):
+        installed = self.scratch / "libdeps"
+        framework = self.scratch / "sdk"
+        sensor = installed / "Sensor"
+        wire = framework / "libraries" / "bus"
+        for path in (sensor, wire, installed / "Unused"):
+            path.mkdir(parents=True)
+        (wire / "library.properties").write_text("name=Wire\n")
+        log = "Dependency Graph\n|-- Sensor @ 1.2.3\n|-- Wire\n"
+        self.assertEqual(firmware.library_inputs(log, installed, framework), [sensor, wire])
+        with self.assertRaises(ValueError):
+            firmware.library_inputs(log + "|-- Missing @ 1.0", installed, framework)
+        with self.assertRaises(ValueError):
+            firmware.library_inputs("", installed, framework)
+
+    def test_size_report_requires_both_metrics_and_enforces_limits(self):
+        ram = "RAM: [ ] 25% (used 256 bytes from 1024 bytes)\n"
+        flash = "Flash: [ ] 100% (used 1024 bytes from 1024 bytes)\n"
+        self.assertEqual(
+            firmware.size_report(ram + flash)["flash"],
+            {"used_bytes": 1024, "limit_bytes": 1024},
+        )
+        with self.assertRaises(ValueError):
+            firmware.size_report(ram)
+        with self.assertRaises(ValueError):
+            firmware.size_report(ram + flash.replace("used 1024", "used 1025"))
+
+    def test_dfu_package_reconstruction_is_deterministic(self):
+        src = self.scratch / "first.zip"
+        self.write_dfu_fixture(src, b"firmware")
+        one = self.scratch / "one.zip"
+        two = self.scratch / "two.zip"
+        self.assertEqual(firmware.write_dfu(src, one), b"firmware")
+        self.assertEqual(firmware.write_dfu(src, two), b"firmware")
+        self.assertEqual(one.read_bytes(), two.read_bytes())
+        with ZipFile(one) as package:
+            self.assertEqual(package.read("fw.bin"), b"firmware")
+            self.assertIsNone(package.testzip())
+
+    def test_uf2_requires_application_extent_and_family(self):
+        file = self.scratch / "firmware.uf2"
+        block = self.write_uf2_block(file)
+        firmware.validate_uf2(file, 256, bytes(256))
+        with self.assertRaisesRegex(ValueError, "overlaps storage"):
+            firmware.validate_uf2(file, 0xB8000 - firmware.FLASH_START_NRF)
+        with self.assertRaisesRegex(ValueError, "different applications"):
+            firmware.validate_uf2(file, 256, b"\x01" * 256)
+        with self.assertRaises(ValueError):
+            firmware.validate_uf2(file, 255)
+        struct.pack_into("<I", block, 28, 0)
+        file.write_bytes(block)
+        with self.assertRaises(ValueError):
+            firmware.validate_uf2(file, 256)
+
+    def test_merged_m7_image_must_contain_the_application(self):
+        app = self.scratch / "firmware.bin"
+        merged = self.scratch / "firmware-merged.bin"
+        image = bytearray(48)
+        image[0:4] = b"\xe9\x01\x00\x20"
+        image[12] = 9
+        struct.pack_into("<II", image, 24, 0x3c000000, 4)
+        image[32:36] = b"\x01\x02\x03\x04"
+        image[47] = 0xef ^ 1 ^ 2 ^ 3 ^ 4
+        app.write_bytes(image)
+        layout = bytearray(image.ljust(firmware.APP_OFFSET_M7, b"\0"))
+        struct.pack_into("<HBBII", layout, firmware.PARTITION_OFFSET_M7, 0x50aa, 0, 0,
+                         firmware.APP_OFFSET_M7, 100)
+        table = firmware.PARTITION_OFFSET_M7
+        digest = hashlib.md5(layout[table:table + 32], usedforsecurity=False).digest()
+        layout[table + 32:table + 64] = b"\xeb\xeb" + b"\xff" * 14 + digest
+        merged.write_bytes(layout + app.read_bytes())
+        firmware.validate_esp(app, merged, 100)
+        with self.assertRaisesRegex(ValueError, "partition does not match"):
+            firmware.validate_esp(app, merged, 101)
+        merged.write_bytes(layout + image + b"junk")
+        with self.assertRaises(ValueError):
+            firmware.validate_esp(app, merged, 100)
+        app.write_bytes(image + b"junk")
+        with self.assertRaisesRegex(ValueError, "Unexpected data"):
+            firmware.validate_esp(app, merged, 100)
+        merged.write_bytes(layout + image)
+        image[32] = 0
+        app.write_bytes(image)
+        with self.assertRaisesRegex(ValueError, "image checksum differs"):
+            firmware.validate_esp(app, merged, 100)
+        image[32] = 1
+        app.write_bytes(image)
+        merged.write_bytes(layout + b"\xe9other")
+        with self.assertRaises(ValueError):
+            firmware.validate_esp(app, merged, 100)
+
+    def sdk_fixture(self, board, target, stem, commit, version):
+        sdk = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for _, _, source, marker, binary in firmware.EMBEDDED[board].values():
+            header = sdk / source
+            if not header.suffix:
+                header /= "fixture.h"
+            header.parent.mkdir(exist_ok=True, parents=True)
+            header.write_bytes(b"/* File description */\n/* Copyright " + marker + b" */\nint example;")
+            if binary:
+                path = sdk / binary
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_bytes(b"archive")
+        with ZipFile(self.scratch / f"{stem}-notices.zip", "w") as archive:
+            for name in ("LICENSE", firmware.MESHCORE_MIT):
+                archive.writestr(f"MeshCore/{name}", Path(name).read_bytes())
+            components = list(firmware.embedded_components(archive, sdk, board))
+            if board == "rak4631":
+                members = ("framework/framework-arduinoadafruitnrf52/LICENSE",
+                           "library/Arduino_LPS22HB/LICENSE.txt", "library/Arduino_LPS22HB/SOURCE-NOTICES.txt",
+                           "library/MicroNMEA/LICENSE", "MeshCore/variants/rak4631/SOURCE-NOTICES.txt")
+            else:
+                members = ("framework/framework-arduinoespressif32/LICENSE.md", "framework/ESP-IDF/LICENSE",
+                           "library/ESP32-CH390/LICENSE", "library/ESP32-CH390/NOTICE")
+                archive.writestr(f"MeshCore/{firmware.CH390_PATCH}", Path(firmware.CH390_PATCH).read_bytes())
+                components.append({"type": "library", "name": "ESP32-CH390", "properties": []})
+            for member in members:
+                archive.writestr(member, "terms")
+        for part in components:
+            part["properties"].append({"name": "meshcore:linked", "value": "true"})
+        inventory = {
+            "bomFormat": "CycloneDX", "specVersion": "1.6",
+            "metadata": {"component": {
+                "type": "firmware", "name": f"tannerryan/MeshCore {target}", "version": version,
+                "properties": [{"name": "git:commit", "value": commit}],
+            }},
+            "components": components,
+        }
+        firmware.write_json(self.scratch / f"{stem}.cdx.json", inventory)
+        return inventory
+
+    def test_link_evidence_ignores_undefined_and_non_text_symbols(self):
+        symbols = ("00100000 T xTaskGetTickCount\n00010001 t cJSON_Delete\n"
+                   "00010002 B lwip_socket\n         U http_parser_parse_url")
+        with patch.object(firmware, "installed_package", return_value=self.scratch), \
+                patch.object(firmware, "captured", return_value=symbols):
+            versions = {"toolchain-xtensa-esp-elf": "1", "toolchain-gccarmnoneeabi": "2"}
+            self.assertEqual(firmware.linked_libraries(self.scratch, versions, "thinknode_m7", "app"),
+                             {"FreeRTOS", "cJSON"})
+            with self.assertRaisesRegex(ValueError, "SDK symbols"):
+                firmware.linked_libraries(self.scratch, versions, "rak4631", "app")
+
+    def test_sdk_notices_require_members_and_matching_inventory(self):
+        for board, target in (("rak4631", "RAK_4631_repeater"), ("thinknode_m7", "ThinkNode_M7_observer")):
+            self.sdk_fixture(board, target, "fw", "commit", "1")
+            args = (self.scratch, "fw", target, "1", "commit")
+            firmware.validate_inventory(*args)
+            file = self.scratch / "fw-notices.zip"
+            with ZipFile(file) as archive:
+                contents = {name: archive.read(name) for name in archive.namelist()}
+            for name in firmware.EMBEDDED[board]:
+                notice = contents[f"library/{name}/SOURCE-NOTICES.txt"]
+                self.assertNotIn(b"int example", notice)
+                self.assertNotIn(b"File description", notice)
+            for omitted in contents:
+                with self.subTest(board=board, member=omitted):
+                    with ZipFile(file, "w") as archive:
+                        for name, data in contents.items():
+                            if name != omitted:
+                                archive.writestr(name, data)
+                    with self.assertRaisesRegex(ValueError, "notices"):
+                        firmware.validate_inventory(*args)
+            with ZipFile(file, "w") as archive:
+                for name, data in contents.items():
+                    archive.writestr(name, data + b"changed" if "/FreeRTOS/" in name else data)
+            with self.assertRaisesRegex(ValueError, "FreeRTOS"):
+                firmware.validate_inventory(*args)
+
+    def test_build_versions(self):
+        commit = "0ec90837" + "a" * 32
+        other = "00234567" + "b" * 32
+        with patch.object(firmware, "captured", side_effect=[commit, other]):
+            self.assertEqual(firmware.build_versions("v1.0.0"),
+                             (commit, "v1.0.0-0ec90837", "v1.0.0+tr.0ec90837"))
+            self.assertEqual(firmware.build_versions("local-test"),
+                             (other, "local-test-00234567", "local-test+tr.00234567"))
+        with self.assertRaisesRegex(ValueError, "identifier"):
+            firmware.check_identifier(b"v1.0.0+tr.0ec90837", "v1.0.0+tr.00234567")
+
+    def test_release_requires_expected_files_and_checksums(self):
+        target = "RAK_4631_repeater"
+        tag = "v1.2.3"
+        sha = "1234567890abcdef" * 2 + "12345678"
+        stem = f"{target}-{tag}-{sha[:8]}"
+        filenames = [stem + suffix for suffix in
+                     (".zip", ".uf2", ".cdx.json", "-build.json", "-notices.zip")]
+        files = [self.scratch / name for name in filenames]
+        inventory = self.sdk_fixture("rak4631", target, stem, sha, f"{tag}-{sha[:8]}")
+        identifier = "v1.2.3+tr.12345678"
+        application = identifier.encode().ljust(256, b"\0")
+        self.write_dfu_fixture(files[0], application)
+        block = self.write_uf2_block(files[1])
+        block[32:288] = application
+        files[1].write_bytes(block)
+        firmware.write_json(self.scratch / f"{stem}-build.json", {
+            "commit": sha, "version": f"{tag}-{sha[:8]}", "target": target,
+            "firmware_version": identifier,
+            "board": "rak4631", "source_dirty": False, "size": {"flash": {"limit_bytes": 256}},
+        })
+        sums = self.scratch / f"{stem}.sha256"
+        def update_checksums():
+            sums.write_text("".join(f"{firmware.sha256(path)}  {path.name}\n" for path in files))
+
+        update_checksums()
+        with patch.object(firmware, "captured", return_value=sha):
+            firmware.verify_release({target: "rak4631"}, tag, self.scratch)
+            metadata = files[3].read_text()
+            files[3].write_text(metadata.replace(identifier, "v1.2.3+tr.00000000"))
+            update_checksums()
+            with self.assertRaisesRegex(ValueError, "metadata"):
+                firmware.verify_release({target: "rak4631"}, tag, self.scratch, metadata_only=True)
+            files[3].write_text(metadata)
+            inventory["metadata"]["component"]["name"] = "different role"
+            firmware.write_json(files[2], inventory)
+            update_checksums()
+            with self.assertRaisesRegex(ValueError, "inventory"):
+                firmware.verify_release({target: "rak4631"}, tag, self.scratch)
+            inventory["metadata"]["component"]["name"] = f"tannerryan/MeshCore {target}"
+            firmware.write_json(files[2], inventory)
+            good_notices = files[4].read_bytes()
+            with ZipFile(files[4], "w") as archive:
+                archive.writestr("MeshCore/LICENSE", "project terms")
+            update_checksums()
+            with self.assertRaisesRegex(ValueError, "notices"):
+                firmware.verify_release({target: "rak4631"}, tag, self.scratch)
+            files[4].write_bytes(good_notices)
+            update_checksums()
+            files[0].write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                firmware.verify_release({target: "rak4631"}, tag, self.scratch)
+            for image in files[:2]:
+                image.unlink()
+            firmware.verify_release({target: "rak4631"}, tag, self.scratch, metadata_only=True)
+
+    def test_source_notices_preserve_terms_without_implementation(self):
+        root = self.scratch / "src"
+        root.mkdir()
+        (root / "a.h").write_bytes(b"/* Copyright A */\nint foo;")
+        (root / "b.cpp").write_bytes(b"// Copyright B\n// MIT license\nint bar;")
+        (root / "c.h").write_bytes(b"/* Copyright A */\nint baz;")
+        (root / "outside.h").symlink_to(root / "a.h")
+        with ZipFile(self.scratch / "notices.zip", "w") as archive:
+            firmware.add_header_notices(archive, root, "library/example")
+        with ZipFile(self.scratch / "notices.zip") as archive:
+            self.assertEqual(archive.read("library/example/SOURCE-NOTICES.txt"),
+                             b"a.h, c.h\n/* Copyright A */\n\nb.cpp\n// Copyright B\n// MIT license\n")
+
+    def test_notices_preserve_nested_license_paths(self):
+        child = self.scratch / "framework" / "libraries" / "Bluefruit" / "LICENSES"
+        child.mkdir(parents=True)
+        (child / "BSD-3-Clause.txt").write_text("license")
+        (child.parent / "module.c").write_text("source")
+        package = self.scratch / "notices.zip"
+        with ZipFile(package, "w") as archive:
+            firmware.add_notices(archive, self.scratch / "framework", "framework/example")
+        with ZipFile(package) as archive:
+            name = "framework/example/libraries/Bluefruit/LICENSES/BSD-3-Clause.txt"
+            self.assertEqual(archive.namelist(), [name])
+            self.assertEqual(archive.read(name), b"license")
+
+
+if __name__ == "__main__":
+    unittest.main()

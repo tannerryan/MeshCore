@@ -3,13 +3,14 @@
 
 #if defined(NRF52_PLATFORM)
   #include <InternalFileSystem.h>
-#elif defined(RP2040_PLATFORM)
-  #include <LittleFS.h>
 #elif defined(ESP32)
   #include <SPIFFS.h>
 #endif
 
 #include <helpers/ArduinoHelpers.h>
+#include <helpers/LoRaStorage.h>
+#include <helpers/ContactSnapshot.h>
+#include <helpers/SerialCommandReader.h>
 #include <helpers/StaticPoolPacketManager.h>
 #include <helpers/SimpleMeshTables.h>
 #include <helpers/IdentityStore.h>
@@ -18,11 +19,8 @@
 
 /* ---------------------------------- CONFIGURATION ------------------------------------- */
 
-#define FIRMWARE_VER_TEXT   "v2 (build: 4 Feb 2025)"
+#define FIRMWARE_VER_TEXT FIRMWARE_VERSION " (build: " FIRMWARE_BUILD_DATE ")"
 
-#ifndef LORA_FREQ
-  #define LORA_FREQ   915.0
-#endif
 #ifndef LORA_BW
   #define LORA_BW     250
 #endif
@@ -41,6 +39,7 @@
 #endif
 
 #include <helpers/BaseChatMesh.h>
+#include "TerminalFlood.h"
 
 #define SEND_TIMEOUT_BASE_MILLIS          500
 #define FLOOD_SEND_TIMEOUT_FACTOR         16.0f
@@ -73,6 +72,10 @@ struct NodePrefs {  // persisted to file
 class MyMesh : public BaseChatMesh, ContactVisitor {
   FILESYSTEM* _fs;
   NodePrefs _prefs;
+  float bandwidth = LORA_BW;
+  uint8_t sf = LORA_SF, cr = LORA_CR;
+
+  LoRaProfile profile() const { return {_prefs.freq, bandwidth, sf, cr, _prefs.tx_power_dbm}; }
   uint32_t expected_ack_crc;
   ChannelDetails* _public;
   unsigned long last_msg_sent;
@@ -80,6 +83,14 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
   char command[512+10];
   uint8_t tmp_buf[256];
   char hex_buf[512];
+
+  void sendFloodScoped(const ContactInfo& recipient, mesh::Packet* pkt, uint32_t delay) override {
+    terminal_chat::sendOriginFlood(*this, pkt, delay);
+  }
+
+  void sendFloodScoped(const mesh::GroupChannel& channel, mesh::Packet* pkt, uint32_t delay) override {
+    terminal_chat::sendOriginFlood(*this, pkt, delay);
+  }
 
   const char* getTypeName(uint8_t type) const {
     if (type == ADV_TYPE_CHAT) return "Chat";
@@ -89,52 +100,39 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
   }
 
   void loadContacts() {
-    if (_fs->exists("/contacts")) {
-    #if defined(RP2040_PLATFORM)
-      File file = _fs->open("/contacts", "r");
-    #else
-      File file = _fs->open("/contacts");
-    #endif
-      if (file) {
-        bool full = false;
-        while (!full) {
-          ContactInfo c;
-          uint8_t pub_key[32];
-          uint8_t unused;
-          uint32_t reserved;
+    File file = contact_snapshot::open(_fs, "/contacts");
+    if (file) {
+      bool full = false;
+      while (!full && file.position() < file.size() - 4) {
+        ContactInfo c;
+        uint8_t pub_key[32];
+        uint8_t unused;
+        uint32_t reserved;
 
-          bool success = (file.read(pub_key, 32) == 32);
-          success = success && (file.read((uint8_t *) &c.name, 32) == 32);
-          success = success && (file.read(&c.type, 1) == 1);
-          success = success && (file.read(&c.flags, 1) == 1);
-          success = success && (file.read(&unused, 1) == 1);
-          success = success && (file.read((uint8_t *) &reserved, 4) == 4);
-          success = success && (file.read((uint8_t *) &c.out_path_len, 1) == 1);
-          success = success && (file.read((uint8_t *) &c.last_advert_timestamp, 4) == 4);
-          success = success && (file.read(c.out_path, 64) == 64);
-          c.gps_lat = c.gps_lon = 0;   // not yet supported
+        bool success = (file.read(pub_key, 32) == 32);
+        success = success && (file.read((uint8_t *) &c.name, 32) == 32);
+        success = success && (file.read(&c.type, 1) == 1);
+        success = success && (file.read(&c.flags, 1) == 1);
+        success = success && (file.read(&unused, 1) == 1);
+        success = success && (file.read((uint8_t *) &reserved, 4) == 4);
+        success = success && (file.read((uint8_t *) &c.out_path_len, 1) == 1);
+        success = success && (file.read((uint8_t *) &c.last_advert_timestamp, 4) == 4);
+        success = success && (file.read(c.out_path, 64) == 64);
+        c.gps_lat = c.gps_lon = 0;   // not yet supported
 
-          if (!success) break;  // EOF
+        if (!success) m1::storageError();
 
-          c.id = mesh::Identity(pub_key);
-          c.lastmod = 0;
-          if (!addContact(c)) full = true;
-        }
-        file.close();
+        c.name[sizeof(c.name)-1] = 0;
+        c.id = mesh::Identity(pub_key);
+        c.lastmod = 0;
+        if (!addContact(c)) full = true;
       }
+      file.close();
     }
   }
 
-  void saveContacts() {
-#if defined(NRF52_PLATFORM)
-    _fs->remove("/contacts");
-    File file = _fs->open("/contacts", FILE_O_WRITE);
-#elif defined(RP2040_PLATFORM)
-    File file = _fs->open("/contacts", "w");
-#else
-    File file = _fs->open("/contacts", "w", true);
-#endif
-    if (file) {
+  bool saveContacts() {
+    const auto write = [&](File& file) {
       ContactsIterator iter = startContactsIterator();
       ContactInfo c;
       uint8_t unused = 0;
@@ -151,10 +149,29 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
         success = success && (file.write((uint8_t *) &c.last_advert_timestamp, 4) == 4);
         success = success && (file.write(c.out_path, 64) == 64);
 
-        if (!success) break;  // write failed
+        if (!success) return false;
       }
-      file.close();
+      return true;
+    };
+    return contact_snapshot::save(_fs, "/contacts", write);
+  }
+
+  bool contactsPending = false;
+  uint32_t saveAt = 0;
+
+  void queueContacts() {
+    // Keep the first deadline even if adverts keep arriving.
+    if (!contactsPending) saveAt = futureMillis(5000);
+    contactsPending = true;
+  }
+
+  bool flushContacts() {
+    contactsPending = !saveContacts();
+    if (contactsPending) {
+      saveAt = futureMillis(300000);
+      Serial.println("   Contact save failed. Retrying in five minutes.");
     }
+    return !contactsPending;
   }
 
   void setClock(uint32_t timestamp) {
@@ -203,18 +220,17 @@ protected:
   }
 
   void onDiscoveredContact(ContactInfo& contact, bool is_new, uint8_t path_len, const uint8_t* path) override {
-    // TODO: if not in favs,  prompt to add as fav(?)
 
     Serial.printf("ADVERT from -> %s\n", contact.name);
     Serial.printf("  type: %s\n", getTypeName(contact.type));
     Serial.print("   public key: "); mesh::Utils::printHex(Serial, contact.id.pub_key, PUB_KEY_SIZE); Serial.println();
 
-    saveContacts();
+    queueContacts();
   }
 
   void onContactPathUpdated(const ContactInfo& contact) override {
     Serial.printf("PATH to: %s, path_len=%d\n", contact.name, (uint32_t) contact.out_path_len);
-    saveContacts();
+    queueContacts();
   }
 
   ContactInfo* processAck(const uint8_t *data) override {
@@ -222,7 +238,7 @@ protected:
       Serial.printf("   Got ACK! (round trip: %d millis)\n", _ms->getMillis() - last_msg_sent);
       // NOTE: the same ACK can be received multiple times!
       expected_ack_crc = 0;  // reset our expected hash, now that we have received ACK
-      return NULL;  // TODO: really should return ContactInfo pointer 
+      return NULL;
     }
 
     //uint32_t crc;
@@ -253,7 +269,7 @@ protected:
     if (pkt->isRouteDirect()) {
       Serial.printf("PUBLIC CHANNEL MSG -> (Direct!)\n");
     } else {
-      Serial.printf("PUBLIC CHANNEL MSG -> (Flood) hops %d\n", pkt->path_len);
+      Serial.printf("PUBLIC CHANNEL MSG -> (Flood) hops %d\n", pkt->getPathHashCount());
     }
     Serial.printf("   %s\n", text);
   }
@@ -294,9 +310,6 @@ public:
     curr_recipient = NULL;
   }
 
-  float getFreqPref() const { return _prefs.freq; }
-  int8_t getTxPowerPref() const { return _prefs.tx_power_dbm; }
-
   void begin(FILESYSTEM& fs) {
     _fs = &fs;
 
@@ -304,59 +317,59 @@ public:
 
   #if defined(NRF52_PLATFORM)
     IdentityStore store(fs, "");
-  #elif defined(RP2040_PLATFORM)
-    IdentityStore store(fs, "/identity");
-    store.begin();
   #else
     IdentityStore store(fs, "/identity");
   #endif
-    if (!store.load("_main", self_id, _prefs.node_name, sizeof(_prefs.node_name))) {  // legacy: node_name was from identity file
-      // Need way to get some entropy to seed RNG
-      Serial.println("Press ENTER to generate key:");
-      char c = 0;
-      while (c != '\n') {   // wait for ENTER to be pressed
-        if (Serial.available()) c = Serial.read();
-      }
-      ((StdRNG *)getRNG())->begin(millis());
-
-      self_id = mesh::LocalIdentity(getRNG());  // create new random identity
-      int count = 0;
-      while (count < 10 && (self_id.pub_key[0] == 0x00 || self_id.pub_key[0] == 0xFF)) {  // reserved id hashes
-        self_id = mesh::LocalIdentity(getRNG()); count++;
-      }
-      store.save("_main", self_id);
+    if (!store.loadOrCreateMain(self_id, radio_new_identity)) {
+      file_snapshot::storageError();
     }
 
-    // load persisted prefs
-    if (_fs->exists("/node_prefs")) {
-    #if defined(RP2040_PLATFORM)
-      File file = _fs->open("/node_prefs", "r");
-    #else
-      File file = _fs->open("/node_prefs");
-    #endif
-      if (file) {
-        file.read((uint8_t *) &_prefs, sizeof(_prefs));
-        file.close();
+    bool restore = false;
+    const char* paths[] = {"/node_prefs", "/node_prefs.bak"};
+    bool damaged = false;
+    for (const char* path : paths) {
+      if (file_snapshot::missing(_fs, path)) continue;
+      File file = _fs->open(path);
+      damaged = true;
+      if (!file) continue;
+      const auto state = readPrefs(file, _prefs, bandwidth, sf, cr);
+      file.close();
+      if (state != lora::State::Fault) {
+        _prefs.node_name[sizeof(_prefs.node_name) - 1] = 0;
+        restore = path == paths[0] && state == lora::State::On && !lora::revoked(_fs);
+        damaged = false;
+        break;
       }
     }
-
+    if (damaged) m1::storageError();
     loadContacts();
-    _public = addChannel("Public", PUBLIC_GROUP_PSK); // pre-configure Andy's public channel
+    radio_driver.configure(profile(), restore);
+    _public = addChannel("Public", PUBLIC_GROUP_PSK);
   }
 
-  void savePrefs() {
-#if defined(NRF52_PLATFORM)
-    _fs->remove("/node_prefs");
-    File file = _fs->open("/node_prefs", FILE_O_WRITE);
-#elif defined(RP2040_PLATFORM)
-    File file = _fs->open("/node_prefs", "w");
-#else
-    File file = _fs->open("/node_prefs", "w", true);
-#endif
-    if (file) {
-      file.write((const uint8_t *)&_prefs, sizeof(_prefs));
-      file.close();
-    }
+  static lora::State readPrefs(File& file, NodePrefs& prefs, float& bw, uint8_t& spread, uint8_t& coding) {
+    if (file.size() != sizeof(prefs) + sizeof(bw) + 2 + lora::TailSize ||
+        file.read(reinterpret_cast<uint8_t*>(&prefs), sizeof(prefs)) != sizeof(prefs) ||
+        file.read(reinterpret_cast<uint8_t*>(&bw), sizeof(bw)) != sizeof(bw) ||
+        file.read(&spread, 1) != 1 || file.read(&coding, 1) != 1) return lora::State::Fault;
+    LoRaProfile p{prefs.freq, bw, spread, coding, prefs.tx_power_dbm};
+    auto state = lora::verify(file, lora::seed("terminal", p));
+    return state == lora::State::Unknown ? lora::State::Fault : state;
+  }
+
+  bool savePrefs(bool confirm = false) {
+    radio_driver.checkProfile(profile());
+    return lora::save(_fs, "/node_prefs", "terminal", profile(), confirm || radio_driver.txGranted(),
+        [&](Stream& file) {
+          return file.write(reinterpret_cast<const uint8_t*>(&_prefs), sizeof(_prefs)) == sizeof(_prefs) &&
+                 file.write(reinterpret_cast<const uint8_t*>(&bandwidth), sizeof(bandwidth)) == sizeof(bandwidth) &&
+                 file.write(sf) == 1 && file.write(cr) == 1;
+        }, nullptr, [](File& prior, const char*) {
+          NodePrefs prefs;
+          float bw;
+          uint8_t spread, coding;
+          return readPrefs(prior, prefs, bw, spread, coding);
+        });
   }
 
   void showWelcome() {
@@ -369,26 +382,32 @@ public:
     Serial.println();
   }
 
-  void sendSelfAdvert(int delay_millis) {
-    auto pkt = createSelfAdvert(_prefs.node_name, _prefs.node_lat, _prefs.node_lon);
-    if (pkt) {
-      sendFlood(pkt, delay_millis);
-    }
-  }
-
   // ContactVisitor
   void onContactVisit(const ContactInfo& contact) override {
     Serial.printf("   %s - ", contact.name);
     char tmp[40];
     int32_t secs = contact.last_advert_timestamp - getRTCClock()->getCurrentTime();
-    AdvertTimeHelper::formatRelativeTimeDiff(tmp, secs, false);
+    AdvertTimeHelper::formatRelativeTimeDiff(tmp, sizeof(tmp), secs, false);
     Serial.println(tmp);
   }
 
   void handleCommand(const char* command) {
     while (*command == ' ') command++;  // skip leading spaces
 
-    if (memcmp(command, "send ", 5) == 0) {
+    char reply[80];
+    if (lora::command(radio_driver, _fs, "/node_prefs", "terminal",
+                      profile(), command, reply, true,
+                      [&](bool enable) { return savePrefs(enable); })) {
+      Serial.println(reply);
+    } else if (!strcmp(command, "get radio")) {
+      Serial.printf("> %s,", StrHelper::ftoa(_prefs.freq));
+      Serial.printf("%s,%d,%d\n", StrHelper::ftoa3(bandwidth), sf, cr);
+    } else if (!strcmp(command, "get tx")) {
+      Serial.printf("> %d\n", int(_prefs.tx_power_dbm));
+    } else if (!_radio->txAllowed() && (!strncmp(command, "send ", 5) ||
+               !strncmp(command, "public ", 7) || !strcmp(command, "advert"))) {
+      Serial.println("Error: LoRa TX off");
+    } else if (memcmp(command, "send ", 5) == 0) {
       if (curr_recipient) {
         const char *text = &command[5];
         uint32_t est_timeout;
@@ -409,13 +428,12 @@ public:
       memcpy(temp, &timestamp, 4);   // mostly an extra blob to help make packet_hash unique
       temp[4] = 0;  // attempt and flags
 
-      sprintf((char *) &temp[5], "%s: %s", _prefs.node_name, &command[7]);  // <sender>: <msg>
-      temp[5 + MAX_TEXT_LEN] = 0;  // truncate if too long
+      snprintf((char *) &temp[5], MAX_TEXT_LEN + 1, "%s: %s", _prefs.node_name, &command[7]);
 
       int len = strlen((char *) &temp[5]);
       auto pkt = createGroupDatagram(PAYLOAD_TYPE_GRP_TXT, _public->channel, temp, 5 + len);
       if (pkt) {
-        sendFlood(pkt);
+        terminal_chat::sendOriginFlood(*this, pkt, uint32_t{0});
         Serial.println("   Sent.");
       } else {
         Serial.println("   ERROR: unable to send");
@@ -457,8 +475,7 @@ public:
     } else if (strcmp(command, "reset path") == 0) {
       if (curr_recipient) {
         resetPathTo(*curr_recipient);
-        saveContacts();
-        Serial.println("   Done.");
+        if (flushContacts()) Serial.println("   Done.");
       }
     } else if (memcmp(command, "card", 4) == 0) {
       Serial.printf("Hello %s\n", _prefs.node_name);
@@ -480,28 +497,40 @@ public:
       const char* config = &command[4];
       if (memcmp(config, "af ", 3) == 0) {
         _prefs.airtime_factor = atof(&config[3]);
-        savePrefs();
-        Serial.println("  OK");
+        Serial.println(savePrefs() ? "  OK" : "Error: save failed");
       } else if (memcmp(config, "name ", 5) == 0) {
         StrHelper::strncpy(_prefs.node_name, &config[5], sizeof(_prefs.node_name));
-        savePrefs();
-        Serial.println("  OK");
+        Serial.println(savePrefs() ? "  OK" : "Error: save failed");
       } else if (memcmp(config, "lat ", 4) == 0) {
         _prefs.node_lat = atof(&config[4]);
-        savePrefs();
-        Serial.println("  OK");
+        Serial.println(savePrefs() ? "  OK" : "Error: save failed");
       } else if (memcmp(config, "lon ", 4) == 0) {
         _prefs.node_lon = atof(&config[4]);
-        savePrefs();
-        Serial.println("  OK");
-      } else if (memcmp(config, "tx ", 3) == 0) {
-        _prefs.tx_power_dbm = atoi(&config[3]);
-        savePrefs();
-        Serial.println("  OK - reboot to apply");
-      } else if (memcmp(config, "freq ", 5) == 0) {
-        _prefs.freq = atof(&config[5]);
-        savePrefs();
-        Serial.println("  OK - reboot to apply");
+        Serial.println(savePrefs() ? "  OK" : "Error: save failed");
+      } else if (!strncmp(config, "radio ", 6) || !strncmp(config, "freq ", 5) || !strncmp(config, "tx ", 3)) {
+        LoRaProfile p = profile();
+        char* end;
+        bool valid;
+        if (!strncmp(config, "radio ", 6)) {
+          valid = p.parse(config + 6);
+        } else if (!strncmp(config, "freq ", 5)) {
+          p.freq = strtof(config + 5, &end);
+          valid = !*end && LoRaProfile::validFrequency(p.freq);
+        } else {
+          long power = strtol(config + 3, &end, 10);
+          valid = !*end && end != config + 3 && power >= -9 && power <= 22;
+          p.power = power;
+        }
+        if (!valid) {
+          Serial.println("Error: invalid setting");
+          return;
+        }
+        _prefs.freq = p.freq;
+        _prefs.tx_power_dbm = p.power;
+        bandwidth = p.bw;
+        sf = p.sf;
+        cr = p.cr;
+        Serial.println(savePrefs() ? "OK - reboot to apply" : "Error: save failed, check after reboot");
       } else {
         Serial.printf("  ERROR: unknown config: %s\n", config);
       }
@@ -518,6 +547,9 @@ public:
       Serial.println("   to <recipient name or prefix>");
       Serial.println("   to");
       Serial.println("   send <text>");
+      Serial.println("   set radio <MHz>,<kHz>,<SF>,<CR>");
+      Serial.println("   get radio | get tx | get radio.health | get lora.tx");
+      Serial.println("   lora tx confirm | lora tx off");
       Serial.println("   advert");
       Serial.println("   reset path");
       Serial.println("   public <text>");
@@ -528,44 +560,16 @@ public:
 
   void loop() {
     BaseChatMesh::loop();
+    if (contactsPending && millisHasNowPassed(saveAt)) flushContacts();
 
-    int len = strlen(command);
-    // `command` must stay NUL-terminated within its bounds. If it ever isn't,
-    // strlen() above can return >= sizeof(command) and the loop below would then
-    // index past the buffer, so clamp defensively.
-    if (len >= (int)sizeof(command)) {
-      command[0] = 0;
-      len = 0;
-    }
-    while (Serial.available() && len < sizeof(command)-1) {
-      char c = Serial.read();
-      if (c != '\n') { 
-        command[len++] = c;
-        command[len] = 0;
-      }
-      Serial.print(c);
-    }
-    if (len == sizeof(command)-1) {  // buffer full: treat as a completed line
-      command[sizeof(command)-2] = '\r';  // place end-of-line marker inside the buffer
-      command[sizeof(command)-1] = 0;     // keep the buffer NUL-terminated
-    }
-
-    if (len > 0 && command[len - 1] == '\r') {  // received complete line
-      command[len - 1] = 0;  // replace newline with C string null terminator
-
-      handleCommand(command);
-      command[0] = 0;  // reset command buffer
-    }
+    static SerialCommandReader reader;
+    if (reader.read(Serial, command)) handleCommand(command);
   }
 };
 
 StdRNG fast_rng;
 SimpleMeshTables tables;
 MyMesh the_mesh(radio_driver, fast_rng, rtc_clock, tables);
-
-void halt() {
-  while (1) ;
-}
 
 void setup() {
   Serial.begin(115200);
@@ -576,32 +580,19 @@ void setup() {
   external_watchdog.begin();
 #endif
 
-  if (!radio_init()) { halt(); }
+  radio_init();
 
   fast_rng.begin(radio_driver.getRngSeed());
 
 #if defined(NRF52_PLATFORM)
-  InternalFS.begin();
+  mountNrf52Filesystem(InternalFS);
   the_mesh.begin(InternalFS);
-#elif defined(RP2040_PLATFORM)
-  LittleFS.begin();
-  the_mesh.begin(LittleFS);
-#elif defined(ESP32)
-  SPIFFS.begin(true);
-  the_mesh.begin(SPIFFS);
 #else
   #error "need to define filesystem"
 #endif
 
-  radio_driver.setParams(the_mesh.getFreqPref(), LORA_BW, LORA_SF, LORA_CR);
-  radio_driver.setTxPower(the_mesh.getTxPowerPref());
-
   the_mesh.showWelcome();
 
-  // send out initial Advertisement to the mesh
-#if ENABLE_ADVERT_ON_BOOT == 1
-  the_mesh.sendSelfAdvert(1200);   // add slight delay
-#endif
 }
 
 void loop() {

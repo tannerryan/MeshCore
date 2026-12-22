@@ -10,7 +10,7 @@
 #include <helpers/CommonGpsPrefs.h>
 #include <helpers/DynamicConfigSerializer.h>
 
-#if defined(WITH_RS232_BRIDGE) || defined(WITH_ESPNOW_BRIDGE)
+#ifdef WITH_RS232_BRIDGE
 #define WITH_BRIDGE
 #endif
 
@@ -30,6 +30,7 @@ public:
   char node_name[32];
   double node_lat = 0, node_lon = 0;
   char password[16];
+  char ethernet_password[sizeof(password)]{};
   float freq = 0;
   int8_t tx_power_dbm = 0;
   uint8_t disable_fwd = 0;
@@ -74,7 +75,7 @@ public:
   uint8_t rx_boosted_gain = 0; // power settings
   uint8_t radio_fem_rxgain = 0; // LoRa FEM RX gain setting
   uint8_t radio_fem_txgain = 0; // LoRa FEM TX gain setting
-  uint8_t path_hash_mode = 0;   // which path mode to use when sending
+  uint8_t path_hash_mode = 1;   // which path mode to use when sending
   uint8_t loop_detect = 0;
   uint8_t cad_enabled = 0;      // hardware Channel Activity Detection before TX (boolean)
   uint8_t extra_sf[4];
@@ -84,8 +85,8 @@ private:
     NodePrefs* _parent;
   protected:
     void structure() override {
-      def("freq", _parent->freq);
-      def("bw", _parent->bw);
+      def("freq", _parent->freq, 6);
+      def("bw", _parent->bw, 6);
       def("sf", _parent->sf);
       def("cr", _parent->cr);
       def("cad", _parent->cad_enabled);
@@ -247,6 +248,7 @@ protected:
   void structure() override {
     def("name", node_name, sizeof(node_name));
     def("pass", password, sizeof(password));
+    def("eth_pass", ethernet_password, sizeof(ethernet_password));
     def("guest", guest_password, sizeof(guest_password));
     def("ro_pass", ro_password, sizeof(ro_password));
     def("owner", owner_info, sizeof(owner_info));
@@ -283,7 +285,7 @@ public:
 
 class CommonCLICallbacks {
 public:
-  virtual void savePrefs() = 0;
+  virtual bool savePrefs() = 0;
   virtual const char* getFirmwareVer() = 0;
   virtual const char* getBuildDate() = 0;
   virtual const char* getRole() = 0;
@@ -303,7 +305,6 @@ public:
   virtual void formatRadioStatsReply(char *reply) = 0;
   virtual void formatPacketStatsReply(char *reply) = 0;
   virtual mesh::LocalIdentity& getSelfId() = 0;
-  virtual void saveIdentity(const mesh::LocalIdentity& new_id) = 0;
   virtual void clearStats() = 0;
   virtual void applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) = 0;
 
@@ -336,7 +337,12 @@ public:
   #endif
 };
 
+class RadioLibWrapper;
+
 class CommonCLI {
+  RadioLibWrapper* driver = nullptr;
+  FILESYSTEM* storage = nullptr;
+  bool temporary = false;
   mesh::RTCClock* _rtc;
   NodePrefs* _prefs;
   CommonCLICallbacks* _callbacks;
@@ -347,19 +353,20 @@ class CommonCLI {
   char tmp[PRV_KEY_SIZE*2 + 4];
 
   mesh::RTCClock* getRTCClock() { return _rtc; }
-  void savePrefs();
-  void loadPrefsInt(FILESYSTEM* _fs, const char* filename);
+  bool savePrefs();
+  void savePassword(char (&field)[sizeof(NodePrefs::password)], const char* value, char* reply);
 
   void handleRegionCmd(char* command, char* reply);
-  void handleGetCmd(uint32_t sender_timestamp, char* command, char* reply);
-  void handleSetCmd(uint32_t sender_timestamp, char* command, char* reply);
+  void handleGetCmd(uint32_t sender_timestamp, char* command, char* reply, bool usbConsole = false);
+  void handleSetCmd(uint32_t sender_timestamp, char* command, char* reply, bool usbConsole = false);
 
 public:
   CommonCLI(mesh::MainBoard& board, mesh::RTCClock& rtc, SensorManager& sensors, RegionMap& region_map, ClientACL& acl, NodePrefs* prefs, CommonCLICallbacks* callbacks)
       : _board(&board), _rtc(&rtc), _sensors(&sensors), _region_map(&region_map), _acl(&acl), _prefs(prefs), _callbacks(callbacks) { }
 
-  void loadPrefs(FILESYSTEM* _fs);
+  void radioRestored() { temporary = false; }
+  bool loadPrefs(FILESYSTEM* fs, RadioLibWrapper& radio);
   bool savePrefs(FILESYSTEM* _fs);
-  void handleCommand(uint32_t sender_timestamp, char* command, char* reply);
+  void handleCommand(uint32_t sender_timestamp, char* command, char* reply, bool usbConsole = false);
   uint8_t buildAdvertData(uint8_t node_type, uint8_t* app_data);
 };

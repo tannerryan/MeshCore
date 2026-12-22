@@ -3,6 +3,9 @@
 
 namespace mesh {
 
+static constexpr size_t TRACE_PREFIX_SIZE = 2 * sizeof(uint32_t) + sizeof(uint8_t);
+static constexpr size_t ADVERT_PREFIX_SIZE = PUB_KEY_SIZE + sizeof(uint32_t) + SIGNATURE_SIZE;
+
 void Mesh::begin() {
   Dispatcher::begin();
 }
@@ -40,23 +43,22 @@ int Mesh::searchChannelsByHash(const uint8_t* hash, GroupChannel channels[], int
 
 DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
   if (pkt->isRouteDirect() && pkt->getPayloadType() == PAYLOAD_TYPE_TRACE) {
-    if (pkt->path_len < MAX_PATH_SIZE) {
-      uint8_t i = 0;
-      uint32_t trace_tag;
-      memcpy(&trace_tag, &pkt->payload[i], 4); i += 4;
-      uint32_t auth_code;
-      memcpy(&auth_code, &pkt->payload[i], 4); i += 4;
-      uint8_t flags = pkt->payload[i++];
-      uint8_t path_sz = flags & 0x03;  // NEW v1.11+: lower 2 bits is path hash size
+    if (pkt->payload_len >= TRACE_PREFIX_SIZE && pkt->path_len <= Packet::MAX_PATH_HASH_COUNT) {
+      const uint8_t flags = pkt->payload[8];
+      const uint8_t hash_size = 1 << (flags & 0x03);
+      const size_t len = pkt->payload_len - TRACE_PREFIX_SIZE;
+      const size_t offset = static_cast<size_t>(pkt->path_len) * hash_size;
+      if (len % hash_size != 0 || offset > len) return ACTION_RELEASE;
 
-      uint8_t len = pkt->payload_len - i;
-      // path_len*entry_size can exceed 255 (path_len up to 63, entry_size up to 8);
-      // a uint8_t offset would wrap and steer the isHashMatch() read to the wrong place.
-      uint16_t offset = (uint16_t)pkt->path_len << path_sz;
-      if (offset >= len) {   // TRACE has reached end of given path
-        onTraceRecv(pkt, trace_tag, auth_code, flags, pkt->path, &pkt->payload[i], len);
-      } else if (self_id.isHashMatch(&pkt->payload[i + offset], 1 << path_sz) && allowPacketForward(pkt) && !_tables->wasSeen(pkt)) {
-        _tables->markSeen(pkt);
+      const uint8_t* hashes = &pkt->payload[TRACE_PREFIX_SIZE];
+      uint32_t trace_tag;
+      memcpy(&trace_tag, pkt->payload, sizeof(trace_tag));
+      uint32_t auth_code;
+      memcpy(&auth_code, &pkt->payload[sizeof(trace_tag)], sizeof(auth_code));
+      if (offset == len) {
+        onTraceRecv(pkt, trace_tag, auth_code, flags, pkt->path, hashes, len);
+      } else if (pkt->path_len < Packet::MAX_PATH_HASH_COUNT && self_id.isHashMatch(&hashes[offset], hash_size)
+                 && allowPacketForward(pkt) && !_tables->checkAndMark(pkt)) {
         // append SNR (Not hash!)
         pkt->path[pkt->path_len++] = (int8_t) (pkt->getSNR()*4);
 
@@ -67,23 +69,24 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
     return ACTION_RELEASE;
   }
 
-  if (pkt->isRouteDirect() && pkt->getPayloadType() == PAYLOAD_TYPE_CONTROL && (pkt->payload[0] & 0x80) != 0) {
-    if (pkt->getPathHashCount() == 0) {
-      onControlDataRecv(pkt);
+  if (pkt->isRouteDirect() && pkt->getPayloadType() == PAYLOAD_TYPE_CONTROL) {
+    if (pkt->payload_len == 0) return ACTION_RELEASE;
+    if ((pkt->payload[0] & 0x80) != 0) {
+      if (pkt->getPathHashCount() == 0) {
+        onControlDataRecv(pkt);
+      }
+      // Only zero-hop control packets are allowed for this payload subset.
+      return ACTION_RELEASE;
     }
-    // just zero-hop control packets allowed (for this subset of payloads)
-    return ACTION_RELEASE;
   }
 
   if (pkt->isRouteDirect() && pkt->getPathHashCount() > 0) {
     // check for 'early received' ACK
     if (pkt->getPayloadType() == PAYLOAD_TYPE_ACK) {
-      int i = 0;
       uint32_t ack_crc;
-      memcpy(&ack_crc, &pkt->payload[i], 4); i += 4;
-      if (i <= pkt->payload_len) {
-        onAckRecv(pkt, ack_crc);
-      }
+      if (pkt->payload_len < sizeof(ack_crc)) return ACTION_RELEASE;
+      memcpy(&ack_crc, pkt->payload, sizeof(ack_crc));
+      onAckRecv(pkt, ack_crc);
     }
 
     if (self_id.isHashMatch(pkt->path, pkt->getPathHashSize()) && allowPacketForward(pkt)) {
@@ -91,16 +94,14 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
       if (pkt->getPayloadType() == PAYLOAD_TYPE_MULTIPART) {
         return forwardMultipartDirect(pkt, d);
       } else if (pkt->getPayloadType() == PAYLOAD_TYPE_ACK) {
-        if (!_tables->wasSeen(pkt)) {  // don't retransmit!
-          _tables->markSeen(pkt);
+        if (!_tables->checkAndMark(pkt)) {  // don't retransmit!
           removeSelfFromPath(pkt);
           routeDirectRecvAcks(pkt, d);
         }
         return ACTION_RELEASE;
       }
 
-      if (!_tables->wasSeen(pkt)) {
-        _tables->markSeen(pkt);
+      if (!_tables->checkAndMark(pkt)) {
         removeSelfFromPath(pkt);
 
         return ACTION_RETRANSMIT_DELAYED(0, d);  // Routed traffic is HIGHEST priority 
@@ -115,13 +116,11 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
 
   switch (pkt->getPayloadType()) {
     case PAYLOAD_TYPE_ACK: {
-      int i = 0;
       uint32_t ack_crc;
-      memcpy(&ack_crc, &pkt->payload[i], 4); i += 4;
-      if (i > pkt->payload_len) {
+      if (pkt->payload_len < sizeof(ack_crc)) {
         MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): incomplete ACK packet", getLogDateTime());
-      } else if (!_tables->wasSeen(pkt)) {
-        _tables->markSeen(pkt);
+      } else if (!_tables->checkAndMark(pkt)) {
+        memcpy(&ack_crc, pkt->payload, sizeof(ack_crc));
         onAckRecv(pkt, ack_crc);
         action = routeRecvPacket(pkt);
       }
@@ -131,18 +130,18 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
     case PAYLOAD_TYPE_REQ:
     case PAYLOAD_TYPE_RESPONSE:
     case PAYLOAD_TYPE_TXT_MSG: {
-      int i = 0;
-      uint8_t dest_hash = pkt->payload[i++];
-      uint8_t src_hash = pkt->payload[i++];
+      constexpr size_t i = 2;
+      if (pkt->payload_len <= i + CIPHER_MAC_SIZE) {
+        MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): incomplete data packet", getLogDateTime());
+        break;
+      }
+      uint8_t dest_hash = pkt->payload[0];
+      uint8_t src_hash = pkt->payload[1];
 
       uint8_t* macAndData = &pkt->payload[i];   // MAC + encrypted data 
-      if (i + CIPHER_MAC_SIZE >= pkt->payload_len) {
-        MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): incomplete data packet", getLogDateTime());
-      } else if (!_tables->wasSeen(pkt)) {
-        _tables->markSeen(pkt);
+      if (!_tables->checkAndMark(pkt)) {
         // NOTE: this is a 'first packet wins' impl. When receiving from multiple paths, the first to arrive wins.
         //       For flood mode, the path may not be the 'best' in terms of hops.
-        // FUTURE: could send back multiple paths, using createPathReturn(), and let sender choose which to use(?)
 
         if (self_id.isHashMatch(&dest_hash)) {
           // scan contacts DB, for all matching hashes of 'src_hash' (max 4 matches supported ATM)
@@ -158,18 +157,16 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
             int len = Utils::MACThenDecrypt(secret, data, macAndData, pkt->payload_len - i);
             if (len > 0) {  // success!
               if (pkt->getPayloadType() == PAYLOAD_TYPE_PATH) {
-                int k = 0;
-                uint8_t path_len = data[k++];
-                if (!Packet::isValidPathLen(path_len)) {
+                const uint8_t path_len = data[0];
+                const int extra_offset = 1 + Packet::getPathByteLen(path_len);
+                if (!Packet::isValidPathLen(path_len) || extra_offset >= len) {
                   MESH_DEBUG_PRINTLN("%s PAYLOAD_TYPE_PATH, bad path_len: %u", getLogDateTime(), (uint32_t)path_len);
-                  break;   // reject bad encoding
+                  return ACTION_RELEASE;
                 }
-                uint8_t hash_size = (path_len >> 6) + 1;
-                uint8_t hash_count = path_len & 63;
-                uint8_t* path = &data[k]; k += hash_size*hash_count;
-                uint8_t extra_type = data[k++] & 0x0F;   // upper 4 bits reserved for future use
-                uint8_t* extra = &data[k];
-                uint8_t extra_len = len - k;   // remainder of packet (may be padded with zeroes!)
+                uint8_t* path = &data[1];
+                uint8_t extra_type = data[extra_offset] & 0x0F;   // upper 4 bits reserved
+                uint8_t* extra = &data[extra_offset + 1];
+                uint8_t extra_len = len - extra_offset - 1;  // may include padding
                 if (onPeerPathRecv(pkt, j, secret, path, path_len, extra_type, extra, extra_len)) {
                   if (pkt->isRouteFlood()) {
                     // send a reciprocal return path to sender, but send DIRECTLY!
@@ -195,15 +192,16 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
       break;
     }
     case PAYLOAD_TYPE_ANON_REQ: {
+      if (pkt->payload_len <= 1 + PUB_KEY_SIZE + CIPHER_MAC_SIZE) {
+        MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): incomplete data packet", getLogDateTime());
+        break;
+      }
       int i = 0;
       uint8_t dest_hash = pkt->payload[i++];
       uint8_t* sender_pub_key = &pkt->payload[i]; i += PUB_KEY_SIZE;
 
       uint8_t* macAndData = &pkt->payload[i];   // MAC + encrypted data 
-      if (i + 2 >= pkt->payload_len) {
-        MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): incomplete data packet", getLogDateTime());
-      } else if (!_tables->wasSeen(pkt)) {
-        _tables->markSeen(pkt);
+      if (!_tables->checkAndMark(pkt)) {
         if (self_id.isHashMatch(&dest_hash)) {
           Identity sender(sender_pub_key);
 
@@ -224,14 +222,15 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
     }
     case PAYLOAD_TYPE_GRP_DATA: 
     case PAYLOAD_TYPE_GRP_TXT: {
+      if (pkt->payload_len <= 1 + CIPHER_MAC_SIZE) {
+        MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): incomplete data packet", getLogDateTime());
+        break;
+      }
       int i = 0;
       uint8_t channel_hash = pkt->payload[i++];
 
       uint8_t* macAndData = &pkt->payload[i];   // MAC + encrypted data 
-      if (i + 2 >= pkt->payload_len) {
-        MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): incomplete data packet", getLogDateTime());
-      } else if (!_tables->wasSeen(pkt)) {
-        _tables->markSeen(pkt);
+      if (!_tables->checkAndMark(pkt)) {
         // scan channels DB, for all matching hashes of 'channel_hash' (max 4 matches supported ATM)
         GroupChannel channels[4];
         int num = searchChannelsByHash(&channel_hash, channels, 4);
@@ -250,6 +249,10 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
       break;
     }
     case PAYLOAD_TYPE_ADVERT: {
+      if (pkt->payload_len < ADVERT_PREFIX_SIZE || pkt->payload_len > ADVERT_PREFIX_SIZE + MAX_ADVERT_DATA_SIZE) {
+        MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): invalid advertisement length", getLogDateTime());
+        break;
+      }
       int i = 0;
       Identity id;
       memcpy(id.pub_key, &pkt->payload[i], PUB_KEY_SIZE); i += PUB_KEY_SIZE;
@@ -258,15 +261,11 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
       memcpy(&timestamp, &pkt->payload[i], 4); i += 4;
       const uint8_t* signature = &pkt->payload[i]; i += SIGNATURE_SIZE;
 
-      if (i > pkt->payload_len) {
-        MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): incomplete advertisement packet", getLogDateTime());
-      } else if (self_id.matches(id.pub_key)) {
+      if (self_id.matches(id.pub_key)) {
         MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): receiving SELF advert packet", getLogDateTime());
-      } else if (!_tables->wasSeen(pkt)) {
-        _tables->markSeen(pkt);
+      } else if (!_tables->checkAndMark(pkt)) {
         uint8_t* app_data = &pkt->payload[i];
         int app_data_len = pkt->payload_len - i;
-        if (app_data_len > MAX_ADVERT_DATA_SIZE) { app_data_len = MAX_ADVERT_DATA_SIZE; }
 
         // check that signature is valid
         bool is_ok;
@@ -290,8 +289,7 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
       break;
     }
     case PAYLOAD_TYPE_RAW_CUSTOM: {
-      if (pkt->isRouteDirect() && !_tables->wasSeen(pkt)) {
-        _tables->markSeen(pkt);
+      if (pkt->isRouteDirect() && !_tables->checkAndMark(pkt)) {
         onRawDataRecv(pkt);
         //action = routeRecvPacket(pkt);    don't flood route these (yet)
       }
@@ -309,8 +307,7 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
           tmp.payload_len = pkt->payload_len - 1;
           memcpy(tmp.payload, &pkt->payload[1], tmp.payload_len);
 
-          if (!_tables->wasSeen(&tmp)) {
-            _tables->markSeen(&tmp);
+          if (!_tables->checkAndMark(&tmp)) {
             uint32_t ack_crc;
             memcpy(&ack_crc, tmp.payload, 4);
 
@@ -318,7 +315,7 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
             //action = routeRecvPacket(&tmp);  // NOTE: currently not needed, as multipart ACKs not sent Flood
           }
         } else {
-          // FUTURE: other multipart types??
+
         }
       }
       break;
@@ -344,7 +341,7 @@ void Mesh::removeSelfFromPath(Packet* pkt) {
 DispatcherAction Mesh::routeRecvPacket(Packet* packet) {
   uint8_t n = packet->getPathHashCount();
   if (packet->isRouteFlood() && !packet->isMarkedDoNotRetransmit()
-    && (n + 1)*packet->getPathHashSize() <= MAX_PATH_SIZE && allowPacketForward(packet)) {
+    && n < Packet::MAX_PATH_HASH_COUNT && (n + 1)*packet->getPathHashSize() <= MAX_PATH_SIZE && allowPacketForward(packet)) {
     // append this node's hash to 'path'
     self_id.copyHashTo(&packet->path[n * packet->getPathHashSize()], packet->getPathHashSize());
     packet->setPathHashCount(n + 1);
@@ -357,18 +354,18 @@ DispatcherAction Mesh::routeRecvPacket(Packet* packet) {
 }
 
 DispatcherAction Mesh::forwardMultipartDirect(Packet* pkt, uint32_t delay_millis) {
+  if (pkt->payload_len < 5) return ACTION_RELEASE;
   uint8_t remaining = pkt->payload[0] >> 4;  // num of packets in this multipart sequence still to be sent
   uint8_t type = pkt->payload[0] & 0x0F;
 
-  if (type == PAYLOAD_TYPE_ACK && pkt->payload_len >= 5) {    // a multipart ACK
+  if (type == PAYLOAD_TYPE_ACK) {
     Packet tmp;
     tmp.header = pkt->header;
     tmp.path_len = Packet::copyPath(tmp.path, pkt->path, pkt->path_len);
     tmp.payload_len = pkt->payload_len - 1;
     memcpy(tmp.payload, &pkt->payload[1], tmp.payload_len);
 
-    if (!_tables->wasSeen(&tmp)) {   // don't retransmit!
-      _tables->markSeen(&tmp);
+    if (!_tables->checkAndMark(&tmp)) {   // don't retransmit!
       removeSelfFromPath(&tmp);
       routeDirectRecvAcks(&tmp, delay_millis + ((uint32_t)remaining + 1) * 300);  // expect multipart ACKs 300ms apart (x2)
     }
@@ -485,9 +482,14 @@ Packet* Mesh::createPathReturn(const uint8_t* dest_hash, const uint8_t* secret, 
   return packet;
 }
 
-Packet* Mesh::createDatagram(uint8_t type, const Identity& dest, const uint8_t* secret, const uint8_t* data, size_t data_len) {
+Packet* Mesh::createDatagram(uint8_t type, const Identity& dest, const uint8_t* secret, const uint8_t* data,
+                             size_t data_len, bool fullResponse) {
   if (type == PAYLOAD_TYPE_TXT_MSG || type == PAYLOAD_TYPE_REQ || type == PAYLOAD_TYPE_RESPONSE) {
-    if (data_len + CIPHER_MAC_SIZE + CIPHER_BLOCK_SIZE-1 > MAX_PACKET_PAYLOAD) return NULL;
+    // A response can use every whole cipher block after the two hashes and MAC.
+    constexpr size_t responseLimit = (MAX_PACKET_PAYLOAD - 2 * PATH_HASH_SIZE - CIPHER_MAC_SIZE)
+                                   / CIPHER_BLOCK_SIZE * CIPHER_BLOCK_SIZE;
+    constexpr size_t messageLimit = MAX_PACKET_PAYLOAD - CIPHER_MAC_SIZE - (CIPHER_BLOCK_SIZE - 1);
+    if (data_len > (fullResponse && type == PAYLOAD_TYPE_RESPONSE ? responseLimit : messageLimit)) return NULL;
   } else {
     return NULL;  // invalid type
   }
@@ -528,7 +530,7 @@ Packet* Mesh::createAnonDatagram(uint8_t type, const LocalIdentity& sender, cons
     len += dest.copyHashTo(&packet->payload[len]);  // dest hash
     memcpy(&packet->payload[len], sender.pub_key, PUB_KEY_SIZE); len += PUB_KEY_SIZE;  // sender pub_key
   } else {
-    // FUTURE:
+
   }
   len += Utils::encryptThenMAC(secret, &packet->payload[len], data, data_len);
 
@@ -613,7 +615,7 @@ Packet* Mesh::createTrace(uint32_t tag, uint32_t auth_code, uint8_t flags) {
   memcpy(packet->payload, &tag, 4);
   memcpy(&packet->payload[4], &auth_code, 4);
   packet->payload[8] = flags;
-  packet->payload_len = 9;  // NOTE: path will be appended to payload[] later
+  packet->payload_len = TRACE_PREFIX_SIZE;  // sendDirect appends the path to the payload.
 
   return packet;
 }
@@ -648,7 +650,7 @@ void Mesh::sendFlood(Packet* packet, uint32_t delay_millis, uint8_t path_hash_si
   packet->header |= ROUTE_TYPE_FLOOD;
   packet->setPathHashSizeAndCount(path_hash_size, 0);
 
-  _tables->markSeen(packet); // mark this packet as already sent in case it is rebroadcast back to us
+  if (_radio->txAllowed()) _tables->markSeen(packet);
 
   uint8_t pri;
   if (packet->getPayloadType() == PAYLOAD_TYPE_PATH) {
@@ -677,7 +679,7 @@ void Mesh::sendFlood(Packet* packet, uint16_t* transport_codes, uint32_t delay_m
   packet->transport_codes[1] = transport_codes[1];
   packet->setPathHashSizeAndCount(path_hash_size, 0);
 
-  _tables->markSeen(packet); // mark this packet as already sent in case it is rebroadcast back to us
+  if (_radio->txAllowed()) _tables->markSeen(packet);
 
   uint8_t pri;
   if (packet->getPayloadType() == PAYLOAD_TYPE_PATH) {
@@ -696,8 +698,18 @@ void Mesh::sendDirect(Packet* packet, const uint8_t* path, uint8_t path_len, uin
 
   uint8_t pri;
   if (packet->getPayloadType() == PAYLOAD_TYPE_TRACE) {   // TRACE packets are different
-    // for TRACE packets, path is appended to end of PAYLOAD. (path is used for SNR's)
-    memcpy(&packet->payload[packet->payload_len], path, path_len);  // NOTE: path_len here can be > 64, and NOT in the new scheme
+    if (packet->payload_len < TRACE_PREFIX_SIZE || (!path && path_len != 0)) {
+      releasePacket(packet);
+      return;
+    }
+    const uint8_t hash_size = 1 << (packet->payload[8] & 0x03);
+    if (packet->payload_len + path_len > sizeof(packet->payload) ||
+        path_len % hash_size != 0 || path_len / hash_size > Packet::MAX_PATH_HASH_COUNT) {
+      releasePacket(packet);
+      return;
+    }
+    // The payload holds the target hashes. The path field carries the SNR samples.
+    if (path_len > 0) memcpy(&packet->payload[packet->payload_len], path, path_len);
     packet->payload_len += path_len;
 
     packet->path_len = 0;
@@ -710,7 +722,7 @@ void Mesh::sendDirect(Packet* packet, const uint8_t* path, uint8_t path_len, uin
       pri = 0;
     }
   }
-  _tables->markSeen(packet); // mark this packet as already sent in case it is rebroadcast back to us
+  if (_radio->txAllowed()) _tables->markSeen(packet);
   sendPacket(packet, pri, delay_millis);
 }
 
@@ -720,7 +732,7 @@ void Mesh::sendZeroHop(Packet* packet, uint32_t delay_millis) {
 
   packet->path_len = 0;  // path_len of zero means Zero Hop
 
-  _tables->markSeen(packet); // mark this packet as already sent in case it is rebroadcast back to us
+  if (_radio->txAllowed()) _tables->markSeen(packet);
 
   sendPacket(packet, 0, delay_millis);
 }
@@ -733,7 +745,7 @@ void Mesh::sendZeroHop(Packet* packet, uint16_t* transport_codes, uint32_t delay
 
   packet->path_len = 0;  // path_len of zero means Zero Hop
 
-  _tables->markSeen(packet); // mark this packet as already sent in case it is rebroadcast back to us
+  if (_radio->txAllowed()) _tables->markSeen(packet);
 
   sendPacket(packet, 0, delay_millis);
 }

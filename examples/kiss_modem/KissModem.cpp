@@ -1,6 +1,12 @@
 #include "KissModem.h"
+#include <helpers/MonotonicMillis.h>
+#include <helpers/LoRaProfile.h>
 #include <CayenneLPP.h>
 #include <stdio.h>
+
+namespace {
+constexpr unsigned HostInputBudget = 256;
+}
 
 KissModem::KissModem(Stream& serial, mesh::LocalIdentity& identity, mesh::RNG& rng,
                      mesh::Radio& radio, mesh::MainBoard& board, SensorManager& sensors)
@@ -41,7 +47,7 @@ void KissModem::begin() {
   _tx_state = TX_IDLE;
   _fem_op_head = 0;
   _fem_op_count = 0;
-  _next_agc_reset_ms = millis() + (uint32_t)_agc_reset_interval_sec * 1000;
+  _next_agc_reset_ms = arduinoMonotonicMillis() + (uint32_t)_agc_reset_interval_sec * 1000;
   resetOutputQueue();
 }
 
@@ -50,6 +56,7 @@ void KissModem::resetOutputQueue() {
   _tx_frame_tail = 0;
   _tx_frame_count = 0;
   _tx_busy_error_pending = false;
+  _offReplyPending = false;
   _tx_done_pending = false;
   _tx_done_result = 0;
 }
@@ -210,11 +217,20 @@ void KissModem::writeHardwareError(uint8_t error_code) {
   writeHardwareFrame(HW_RESP_ERROR, &error_code, 1);
 }
 
+void KissModem::sendOffResult() {
+  const uint8_t reply = _offError ? HW_RESP_ERROR : HW_RESP(HW_CMD_LORA_TX);
+  _offReplyPending = !queueHardwareFrame(reply, &_offError, 1, false);
+}
+
 void KissModem::loop() {
   tryFlushFrames();
+  if (_offReplyPending) sendOffResult();
 
-  while (_serial.available()) {
-    uint8_t b = _serial.read();
+  // Return to the radio even when USB input is continuously available.
+  for (unsigned count = 0; count < HostInputBudget && !_offReplyPending && _serial.available() > 0; ++count) {
+    const int value = _serial.read();
+    if (value < 0) break;
+    auto b = static_cast<uint8_t>(value);
 
     if (b == KISS_FEND) {
       if (_rx_active && _rx_len > 0) {
@@ -262,7 +278,7 @@ void KissModem::maybeResetAgc() {
   // same guard as the RX path in main.cpp, so receive is restarted right after the reset
   if (_tx_state != TX_IDLE || isHostOutputBackedUp()) return;
 
-  uint32_t now = millis();
+  uint32_t now = arduinoMonotonicMillis();
   if ((int32_t)(now - _next_agc_reset_ms) >= 0) {
     _radio.resetAGC();
     _next_agc_reset_ms = now + (uint32_t)_agc_reset_interval_sec * 1000;
@@ -287,6 +303,11 @@ void KissModem::processFrame() {
   switch (cmd) {
     case KISS_CMD_DATA:
       if (data_len > 0 && data_len <= KISS_MAX_PACKET_SIZE && !_has_pending_tx) {
+        if (!_radio.txAllowed()) {
+          setTxDonePending(0x00);
+          _has_pending_tx = true;
+          break;
+        }
         memcpy(_pending_tx, data, data_len);
         _pending_tx_len = data_len;
         _has_pending_tx = true;
@@ -328,6 +349,38 @@ void KissModem::processFrame() {
 
 void KissModem::handleHardwareCommand(uint8_t sub_cmd, const uint8_t* data, uint16_t len) {
   switch (sub_cmd) {
+    case HW_CMD_LORA_TX: {
+      const bool enable = len == 7 && !memcmp(data, "confirm", 7);
+      const bool disable = len == 3 && !memcmp(data, "off", 3);
+      if (len && !enable && !disable) {
+        writeHardwareError(HW_ERR_INVALID_PARAM);
+        break;
+      }
+      if (disable) {
+        cancelWaitingTx();
+        _offError = _permission ? _permission(_config, false) : HW_ERR_NO_CALLBACK;
+        if (!_offError) _grantMayPersist = false;
+        sendOffResult();
+        break;
+      }
+      if (enable) {
+        // Only this loop enqueues replies. Reserve room before committing the grant.
+        if (_tx_frame_count == KISS_TX_FRAME_QUEUE_DEPTH && !tryFlushFrames()) {
+          _tx_busy_error_pending = true;
+          break;
+        }
+        const uint8_t error = _permission ? _permission(_config, true) : HW_ERR_NO_CALLBACK;
+        if (!error || error == HW_ERR_STORAGE) _grantMayPersist = true;
+        if (error) {
+          if (!_radio.txAllowed()) cancelWaitingTx();
+          writeHardwareError(error);
+          break;
+        }
+      }
+      const uint8_t status = _radio.txAllowed();
+      writeHardwareFrame(HW_RESP(HW_CMD_LORA_TX), &status, 1);
+      break;
+    }
     case HW_CMD_GET_IDENTITY:
       handleGetIdentity();
       break;
@@ -433,15 +486,32 @@ void KissModem::handleHardwareCommand(uint8_t sub_cmd, const uint8_t* data, uint
   }
 }
 
+void KissModem::cancelWaitingTx() {
+  if (_has_pending_tx && _tx_state != TX_SENDING && _tx_state != TX_DONE_PENDING) setTxDonePending(0);
+}
+
+bool KissModem::revokeForChange() {
+  cancelWaitingTx();
+  if (!_grantMayPersist && !_radio.txAllowed()) return true;
+  _offError = _permission ? _permission(_config, false) : HW_ERR_NO_CALLBACK;
+  if (_offError) {
+    sendOffResult();
+    return false;
+  }
+  _grantMayPersist = false;
+  return true;
+}
+
 void KissModem::processTx() {
+  if (!_radio.txAllowed()) cancelWaitingTx();
   switch (_tx_state) {
     case TX_IDLE:
       if (_has_pending_tx) {
         if (_fullduplex) {
-          _tx_timer = millis();
+          _tx_timer = arduinoMonotonicMillis();
           _tx_state = TX_DELAY;
         } else {
-          _tx_timer = millis();
+          _tx_timer = arduinoMonotonicMillis();
           _tx_state = TX_WAIT_CLEAR;
         }
       }
@@ -452,29 +522,35 @@ void KissModem::processTx() {
         uint8_t rand_val;
         _rng.random(&rand_val, 1);
         if (rand_val <= _persistence) {
-          _tx_timer = millis();
+          _tx_timer = arduinoMonotonicMillis();
           _tx_state = TX_DELAY;
         } else {
-          _tx_timer = millis();
+          _tx_timer = arduinoMonotonicMillis();
           _tx_state = TX_SLOT_WAIT;
         }
-      } else if (millis() - _tx_timer >= _radio.getEstAirtimeFor(KISS_MAX_PACKET_SIZE) * KISS_TX_TIMEOUT_FACTOR) {
-        _tx_timer = millis();
-        _tx_state = TX_DELAY;
+      } else {
+        const uint32_t estimate = _radio.getEstAirtimeFor(KISS_MAX_PACKET_SIZE);
+        if (!estimate) {
+          setTxDonePending(0);
+        } else if (arduinoMonotonicMillis() - _tx_timer >= estimate * KISS_TX_TIMEOUT_FACTOR) {
+          _tx_timer = arduinoMonotonicMillis();
+          _tx_state = TX_DELAY;
+        }
       }
       break;
 
     case TX_SLOT_WAIT:
-      if (millis() - _tx_timer >= (uint32_t)_slottime * 10) {
-        _tx_timer = millis();
+      if (arduinoMonotonicMillis() - _tx_timer >= (uint32_t)_slottime * 10) {
+        _tx_timer = arduinoMonotonicMillis();
         _tx_state = TX_WAIT_CLEAR;
       }
       break;
 
     case TX_DELAY:
-      if (millis() - _tx_timer >= (uint32_t)_txdelay * 10) {
-        if (_radio.startSendRaw(_pending_tx, _pending_tx_len)) {
-          _tx_timer = millis();
+      if (arduinoMonotonicMillis() - _tx_timer >= (uint32_t)_txdelay * 10) {
+        _tx_timeout = _radio.getEstAirtimeFor(_pending_tx_len) * KISS_TX_TIMEOUT_FACTOR;
+        if (_tx_timeout && _radio.startSendRaw(_pending_tx, _pending_tx_len)) {
+          _tx_timer = arduinoMonotonicMillis();
           _tx_state = TX_SENDING;
         } else {
           setTxDonePending(0x00);
@@ -486,7 +562,7 @@ void KissModem::processTx() {
       if (_radio.isSendComplete()) {
         _radio.onSendFinished();
         setTxDonePending(0x01);
-      } else if (millis() - _tx_timer >= _radio.getEstAirtimeFor(_pending_tx_len) * KISS_TX_TIMEOUT_FACTOR) {
+      } else if (arduinoMonotonicMillis() - _tx_timer >= _tx_timeout) {
         _radio.onSendFinished();
         setTxDonePending(0x00);
       }
@@ -627,6 +703,15 @@ void KissModem::handleSetRadio(const uint8_t* data, uint16_t len) {
     return;
   }
 
+  uint32_t freq, bw;
+  memcpy(&freq, data, 4);
+  memcpy(&bw, data + 4, 4);
+  if (!LoRaProfile::validParams(freq / 1000000.0f, bw / 1000.0f, data[8], data[9])) {
+    writeHardwareError(HW_ERR_INVALID_PARAM);
+    return;
+  }
+  if ((_config.freq_hz != freq || _config.bw_hz != bw || _config.sf != data[8] ||
+       _config.cr != data[9]) && !revokeForChange()) return;
   memcpy(&_config.freq_hz, data, 4);
   memcpy(&_config.bw_hz, data + 4, 4);
   _config.sf = data[8];
@@ -646,6 +731,11 @@ void KissModem::handleSetTxPower(const uint8_t* data, uint16_t len) {
     return;
   }
 
+  if (!LoRaProfile::validPower(static_cast<int8_t>(data[0]))) {
+    writeHardwareError(HW_ERR_INVALID_PARAM);
+    return;
+  }
+  if (_config.tx_power != data[0] && !revokeForChange()) return;
   _config.tx_power = data[0];
   _setTxPowerCallback(data[0]);
   writeHardwareFrame(HW_RESP_OK, nullptr, 0);
@@ -695,6 +785,7 @@ void KissModem::handleGetAirtime(const uint8_t* data, uint16_t len) {
 
   uint8_t packet_len = data[0];
   uint32_t airtime = _radio.getEstAirtimeFor(packet_len);
+  if (!airtime) return writeHardwareError(HW_ERR_INVALID_PARAM);
   writeHardwareFrame(HW_RESP(HW_CMD_GET_AIRTIME), (uint8_t*)&airtime, 4);
 }
 
@@ -801,7 +892,7 @@ void KissModem::handleSetAgcResetInterval(const uint8_t* data, uint16_t len) {
     return;
   }
   _agc_reset_interval_sec = secs - (secs % KISS_AGC_RESET_STEP_SEC);
-  _next_agc_reset_ms = millis() + (uint32_t)_agc_reset_interval_sec * 1000;
+  _next_agc_reset_ms = arduinoMonotonicMillis() + (uint32_t)_agc_reset_interval_sec * 1000;
   handleGetAgcResetInterval();
 }
 

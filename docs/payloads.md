@@ -1,324 +1,87 @@
-# Payload Format
+# Radio payload layouts
 
-Inside each [MeshCore Packet](./packet_format.md) is a payload, identified by the payload type in the packet header. The types of payloads are:
+Use the type in the [packet header](packet_format.md#payload-types). Numbers in parentheses are byte counts. Multibyte integers are little-endian. Times are Unix seconds unless a field specifies a duration. A node hash here is the first byte of its public key.
 
-* Node advertisement.
-* Acknowledgment.
-* Returned path.
-* Request (destination/source hashes + MAC).
-* Response to REQ or ANON_REQ.
-* Plain text message.
-* Anonymous request.
-* Group text message (unverified).
-* Group datagram (unverified).
-* Multi-part packet
-* Control data packet
-* Custom packet (raw bytes, custom encryption).
+## Advertisements
 
-This document defines the structure of each of these payload types.
+Read the public key (32), timestamp (4), Ed25519 signature (64) and optional application data. The signature covers the key, timestamp and application data.
 
-NOTE: all 16 and 32-bit integer fields are Little Endian.
+The first application byte holds the role in its low four bits. Values 1 through 4 identify a companion, repeater, room server and sensor respectively. Read optional fields in flag order.
 
-## Important concepts:
+| Flag | Field |
+| --- | --- |
+| `0x10` | Latitude and longitude, two signed 32-bit integers in millionths of a degree |
+| `0x20` | Feature 1 (2) |
+| `0x40` | Feature 2 (2) |
+| `0x80` | Node name in the remaining bytes |
 
-* Node hash: the first byte of the node's public key
+## Encrypted messages
 
-## Node advertisement
-This kind of payload notifies receivers that a node exists, and gives information about the node
+Each prefix below ends with a two-byte message authentication code (MAC). The remaining bytes are ciphertext. The following sections describe the decrypted fields.
 
-| Field         | Size (bytes)    | Description                                              |
-|---------------|-----------------|----------------------------------------------------------|
-| public key    | 32              | Ed25519 public key of the node                           |
-| timestamp     | 4               | unix timestamp of advertisement                          |
-| signature     | 64              | Ed25519 signature of public key, timestamp, and app data |
-| appdata       | rest of payload | optional, see below                                      |
+| Type | Prefix |
+| --- | --- |
+| Request, response, direct text or returned path | Destination hash (1), source hash (1), MAC (2) |
+| Anonymous request | Destination hash (1), sender public key (32), MAC (2) |
+| Group text or data | First byte of SHA-256 of the channel key (1), MAC (2) |
 
-Appdata
+### Direct text
 
-| Field         | Size (bytes)    | Description                                           |
-|---------------|-----------------|-------------------------------------------------------|
-| flags         | 1               | specifies which of the fields are present, see below  |
-| latitude      | 4 (optional)    | decimal latitude multiplied by 1000000, integer       |
-| longitude     | 4 (optional)    | decimal longitude multiplied by 1000000, integer      |
-| feature 1     | 2  (optional)   | reserved for future use                               |
-| feature 2     | 2  (optional)   | reserved for future use                               |
-| name          | rest of appdata | name of the node                                      |
+Read the timestamp (4), flags (1) and text. The low two flag bits encode the attempt. The high six bits select the text type.
 
-Appdata Flags
+| Type | Content |
+| --- | --- |
+| 0 | Plain text |
+| 1 | CLI command or reply |
+| 2 | Sender key prefix (4), then text |
+| 3 | Explicit CLI command |
 
-| Value  | Name           | Description                           |
-|--------|----------------|---------------------------------------|
-| `0x01` | is chat node   | advert is for a chat node             |
-| `0x02` | is repeater    | advert is for a repeater              |
-| `0x03` | is room server | advert is for a room server           |
-| `0x04` | is sensor      | advert is for a sensor server         |
-| `0x10` | has location   | appdata contains lat/long information |
-| `0x20` | has feature 1  | Reserved for future use.              |
-| `0x40` | has feature 2  | Reserved for future use.              |
-| `0x80` | has name       | appdata contains a node name          |
+### Requests and responses
 
-## Acknowledgement
+A request starts with the timestamp (4) and subtype (1). Responses depend on the request and role. Server replies commonly echo the timestamp as a tag before the result.
 
-An acknowledgement that a message was received. Note that for returned path messages, an acknowledgement can be sent in the "extra" payload (see [Returned Path](#returned-path)) instead of as a separate acknowledgement packet. CLI commands do not cause acknowledgement responses, neither discrete nor extra.
+| Subtype | Request | Request data or result |
+| --- | --- | --- |
+| `0x01` | Status | Returns role-specific statistics such as battery voltage, airtime, uptime and packet counts. |
+| `0x02` | Keepalive | Role-specific |
+| `0x03` | Telemetry | Inverse permission mask (1). Zero requests all permitted values. |
+| `0x04` | Sensor minimum, maximum and average | Start and end in seconds ago (4 each), then two zero bytes |
+| `0x05` | Access list | Two reserved zero bytes |
+| `0x06` | Repeater neighbors | Version 0 (1), count (1), offset (2), sort order (1), key prefix length (1), random tag (4) |
+| `0x07` | Repeater owner info | Firmware identifier, node name and owner text, separated by line feeds. The three fields together must fit 170 bytes for direct requests or 155 bytes minus the path length in bytes for floods. Oversized replies are skipped. |
+| `0x08` | Subscribe to telemetry | Push tag (4), timeout in seconds (2), reserved zero (1), length (1), then minimum changes in CayenneLPP format |
+| `0x09` | Unsubscribe | No additional fields |
 
-| Field    | Size (bytes) | Description                                                |
-|----------|--------------|------------------------------------------------------------|
-| checksum | 4            | CRC checksum of message timestamp, text, and sender pubkey |
+### Anonymous requests
 
+Start with the timestamp (4). For repeater or sensor login, append the password. For room login, insert the last synchronization timestamp (4) before the password.
 
-## Returned path, request, response, and plain text message
+Direct anonymous repeater queries instead carry the query type (1), encoded reply path length (1) and reply path. Types 1, 2 and 3 request regions, owner information and basic clock and status information respectively.
 
-Returned path, request, response, and plain text messages are all formatted in the same way. See the subsection for more details about the ciphertext's associated plaintext representation.
+### Group text and datagrams
 
-| Field            | Size (bytes)    | Description                                          |
-|------------------|-----------------|------------------------------------------------------|
-| destination hash | 1               | first byte of destination node public key            |
-| source hash      | 1               | first byte of source node public key                 |
-| cipher MAC       | 2               | MAC for encrypted data in next field                 |
-| ciphertext       | rest of payload | encrypted message, see subsections below for details |
+- Group text contains a timestamp (4), flags (1, normally zero) and UTF-8 text in the form `<name>: <message>`. The name is unverified. Anyone with the channel key can choose it.
+- Group data contains an [application type](number_allocations.md) (2), byte count (1) and that many application bytes. It carries no built-in sender or timestamp.
 
 ### Returned path
 
-Returned path messages provide a description of the route a packet took from the original author. Receivers will send returned path messages to the author of the original message.
+Read the encoded path length (1), then the indicated path bytes. The next byte identifies the bundled payload in its low four bits. Common extras include an acknowledgment or response. A marker of `0xFF` followed by four random bytes indicates no application data.
 
-| Field       | Size (bytes) | Description                                                                                                          |
-|-------------|--------------|----------------------------------------------------------------------------------------------------------------------|
-| path length | 1            | length of next field                                                                                                 |
-| path        | see above    | a list of node hashes (one byte each)                                                                                |
-| extra type  | 1            | extra, bundled payload type, eg., acknowledgement or response. Same values as in [Packet Format](./packet_format.md) |
-| extra       | rest of data | extra, bundled payload content, follows same format as main content defined by this document                         |
+## Acknowledgments and multipart packets
 
-### Request
+The first four bytes identify the acknowledged message. Some ACKs carry two additional bytes. An ACK can arrive alone or inside a returned path. CLI messages do not request text ACKs.
 
-| Field        | Size (bytes)    | Description                              |
-|--------------|-----------------|------------------------------------------|
-| timestamp    | 4               | sender time (unix timestamp)             |
-| req type     | 1               | request sub type                         |
-| request data | rest of payload | application-defined request payload body |
+For multipart ACKs, the first byte contains the remaining count in the high four bits and ACK type `0x03` in the low four bits. The ACK follows.
 
-For the common chat/server helpers in `BaseChatMesh`, the current request type values are:
+## Trace and discovery
 
-| Value  | Name      | Description                                        |
-|--------|-----------|----------------------------------------------------|
-| `0x01` | get stats | get stats of repeater or room server               |
-| `0x02` | keepalive | (deprecated)    |
-| `0x03` | get telemetry | request node telemetry    |
-| `0x04` | get min/max/avg | get sensor node stats on time series data    |
-| `0x05` | get acl   | node ACL query    |
-| `0x06` | get neighbors   | node neighbors query    |
-| `0x08` | subscribe   | subscribe to telemetry push    |
-| `0x09` | ubsubscribe   | unsubscribe from telemetry push    |
+A direct trace carries a tag (4), authorization code (4), flags (1) and hop hashes. The low two flag bits encode the base-2 exponent of the hash width. Each relay adds a signed SNR reading multiplied by four to the packet path.
 
-#### Get stats
+Discovery uses zero-hop control packets.
 
-Gets information about the node, possibly including the following:
+| Control | Fields |
+| --- | --- |
+| Request | Flags (1) with high nibble `0x8` and bit 0 for prefix only, role mask (1), tag (4), optional earliest timestamp (4) |
+| Response | Flags (1) with high nibble `0x9` and low nibble for role, signed SNR multiplied by four (1), echoed tag (4), key prefix (8) or full key (32) |
 
-* Battery level (millivolts)
-* Current transmit queue length
-* Current free queue length
-* Last RSSI value
-* Number of received packets
-* Number of sent packets
-* Total airtime (seconds)
-* Total uptime (seconds)
-* Number of packets sent as flood
-* Number of packets sent directly
-* Number of packets received as flood
-* Number of packets received directly
-* Error flags
-* Last SNR value
-* Number of direct route duplicates
-* Number of flood route duplicates
-* Number posted (?)
-* Number of post pushes (?)
-
-#### Get Telemetry
-
-| Field          | Size (bytes) | Description                  |
-|----------------|--------------|------------------------------|
-| timestamp      | 4            | sender time (unix timestamp) |
-| req type       | 1            | 0x03 (request sub type)      |
-| permission mask  | 1          | bitwise inverse mask to AND to permissions (0 = get ALL telem values)   |
-
-#### Get Min/Max/Ave  (Sensor nodes)
-
-| Field          | Size (bytes) | Description                  |
-|----------------|--------------|------------------------------|
-| timestamp      | 4            | sender time (unix timestamp) |
-| req type       | 1            | 0x04 (request sub type)      |
-| start          | 4            | starting time, seconds ago   |
-| end            | 4            | ending time, seconds ago     |
-| reserved       | 2            | should be zeroes   |
-
-#### Subscribe to Telemetry push - (Sensor nodes)
-
-| Field          | Size (bytes) | Description                  |
-|----------------|--------------|------------------------------|
-| timestamp      | 4            | sender time (unix timestamp) |
-| req type       | 1            | 0x08 (request sub type)      |
-| push tag       | 4            | 32-bit tag to be used in telemetry push _REPLY payloads  |
-| timeout secs   | 2            | subscription timeout (seconds)   |
-| reserved       | 1            | should be zero   |
-| min deltas len | 1            | byte length of LPP encoded min_deltas   |
-| min deltas     | (variable)   | LPP encoded min_deltas   |
-
-#### Unsubscribe from Telemetry push - (Sensor nodes)
-
-| Field          | Size (bytes) | Description                  |
-|----------------|--------------|------------------------------|
-| timestamp      | 4            | sender time (unix timestamp) |
-| req type       | 1            | 0x09 (request sub type)      |
-
-#### Get Access List
-
-| Field          | Size (bytes) | Description                  |
-|----------------|--------------|------------------------------|
-| timestamp      | 4            | sender time (unix timestamp) |
-| req type       | 1            | 0x05 (request sub type)      |
-| reserved       | 2            | should be zeroes  |
-
-#### Get Neighbors
-
-Not defined in `BaseChatMesh`.
-
-#### Get Owner Info
-
-Not defined in `BaseChatMesh`.
-
-
-### Response
-
-| Field   | Size (bytes)    | Description                       |
-|---------|-----------------|-----------------------------------|
-| content | rest of payload | application-defined response body |
-
-Response contents are opaque application data. There is no single generic response envelope beyond the encrypted payload wrapper shown above.
-
-### Plain text message
-
-| Field              | Size (bytes)    | Description                                                                       |
-|--------------------|-----------------|-----------------------------------------------------------------------------------|
-| timestamp          | 4               | send time (unix timestamp)                                                        |
-| txt_type + attempt | 1               | upper six bits are txt_type (see below), lower two bits are attempt number (0..3) |
-| message            | rest of payload | the message content, see next table                                               |
-
-txt_type
-
-| Value  | Description               | Message content                                                          |
-|--------|---------------------------|--------------------------------------------------------------------------|
-| `0x00` | plain text message        | the plain text of the message                                            |
-| `0x01` | CLI data                  | CLI command OR reply text                                                |
-| `0x02` | signed plain text message | first four bytes is sender pubkey prefix, followed by plain text message |
-| `0x03` | CLI command               | (since v1.18+) CLI command text (explicit)        |
-
-## Anonymous request
-
-| Field            | Size (bytes)    | Description                               |
-|------------------|-----------------|-------------------------------------------|
-| destination hash | 1               | first byte of destination node public key |
-| public key       | 32              | sender's Ed25519 public key               |
-| cipher MAC       | 2               | MAC for encrypted data in next field      |
-| ciphertext       | rest of payload | encrypted message, see below for details  |
-
-### Room server login
-
-| Field          | Size (bytes)    | Description                                                                   |
-|----------------|-----------------|-------------------------------------------------------------------------------|
-| timestamp      | 4               | sender time (unix timestamp)                                                  |
-| sync timestamp | 4               | sender's "sync messages SINCE x" timestamp                                    |
-| password       | rest of message | password for room                                                             |
-
-### Repeater/Sensor login
-
-| Field          | Size (bytes)    | Description                                                                   |
-|----------------|-----------------|-------------------------------------------------------------------------------|
-| timestamp      | 4               | sender time (unix timestamp)                                                  |
-| password       | rest of message | password for repeater/sensor                                                  |
-
-### Repeater - Regions request
-
-| Field          | Size (bytes) | Description                  |
-|----------------|--------------|------------------------------|
-| timestamp      | 4            | sender time (unix timestamp) |
-| req type       | 1            | 0x01 (request sub type)      |
-| reply path len | 1            | path len for reply           |
-| reply path     | (variable)   | reply path                   |
-
-### Repeater - Owner info request
-
-| Field          | Size (bytes) | Description                  |
-|----------------|--------------|------------------------------|
-| timestamp      | 4            | sender time (unix timestamp) |
-| req type       | 1            | 0x02 (request sub type)      |
-| reply path len | 1            | path len for reply           |
-| reply path     | (variable)   | reply path                   |
-
-### Repeater - Clock and status request
-
-| Field          | Size (bytes) | Description                  |
-|----------------|--------------|------------------------------|
-| timestamp      | 4            | sender time (unix timestamp) |
-| req type       | 1            | 0x03 (request sub type)      |
-| reply path len | 1            | path len for reply           |
-| reply path     | (variable)   | reply path                   |
-
-
-## Group text message
-
-| Field        | Size (bytes)    | Description                                  |
-|--------------|-----------------|----------------------------------------------|
-| channel hash | 1               | first byte of SHA256 of channel's shared key |
-| cipher MAC   | 2               | MAC for encrypted data in next field         |
-| ciphertext   | rest of payload | encrypted message, see below for details     |
-
-The plaintext contained in the ciphertext matches the format described in [plain text message](#plain-text-message). Specifically, it consists of a four byte timestamp, a flags byte, and the message. The flags byte will generally be `0x00` because it is a "plain text message". The message will be of the form `<sender name>: <message body>` (eg., `user123: I'm on my way`).
-
-The sender name is unverified message text. Group messages contain no sender
-signature, so any channel-key holder can choose any sender name.
-
-## Group datagram
-
-| Field        | Size (bytes)    | Description                                  |
-|--------------|-----------------|----------------------------------------------|
-| channel hash | 1               | first byte of SHA256 of channel's shared key |
-| cipher MAC   | 2               | MAC for encrypted data in next field         |
-| ciphertext   | rest of payload | encrypted data, see below for details        |
-
-The data contained in the ciphertext uses the format below:
-
-| Field     | Size (bytes)    | Description                                              |
-|-----------|-----------------|----------------------------------------------------------|
-| data type | 2               | Identifier for type of data. (See number_allocations.md) |
-| data len  | 1               | byte length of data                                      |
-| data      | rest of payload | (depends on data type)                                   |
-
-
-## Control data
-
-| Field        | Size (bytes)    | Description                                |
-|--------------|-----------------|--------------------------------------------|
-| flags        | 1               | upper 4 bits is sub_type                   |
-| data         | rest of payload | typically unencrypted data                 |
-
-### DISCOVER_REQ (sub_type)
-
-| Field        | Size (bytes)    | Description                                  |
-|--------------|-----------------|----------------------------------------------|
-| flags        | 1               | 0x8 (upper 4 bits), prefix_only (lowest bit) |
-| type_filter  | 1               | bit for each ADV_TYPE_*                      |
-| tag          | 4               | randomly generate by sender                  |
-| since        | 4               | (optional) epoch timestamp (0 by default)    |
-
-### DISCOVER_RESP (sub_type)
-
-| Field        | Size (bytes)    | Description                                |
-|--------------|-----------------|--------------------------------------------|
-| flags        | 1               | 0x9 (upper 4 bits), node_type (lower 4)    |
-| snr          | 1               | signed, SNR*4                              |
-| tag          | 4               | reflected back from DISCOVER_REQ           |
-| pubkey       | 8 or 32         | node's ID (or prefix)                      |
-
-
-## Custom packet
-
-Custom packets have no defined format.
+Raw custom payloads use the sending application's format.

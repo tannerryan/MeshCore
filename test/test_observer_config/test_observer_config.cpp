@@ -1,0 +1,326 @@
+#include <gtest/gtest.h>
+#include <Arduino.h>
+
+namespace {
+Stream Serial;
+}
+
+#include "helpers/observer/ObserverConfig.cpp"
+
+namespace {
+
+class ObserverConfigTest : public ::testing::Test {
+protected:
+  observer::Config config;
+  observer::BrokerConfig& broker = config.brokers[0];
+  observer::BrokerEndpoint target{};
+
+  void SetUp() override {
+    Preferences::clear();
+    ASSERT_TRUE(observer::load(config));
+    ASSERT_TRUE(observer::configure(config, "mqtt.iata", "TST"));
+  }
+};
+
+TEST_F(ObserverConfigTest, SwitchingPresetsClearsEndpointAndCredentialsForThatSlot) {
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "custom"));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.server", "mqtts://old.example:8883"));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.audience", "old.example"));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.username", "fixture-user"));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.password", "fixture-password"));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.token", "fixture-token"));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.iata", "ABC"));
+  ASSERT_TRUE(observer::configure(config, "mqtt2.username", "second-slot"));
+
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "analyzer-us"));
+  ASSERT_TRUE(observer::endpoint(broker, target));
+  EXPECT_FALSE(target.passwordAuth);
+  EXPECT_STREQ(broker.uri, "");
+  EXPECT_STREQ(broker.audience, "");
+  EXPECT_STREQ(broker.username, "");
+  EXPECT_STREQ(broker.password, "");
+  EXPECT_STREQ(broker.token, "");
+  EXPECT_STREQ(broker.region, "ABC");
+  EXPECT_STREQ(config.brokers[1].username, "second-slot");
+
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "none"));
+  EXPECT_FALSE(observer::endpoint(broker, target));
+}
+
+TEST_F(ObserverConfigTest, ChangingCustomServerClearsOldAuthenticationSettings) {
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "custom"));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.server", "mqtts://old.example:8883"));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.username", "fixture-user"));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.password", "fixture-password"));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.token", "test-topic"));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.topic", "station/{token}/{type}"));
+  ASSERT_TRUE(observer::endpoint(broker, target));
+  EXPECT_TRUE(target.passwordAuth);
+
+  ASSERT_TRUE(observer::configure(config, "mqtt1.server", "mqtts://old.example:8883"));
+  EXPECT_STREQ(broker.username, "fixture-user");
+  EXPECT_STREQ(broker.password, "fixture-password");
+  EXPECT_STREQ(broker.token, "test-topic");
+  ASSERT_TRUE(observer::configure(config, "mqtt1.audience", "old.example"));
+  EXPECT_STREQ(broker.username, "");
+  EXPECT_STREQ(broker.password, "");
+  ASSERT_TRUE(observer::endpoint(broker, target));
+  EXPECT_FALSE(target.passwordAuth);
+
+  ASSERT_TRUE(observer::configure(config, "mqtt1.server", "wss://new.example/mqtt"));
+  ASSERT_TRUE(observer::endpoint(broker, target));
+  EXPECT_STREQ(target.uri, "wss://new.example/mqtt");
+  EXPECT_STREQ(target.audience, "");
+  EXPECT_STREQ(broker.token, "");
+  EXPECT_FALSE(target.passwordAuth);
+  EXPECT_STREQ(broker.username, "");
+  EXPECT_STREQ(broker.password, "");
+}
+
+TEST_F(ObserverConfigTest, OnlyChangesToCapturePolicyOrDestinationDiscardQueuedTraffic) {
+  for (const char* key : {"mqtt1.preset", "mqtt2.preset"}) {
+    ASSERT_TRUE(observer::configure(config, key, "custom"));
+  }
+  ASSERT_TRUE(observer::configure(config, "mqtt1.server", "mqtts://first.example"));
+  ASSERT_TRUE(observer::configure(config, "mqtt2.server", "mqtts://second.example"));
+  ASSERT_TRUE(observer::configure(config, "mqtt2.iata", "ALT"));
+  observer::Config next = config;
+  ASSERT_TRUE(observer::configure(next, "mqtt.interval", "10"));
+  ASSERT_TRUE(observer::configure(next, "mqtt1.neighbors", "off"));
+  EXPECT_FALSE(observer::invalidatesCaptures(config, next, 0));
+  ASSERT_TRUE(observer::configure(next, "mqtt.iata", "NEW"));
+  EXPECT_TRUE(observer::invalidatesCaptures(config, next, 0));
+  EXPECT_FALSE(observer::invalidatesCaptures(config, next, 1));
+  ASSERT_TRUE(observer::configure(next, "mqtt2.rx", "off"));
+  EXPECT_TRUE(observer::invalidatesCaptures(config, next, 1));
+  next = config;
+  ASSERT_TRUE(observer::configure(next, "mqtt1.preset", "none"));
+  EXPECT_TRUE(observer::invalidatesCaptures(config, next, 0));
+  EXPECT_FALSE(observer::invalidatesCaptures(config, next, 1));
+}
+
+TEST_F(ObserverConfigTest, FallbackPasswordStaysWithItsNetwork) {
+  ASSERT_TRUE(observer::configure(config, "mqtt.wifi.ssid", "first"));
+  ASSERT_TRUE(observer::configure(config, "mqtt.wifi.password", "fixture-only"));
+  ASSERT_TRUE(observer::configure(config, "mqtt.wifi.ssid", "first"));
+  EXPECT_STREQ(config.wifiPassword, "fixture-only");
+  ASSERT_TRUE(observer::configure(config, "mqtt.wifi.ssid", "second"));
+  EXPECT_STREQ(config.wifiPassword, "");
+}
+
+TEST_F(ObserverConfigTest, RenewalFollowsAppliedTokenExpiryAcrossClockBoundaries) {
+  const uint64_t issued = UINT32_MAX - 300;
+  EXPECT_EQ(observer::tokenLifetime(86400, 0), 86400U);
+  EXPECT_EQ(observer::tokenLifetime(86400, 5), 84900U);
+  EXPECT_EQ(observer::renewalTime("custom", issued, 84900), issued + 84600);
+  EXPECT_EQ(observer::tokenLifetime(3300, 5), 2475U);
+  EXPECT_EQ(observer::renewalTime("waev", issued, 2475), 0U);
+  EXPECT_EQ(observer::renewalTime("custom", issued, 2475), issued + 2228);
+}
+
+TEST_F(ObserverConfigTest, PasswordPresetRequiresCompleteCredentialsBeforeSaving) {
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "inwmesh"));
+  ASSERT_TRUE(observer::endpoint(broker, target));
+  EXPECT_TRUE(target.passwordAuth);
+  EXPECT_FALSE(observer::save(config));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.username", "fixture-user"));
+  EXPECT_FALSE(observer::save(config));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.password", "fixture-password"));
+  EXPECT_TRUE(observer::save(config));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.username", ""));
+  EXPECT_FALSE(observer::save(config));
+}
+
+TEST_F(ObserverConfigTest, UsesOnlyTheExplicitlySelectedTransport) {
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "custom"));
+  EXPECT_FALSE(observer::endpoint(broker, target));
+
+  ASSERT_TRUE(observer::configure(config, "mqtt1.server", "mqtts://local.example:8883"));
+  ASSERT_TRUE(observer::endpoint(broker, target));
+  EXPECT_STREQ(target.uri, "mqtts://local.example:8883");
+  EXPECT_FALSE(target.plaintext);
+  EXPECT_FALSE(observer::configure(config, "mqtt1.server", "https://local.example/mqtt"));
+  EXPECT_FALSE(observer::configure(config, "mqtt1.server", "mqtts://"));
+
+  ASSERT_TRUE(observer::configure(config, "mqtt1.server", "mqtt://local.example:1883"));
+  ASSERT_TRUE(observer::endpoint(broker, target));
+  EXPECT_TRUE(target.plaintext);
+  EXPECT_FALSE(target.passwordAuth);
+  ASSERT_TRUE(observer::configure(config, "mqtt1.audience", "local.example"));
+  EXPECT_FALSE(observer::save(config));
+
+  ASSERT_TRUE(observer::configure(config, "mqtt1.server", "wss://local.example/mqtt"));
+  ASSERT_TRUE(observer::endpoint(broker, target));
+  EXPECT_FALSE(target.plaintext);
+  EXPECT_STREQ(broker.audience, "");
+}
+
+TEST_F(ObserverConfigTest, PlaintextPresetsRequireTheirConfiguredAuthentication) {
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "eastidahomesh"));
+  ASSERT_TRUE(observer::endpoint(broker, target));
+  EXPECT_TRUE(target.plaintext);
+  EXPECT_TRUE(target.retain);
+  EXPECT_FALSE(target.passwordAuth);
+  EXPECT_TRUE(observer::save(config));
+
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "mesh-chaun14"));
+  ASSERT_TRUE(observer::endpoint(broker, target));
+  EXPECT_TRUE(target.publicKeyUsername);
+  EXPECT_EQ(target.keepAlive, 60);
+  EXPECT_FALSE(observer::save(config));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.password", "fixture-password"));
+  EXPECT_TRUE(observer::save(config));
+
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "ctmesh"));
+  ASSERT_TRUE(observer::endpoint(broker, target));
+  EXPECT_FALSE(target.publicKeyUsername);
+  EXPECT_FALSE(observer::save(config));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.username", "fixture-user"));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.password", "fixture-password"));
+  EXPECT_TRUE(observer::save(config));
+}
+
+TEST_F(ObserverConfigTest, PersistsNewSettingsWithoutChangingOtherSlots) {
+  ASSERT_TRUE(observer::configure(config, "mqtt.origin", "North hill"));
+  ASSERT_TRUE(observer::configure(config, "mqtt.interval", "1"));
+  ASSERT_TRUE(observer::configure(config, "mqtt.neighbors.interval", "336"));
+  ASSERT_TRUE(observer::configure(config, "mqtt.neighbors", "on"));
+  ASSERT_TRUE(observer::configure(config, "mqtt6.preset", "custom"));
+  ASSERT_TRUE(observer::configure(config, "mqtt6.server", "mqtts://local.example:8883"));
+  ASSERT_TRUE(observer::configure(config, "mqtt6.iata", "ny-us"));
+  ASSERT_TRUE(observer::configure(config, "mqtt6.topic", "test/{iata}/{device}/{type}"));
+  ASSERT_TRUE(observer::configure(config, "mqtt6.neighbors", "off"));
+  ASSERT_TRUE(observer::configure(config, "mqtt6.rx", "off"));
+  ASSERT_TRUE(observer::configure(config, "mqtt6.packets", "off"));
+  ASSERT_TRUE(observer::configure(config, "mqtt6.raw", "on"));
+  ASSERT_TRUE(observer::configure(config, "mqtt6.tx", "on"));
+  ASSERT_TRUE(observer::configure(config, "mqtt6.filter", "ack,4,raw_custom"));
+  ASSERT_TRUE(observer::save(config));
+
+  observer::Config saved;
+  ASSERT_TRUE(observer::load(saved));
+  EXPECT_STREQ(saved.options.origin, "North hill");
+  EXPECT_EQ(saved.options.statusMinutes, 1);
+  EXPECT_EQ(saved.options.neighborHours, 336);
+  EXPECT_EQ(saved.options.neighbors, observer::NeighborsOn);
+  EXPECT_STREQ(saved.brokers[5].region, "NY-US");
+  EXPECT_STREQ(saved.options.slots[5].topic, "test/{iata}/{device}/{type}");
+  EXPECT_EQ(saved.options.slots[5].neighbors, observer::NeighborsOff);
+  EXPECT_EQ(saved.options.slots[5].rxDisabled, 1);
+  EXPECT_EQ(saved.options.slots[5].packetsDisabled, 1);
+  EXPECT_EQ(saved.brokers[5].raw, 1);
+  EXPECT_EQ(saved.brokers[5].tx, 1);
+  EXPECT_EQ(saved.brokers[5].filter, (1U << 3) | (1U << 4) | (1U << 15));
+  EXPECT_EQ(saved.brokers[0].filter, 0xffff);
+  EXPECT_EQ(saved.options.slots[0].neighbors, observer::NeighborsAuto);
+  EXPECT_EQ(saved.options.slots[0].rxDisabled, 0);
+  EXPECT_EQ(saved.options.slots[0].packetsDisabled, 0);
+}
+
+TEST_F(ObserverConfigTest, RequiresTheCompleteInitialConfiguration) {
+  EXPECT_EQ(config.version, 1);
+  Preferences prefs;
+  ASSERT_TRUE(prefs.begin("mqtt-observer"));
+  const size_t truncatedSize = sizeof(config) - 1;
+  ASSERT_EQ(prefs.putBytes("config", &config, truncatedSize), truncatedSize);
+  EXPECT_FALSE(observer::load(config));
+  EXPECT_EQ(config.version, 1);
+  EXPECT_STREQ(config.region, "");
+  EXPECT_STREQ(config.ntp, "pool.ntp.org");
+  ASSERT_TRUE(observer::save(config));
+  EXPECT_EQ(prefs.getBytesLength("config"), sizeof(config));
+}
+
+TEST_F(ObserverConfigTest, CorruptOptionsUseDefaultsAndRejectedSaveRetainsPreviousSettings) {
+  ASSERT_TRUE(observer::configure(config, "mqtt.origin", "Original title"));
+  ASSERT_TRUE(observer::save(config));
+  config.options.slots[4].neighbors = 255;
+  EXPECT_FALSE(observer::save(config));
+
+  observer::Config saved;
+  ASSERT_TRUE(observer::load(saved));
+  EXPECT_STREQ(saved.options.origin, "Original title");
+  EXPECT_EQ(saved.options.slots[4].neighbors, observer::NeighborsAuto);
+
+  Preferences prefs;
+  ASSERT_TRUE(prefs.begin("mqtt-observer"));
+  ASSERT_EQ(prefs.putBytes("config", &config, sizeof(config)), sizeof(config));
+  EXPECT_FALSE(observer::load(saved));
+  EXPECT_STREQ(saved.options.origin, "");
+  EXPECT_STREQ(saved.ntp, "pool.ntp.org");
+  EXPECT_EQ(saved.brokers[0].filter, 0xffff);
+  EXPECT_EQ(saved.options.slots[4].neighbors, observer::NeighborsAuto);
+}
+
+TEST_F(ObserverConfigTest, NeighborModeDefaultsAndOverrides) {
+  using observer::NeighborsAuto;
+  using observer::NeighborsOff;
+  using observer::NeighborsOn;
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "meshmapper"));
+  EXPECT_TRUE(observer::wantsNeighbors(broker, NeighborsAuto, NeighborsAuto));
+  EXPECT_FALSE(observer::wantsNeighbors(broker, NeighborsAuto, NeighborsOff));
+  EXPECT_FALSE(observer::wantsNeighbors(broker, NeighborsOff, NeighborsOn));
+
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "custom"));
+  EXPECT_FALSE(observer::wantsNeighbors(broker, NeighborsAuto, NeighborsAuto));
+  EXPECT_TRUE(observer::wantsNeighbors(broker, NeighborsAuto, NeighborsOn));
+  EXPECT_TRUE(observer::wantsNeighbors(broker, NeighborsOn, NeighborsAuto));
+  EXPECT_FALSE(observer::wantsNeighbors(broker, NeighborsOn, NeighborsOff));
+}
+
+TEST_F(ObserverConfigTest, IntervalAndFilterBoundsPreservePreviousSettings) {
+  ASSERT_TRUE(observer::configure(config, "mqtt.interval", "60"));
+  ASSERT_TRUE(observer::configure(config, "mqtt.neighbors.interval", "12"));
+  EXPECT_FALSE(observer::configure(config, "mqtt.interval", "0"));
+  EXPECT_FALSE(observer::configure(config, "mqtt.interval", "61"));
+  EXPECT_FALSE(observer::configure(config, "mqtt.interval", "5x"));
+  EXPECT_FALSE(observer::configure(config, "mqtt.neighbors.interval", "11"));
+  EXPECT_FALSE(observer::configure(config, "mqtt.neighbors.interval", "337"));
+  EXPECT_EQ(config.options.statusMinutes, 60);
+  EXPECT_EQ(config.options.neighborHours, 12);
+
+  ASSERT_TRUE(observer::configure(config, "mqtt1.filter", "0,ack,15"));
+  EXPECT_FALSE(observer::configure(config, "mqtt1.filter", "ack,"));
+  EXPECT_FALSE(observer::configure(config, "mqtt1.filter", "16"));
+  EXPECT_EQ(broker.filter, (1U << 0) | (1U << 3) | (1U << 15));
+}
+
+TEST_F(ObserverConfigTest, CustomTopicUsesTypedMessagesAndRejectsInvalidPatterns) {
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "custom"));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.server", "mqtts://local.example:8883"));
+  const char* pattern = "station/{iata}/{device}/{token}/{type}";
+  ASSERT_TRUE(observer::configure(config, "mqtt1.topic", pattern));
+  EXPECT_TRUE(observer::save(config));
+
+  char topic[observer::TopicSize];
+  ASSERT_TRUE(observer::expandTopic(pattern, "TST", "A1", "route-1", "packets", topic));
+  EXPECT_STREQ(topic, "station/TST/A1/route-1/packets");
+  ASSERT_TRUE(observer::expandTopic(pattern, "TST", "A1", "route-1", "status", topic));
+  EXPECT_STREQ(topic, "station/TST/A1/route-1/status");
+  ASSERT_TRUE(observer::expandTopic(pattern, "TST", "A1", "route-1", "neighbors", topic));
+  EXPECT_STREQ(topic, "station/TST/A1/route-1/neighbors");
+  for (const char* invalid : {"station/{unknown}", "station/{type", "station/{type}}", "station/+", "station/#"}) {
+    EXPECT_FALSE(observer::expandTopic(invalid, "TST", "A1", "route-1", "status", topic));
+    EXPECT_STREQ(topic, "");
+  }
+
+  const std::string maximum(observer::TopicSize - 1, 'x');
+  ASSERT_TRUE(observer::expandTopic("{device}", "TST", maximum.c_str(), "", "status", topic));
+  EXPECT_STREQ(topic, maximum.c_str());
+  EXPECT_FALSE(observer::expandTopic("x{device}", "TST", maximum.c_str(), "", "status", topic));
+  EXPECT_STREQ(topic, "");
+  EXPECT_FALSE(observer::expandTopic("{token}", "TST", "A1", "", "status", topic));
+
+  strcpy(config.options.slots[0].topic, "station/{unknown}");
+  EXPECT_FALSE(observer::save(config));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "meshmapper"));
+  EXPECT_STREQ(config.options.slots[0].topic, "");
+  EXPECT_FALSE(observer::configure(config, "mqtt1.topic", pattern));
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}

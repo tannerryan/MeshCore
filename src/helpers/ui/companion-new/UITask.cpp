@@ -718,6 +718,10 @@ public:
     }
 #endif
     if (c == KEY_ENTER && _page == HomePage::ADVERT) {
+      if (!radio_driver.txAllowed()) {
+        _task->showAlert("LoRa TX off", 1000);
+        return true;
+      }
       _task->notify(UIEventType::ack);
 
       mesh::Packet* pkt;
@@ -749,6 +753,10 @@ public:
 #endif
 #if UI_DISCOVER_SCREEN
     if (c == KEY_ENTER && _page == HomePage::DISCOVERY) {
+      if (!radio_driver.txAllowed()) {
+        _task->showAlert("LoRa TX off", 1000);
+        return true;
+      }
       if (millis() > discovery_req_time + 5000) { // rate limiter
         sendDiscoverRequest();
       }
@@ -915,7 +923,7 @@ void UITask::notify(UIEventType t) {
 #if defined(PIN_BUZZER)
 switch(t){
   case UIEventType::contactMessage:
-    // gemini's pick
+
     buzzer.play("MsgRcv3:d=4,o=6,b=200:32e,32g,32b,16c7");
     break;
   case UIEventType::channelMessage:
@@ -1080,7 +1088,7 @@ void UITask::loop() {
   if (ev == BUTTON_EVENT_CLICK) {
     c = checkDisplayOn(KEY_ENTER);
   } else if (ev == BUTTON_EVENT_LONG_PRESS) {
-    c = handleLongPress(KEY_ENTER);  // REVISIT: could be mapped to different key code
+    c = handleLongPress(KEY_ENTER);
   }
   ev = joystick_left.check();
   if (_locked) ev = handleLocked(ev, KEY_LEFT);

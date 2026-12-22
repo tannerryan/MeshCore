@@ -1,109 +1,170 @@
 #include "RAK13800EthernetInterface.h"
 #include "../../nrf52/EthernetMac.h"
 #include <SPI.h>
-#include <EthernetUdp.h>
+#include "../../nrf52/EthernetListener.h"
+#include <string.h>
 
-#define PIN_SPI1_MISO (29) // (0 + 29)
-#define PIN_SPI1_MOSI (30) // (0 + 30)
-#define PIN_SPI1_SCK (3)   // (0 + 3)
+namespace {
+constexpr TickType_t RetryInterval = pdMS_TO_TICKS(30000);
+SPIClass ethernetSpi(NRF_SPIM1, 29, 3, 30);
 
-SPIClass ETHERNET_SPI_PORT(NRF_SPIM1, PIN_SPI1_MISO, PIN_SPI1_SCK, PIN_SPI1_MOSI);
-
-#define PIN_ETHERNET_POWER_EN WB_IO2    // output, high to enable
-#define PIN_ETHERNET_RESET 21
-#define PIN_ETHERNET_SS 26
-
-bool RAK13800EthernetInterface::begin() {
-
-  // WB_IO2 (power enable) is already driven HIGH by early constructor
-  // in RAK4631Board.cpp to support POE boot.
-  // Skip hardware reset — the W5100S comes out of power-on reset cleanly,
-  // and toggling reset kills the PHY link which breaks POE power.
-#ifdef PIN_ETHERNET_RESET
-        pinMode(PIN_ETHERNET_RESET, OUTPUT);
-        digitalWrite(PIN_ETHERNET_RESET, HIGH);
+bool configureAddress(uint8_t* mac) {
+  if (Ethernet.linkStatus() != LinkON) return false;
+#if defined(ETHERNET_STATIC_IP) && defined(ETHERNET_STATIC_GATEWAY) && defined(ETHERNET_STATIC_SUBNET) && defined(ETHERNET_STATIC_DNS)
+  IPAddress ip(ETHERNET_STATIC_IP);
+  Ethernet.begin(mac, ip, IPAddress(ETHERNET_STATIC_DNS), IPAddress(ETHERNET_STATIC_GATEWAY),
+                 IPAddress(ETHERNET_STATIC_SUBNET));
+  return Ethernet.localIP() == ip;
+#else
+  // The library reuses these limits for lease renewal and rebinding.
+  return Ethernet.begin(mac, 10000, 2000) != 0 && uint32_t(Ethernet.localIP()) != 0;
 #endif
+}
+}
 
-  // generate mac address
+void RAK13800EthernetInterface::begin() {
+  if (started) return;
+  lastAttempt = xTaskGetTickCount();
+  started = xTaskCreate([](void* context) {
+    static_cast<RAK13800EthernetInterface*>(context)->run();
+  }, "eth_tcp", 1024, this, 1, nullptr) == pdPASS;
+  if (!started) Serial.println("Ethernet worker unavailable, retrying in 30s");
+}
+
+void RAK13800EthernetInterface::run() {
+  // Leave reset deasserted. The early board setup maintains PoE power.
+  pinMode(21, OUTPUT);
+  digitalWrite(21, HIGH);
+  ethernetSpi.begin();
+  Ethernet.init(ethernetSpi, 26);
   uint8_t mac[6];
   generateEthernetMac(mac);
-  ETHERNET_DEBUG_PRINTLN(
-      "Ethernet MAC: %02X:%02X:%02X:%02X:%02X:%02X",
-      mac[0],
-      mac[1],
-      mac[2],
-      mac[3],
-      mac[4],
-      mac[5]);
-  ETHERNET_SPI_PORT.begin();
-  Ethernet.init(ETHERNET_SPI_PORT, PIN_ETHERNET_SS);
-
-  // Use static IP if build flags are defined, otherwise DHCP
-  #if defined(ETHERNET_STATIC_IP) && defined(ETHERNET_STATIC_GATEWAY) && defined(ETHERNET_STATIC_SUBNET) && defined(ETHERNET_STATIC_DNS)
-  IPAddress ip(ETHERNET_STATIC_IP);
-  IPAddress gateway(ETHERNET_STATIC_GATEWAY);
-  IPAddress subnet(ETHERNET_STATIC_SUBNET);
-  IPAddress dns(ETHERNET_STATIC_DNS);
-  Ethernet.begin(mac, ip, dns, gateway, subnet);
-  #else
-  if (Ethernet.begin(mac) == 0) {
-    ETHERNET_DEBUG_PRINTLN("Failed to initialize RAK13800 hardware.");
-    if (Ethernet.hardwareStatus() == EthernetNoHardware) {
-      ETHERNET_DEBUG_PRINTLN("Ethernet hardware not found.");
-    } else if (Ethernet.linkStatus() == LinkOFF) {
-      ETHERNET_DEBUG_PRINTLN("Ethernet cable not connected.");
-    } else {
-      ETHERNET_DEBUG_PRINTLN("DHCP failed for unknown reason.");
+  EthernetServer server(ETHERNET_TCP_PORT);
+  EthernetClient client;
+  for (;;) {
+    if (!configureAddress(mac)) {
+      Serial.println("Ethernet unavailable, retrying in 30s");
+      vTaskDelay(RetryInterval);
+      continue;
     }
-    return false;
+    uint32_t address = Ethernet.localIP();
+    bool listening = false;
+    TickType_t lastCheck = xTaskGetTickCount();
+    size_t sent = 0;
+    for (;;) {
+      if (xTaskGetTickCount() - lastCheck >= pdMS_TO_TICKS(1000)) {
+        if (Ethernet.linkStatus() != LinkON) break;
+        const int lease = Ethernet.maintain();
+        if (lease == 1 || lease == 3 || uint32_t(Ethernet.localIP()) != address) break;
+        lastCheck = xTaskGetTickCount();
+      }
+
+      if (client && (state.load() != State::Online || !accepting.load() || !client.connected())) {
+        state.store(State::Closed);
+        client.stop();
+      }
+      if (!accepting.load() && listening) {
+        closeEthernetPort(ETHERNET_TCP_PORT);
+        listening = false;
+      }
+      if (accepting.load() && state.load() != State::Closed) {
+        listening = true;
+        // accept() also restores a missing listener in the pinned W5100S library.
+        auto pending = server.accept();
+        if (pending) {
+          pending.setConnectionTimeout(50);
+          if (client || state.load() != State::Idle) {
+            pending.stop();
+          } else {
+            client = pending;
+            sent = 0;
+            state.store(State::Online);
+          }
+        }
+      }
+      if (client && state.load() == State::Online) {
+        const size_t length = txSize.load();
+        if (length) {
+          const int space = client.availableForWrite();
+          if (space > 0) {
+            size_t chunk = length - sent;
+            if (chunk > size_t(space)) chunk = size_t(space);
+            if (client.write(tx + sent, chunk) != chunk) {
+              state.store(State::Closed);
+              client.stop();
+              continue;
+            }
+            sent += chunk;
+            if (sent == length) {
+              sent = 0;
+              txSize.store(0);
+            }
+          }
+        }
+        if (!rxSize.load() && client.available()) {
+          const int count = client.read(rx, sizeof(rx));
+          if (count > 0) rxSize.store(count);
+        }
+      }
+      vTaskDelay(pdMS_TO_TICKS(client ? 2 : 25));
+    }
+    if (client) {
+      state.store(State::Closed);
+      client.stop();
+    }
+    if (listening) closeEthernetPort(ETHERNET_TCP_PORT);
+    Serial.println("Ethernet link or lease changed, retrying in 30s");
+    vTaskDelay(RetryInterval);
   }
-  #endif
-
-  ETHERNET_DEBUG_PRINTLN("Ethernet begin complete");
-  ETHERNET_DEBUG_PRINT_IP("IP Address", Ethernet.localIP());
-  ETHERNET_DEBUG_PRINT_IP("Subnet Mask", Ethernet.subnetMask());
-  ETHERNET_DEBUG_PRINT_IP("Gateway", Ethernet.gatewayIP());
-  ETHERNET_DEBUG_PRINT_IP("DNS", Ethernet.dnsServerIP());
-
-  server.begin();
-  ETHERNET_DEBUG_PRINTLN("listening on TCP port: %d", ETHERNET_TCP_PORT);
-
-  return true;
 }
 
 int RAK13800EthernetInterface::available() {
-  return client.available();
+  return rxSize.load() - consumed;
 }
 
 int RAK13800EthernetInterface::read() {
-  return client.read();
+  const size_t length = rxSize.load();
+  if (!length) return -1;
+  const uint8_t value = rx[consumed++];
+  if (consumed == length) {
+    consumed = 0;
+    rxSize.store(0);
+  }
+  return value;
 }
 
-size_t RAK13800EthernetInterface::write(const uint8_t *buf, size_t size) {
-  return client.write(buf, size);
+int RAK13800EthernetInterface::sendBytes(const uint8_t* data, size_t length) {
+  // Keep the original queue entry until the worker confirms the entire write.
+  if (txSize.load()) return 0;
+  if (submitted) {
+    submitted = 0;
+    return length;
+  }
+  memcpy(tx, data, length);
+  submitted = length;
+  txSize.store(length);
+  return 0;
 }
 
-bool RAK13800EthernetInterface::isConnected() const {
-  return _isConnected;
+void RAK13800EthernetInterface::stopClient() {
+  State expected = State::Online;
+  state.compare_exchange_strong(expected, State::Closing);
+  connected = false;
 }
 
 void RAK13800EthernetInterface::loop() {
-
-  Ethernet.maintain();
-  
-  auto newClient = server.accept();
-  if (newClient) {
-    IPAddress remoteIp = newClient.remoteIP();
-    uint16_t remotePort = newClient.remotePort();
-    ETHERNET_DEBUG_PRINTLN("New client accepted %u.%u.%u.%u:%u", remoteIp[0], remoteIp[1], remoteIp[2], remoteIp[3], remotePort);
-    if (client) {
-      ETHERNET_DEBUG_PRINTLN("Closing previous client");
-      client.stop();
-    }
-    client = newClient;
-    onClientConnected();
+  if (!started && xTaskGetTickCount() - lastAttempt >= RetryInterval) begin();
+  const State current = state.load();
+  if (current == State::Closed) {
+    if (connected) resetSession();
+    connected = false;
+    consumed = submitted = 0;
+    rxSize.store(0);
+    txSize.store(0);
+    state.store(State::Idle);
+  } else if (current == State::Online && !connected) {
+    if (!isEnabled()) return stopClient();
+    resetSession();
+    connected = true;
   }
-
-  _isConnected = client.connected();
-
 }

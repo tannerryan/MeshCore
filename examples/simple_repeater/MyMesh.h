@@ -5,10 +5,8 @@
 #include <RTClib.h>
 #include <target.h>
 
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
+#if defined(NRF52_PLATFORM)
   #include <InternalFileSystem.h>
-#elif defined(RP2040_PLATFORM)
-  #include <LittleFS.h>
 #elif defined(ESP32)
   #include <SPIFFS.h>
   using File = fs::File;
@@ -16,11 +14,6 @@
 
 #ifdef WITH_RS232_BRIDGE
 #include "helpers/bridges/RS232Bridge.h"
-#define WITH_BRIDGE
-#endif
-
-#ifdef WITH_ESPNOW_BRIDGE
-#include "helpers/bridges/ESPNowBridge.h"
 #define WITH_BRIDGE
 #endif
 
@@ -67,20 +60,13 @@ struct NeighbourInfo {
   int8_t snr; // multiplied by 4, user should divide to get float value
 };
 
-#ifndef FIRMWARE_BUILD_DATE
-  #define FIRMWARE_BUILD_DATE   "3 Dec 2026"
-#endif
-
-#ifndef FIRMWARE_VERSION
-  #define FIRMWARE_VERSION   "v1.19.0"
-#endif
-
 #define PACKET_LOG_FILE  "/packet_log"
 
 class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   FILESYSTEM* _fs;
   uint32_t last_millis;
   uint64_t uptime_millis;
+  void onTxPermissionChanged() override;
   unsigned long next_local_advert, next_flood_advert;
   bool _logging;
   NodePrefs _prefs;
@@ -113,8 +99,6 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   int  matching_peer_indexes[MAX_CLIENTS];
 #if defined(WITH_RS232_BRIDGE)
   RS232Bridge bridge;
-#elif defined(WITH_ESPNOW_BRIDGE)
-  ESPNowBridge bridge;
 #endif
 
   void putNeighbour(const mesh::Identity& id, uint32_t timestamp, float snr);
@@ -192,7 +176,11 @@ public:
   void sendNodeDiscoverReq();
   const char* getFirmwareVer() override { return FIRMWARE_VERSION; }
   const char* getBuildDate() override { return FIRMWARE_BUILD_DATE; }
+#ifdef OBSERVER_ONLY
+  const char* getRole() override { return "observer"; }
+#else
   const char* getRole() override { return "repeater"; }
+#endif
   const char* getNodeName() { return _prefs.node_name; }
   NodePrefs* getNodePrefs() {
     return &_prefs;
@@ -201,8 +189,8 @@ public:
     return _prefs.advert_interval == 0 && _prefs.flood_advert_interval == 0;
   }
 
-  void savePrefs() override {
-    _cli.savePrefs(_fs);
+  bool savePrefs() override {
+    return _cli.savePrefs(_fs);
   }
 
   void sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint32_t delay_millis, uint8_t path_hash_size);
@@ -233,10 +221,9 @@ public:
 
   mesh::LocalIdentity& getSelfId() override { return self_id; }
 
-  void saveIdentity(const mesh::LocalIdentity& new_id) override;
   void clearStats() override;
 
-  void handleCommand(uint32_t sender_timestamp, char* command, char* reply);
+  void handleCommand(uint32_t sender_timestamp, char* command, char* reply, bool usbConsole = false);
   void loop();
 
 #if defined(WITH_BRIDGE)

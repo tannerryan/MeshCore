@@ -30,7 +30,7 @@ void TransportKeyStore::putCache(uint16_t id, const TransportKey& key) {
     cache_keys[num_cache] = key;
     num_cache++;
   } else {
-    // TODO: evict oldest cache entry
+    // A full cache ignores new entries.
   }
 }
 
@@ -58,7 +58,7 @@ int TransportKeyStore::loadKeysFor(uint16_t id, TransportKey keys[], int max_num
   }
   if (n > 0) return n;   // cache hit!
 
-  // TODO:  retrieve from difficult-to-copy keystore
+  // Keys exist only in the cache.
 
   // store in cache (if room)
   for (int i = 0; i < n; i++) {
@@ -70,23 +70,17 @@ int TransportKeyStore::loadKeysFor(uint16_t id, TransportKey keys[], int max_num
 bool TransportKeyStore::saveKeysFor(uint16_t id, const TransportKey keys[], int num) {
   invalidateCache();
 
-  // TODO: update hardware keystore
-
   return false;  // failed
 }
 
 bool TransportKeyStore::removeKeys(uint16_t id) {
   invalidateCache();
 
-  // TODO: remove from hardware keystore
-
   return false;  // failed
 }
 
 bool TransportKeyStore::clear() {
   invalidateCache();
-
-  // TODO: clear hardware keystore
 
   return false;  // failed
 }

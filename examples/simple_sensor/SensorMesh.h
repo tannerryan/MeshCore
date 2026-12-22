@@ -5,10 +5,8 @@
 
 #include "TimeSeriesData.h"
 
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
+#if defined(NRF52_PLATFORM)
 #include <InternalFileSystem.h>
-#elif defined(RP2040_PLATFORM)
-#include <LittleFS.h>
 #elif defined(ESP32)
 #include <SPIFFS.h>
 #endif
@@ -34,14 +32,6 @@
 #define PERM_RECV_ALERTS_LO    (1 << 6)   // low priority alerts
 #define PERM_RECV_ALERTS_HI    (1 << 7)   // high priority alerts
 
-#ifndef FIRMWARE_BUILD_DATE
-  #define FIRMWARE_BUILD_DATE   "3 Dec 2026"
-#endif
-
-#ifndef FIRMWARE_VERSION
-  #define FIRMWARE_VERSION   "v1.19.0"
-#endif
-
 #define MAX_SEARCH_RESULTS     24
 #define MAX_CONCURRENT_ALERTS   4
 
@@ -50,7 +40,7 @@ public:
   SensorMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc, mesh::MeshTables& tables);
   void begin(FILESYSTEM* fs);
   void loop();
-  void handleCommand(ClientInfo* from, uint32_t sender_timestamp, char* command, char* reply);
+  void handleCommand(ClientInfo* from, uint32_t sender_timestamp, char* command, char* reply, bool usbConsole = false);
 
   // CommonCLI callbacks
   const char* getFirmwareVer() override { return FIRMWARE_VERSION; }
@@ -58,7 +48,7 @@ public:
   const char* getRole() override { return "sensor"; }
   const char* getNodeName() { return _prefs.node_name; }
   NodePrefs* getNodePrefs() { return &_prefs; }
-  void savePrefs() override { _cli.savePrefs(_fs); }
+  bool savePrefs() override { return _cli.savePrefs(_fs); }
   bool formatFileSystem() override;
   void sendSelfAdvertisement(int delay_millis, bool flood) override;
   void updateAdvertTimer() override;
@@ -74,7 +64,6 @@ public:
   void formatRadioStatsReply(char *reply) override;
   void formatPacketStatsReply(char *reply) override;
   mesh::LocalIdentity& getSelfId() override { return self_id; }
-  void saveIdentity(const mesh::LocalIdentity& new_id) override;
   void clearStats() override { }
   void applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) override;
   void startRegionsLoad() override;
@@ -106,6 +95,7 @@ protected:
     AlertPriority pri;
     int8_t   curr_contact_idx;
     uint8_t  attempt;
+    bool waiting_for_ack;
     unsigned long send_expiry;
     char text[MAX_PACKET_PAYLOAD];
 
@@ -114,7 +104,7 @@ protected:
   };
   void alertIf(bool condition, Trigger& t, AlertPriority pri, const char* text);
 
-  virtual void onSensorDataRead() = 0;   // for app to implement
+  virtual void onSensorDataRead(uint32_t sample_time_ms) = 0;
   virtual int querySeriesData(uint32_t start_secs_ago, uint32_t end_secs_ago, MinMaxAvg dest[], int max_num) = 0;  // for app to implement
   virtual bool handleCustomCommand(uint32_t sender_timestamp, char* command, char* reply) { return false; }
 
@@ -137,9 +127,10 @@ protected:
   void onAckRecv(mesh::Packet* packet, uint32_t ack_crc) override;
 
   virtual bool handleIncomingMsg(ClientInfo& from, uint32_t timestamp, uint8_t* data, uint8_t flags, size_t len);
-  void sendAckTo(const ClientInfo& dest, uint32_t ack_hash, uint8_t path_hash_size=1);
+  void sendAckTo(const ClientInfo& dest, uint32_t ack_hash, uint8_t path_hash_size);
 private:
   FILESYSTEM* _fs;
+  void onTxPermissionChanged() override;
   unsigned long next_local_advert, next_flood_advert;
   NodePrefs _prefs;
   ClientACL  acl;
@@ -153,7 +144,7 @@ private:
   RegionEntry* recv_pkt_region;
   RegionEntry* load_stack[8];
   TransportKey default_scope;
-  uint32_t last_read_time;
+  uint32_t last_read_ms;
   int matching_peer_indexes[MAX_SEARCH_RESULTS];
   int num_alert_tasks;
   Trigger* alert_tasks[MAX_CONCURRENT_ALERTS];

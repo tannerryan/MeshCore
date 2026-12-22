@@ -2,26 +2,39 @@
 
 #include <Mesh.h>
 #include <Arduino.h>
+#include "MonotonicMillis.h"
 
 class VolatileRTCClock : public mesh::RTCClock {
   uint32_t base_time;
-  uint64_t accumulator;
-  unsigned long prev_millis;
+  uint32_t fractional_ms;
+  uint32_t prev_millis;
 public:
-  VolatileRTCClock() { base_time = 1715770351; accumulator = 0; prev_millis = millis(); }   // 15 May 2024, 8:50pm
-  uint32_t getCurrentTime() override { return base_time + accumulator/1000; }
-  void setCurrentTime(uint32_t time) override { base_time = time; accumulator = 0; prev_millis = millis(); }
+  VolatileRTCClock() : base_time(1715770351), fractional_ms(0), prev_millis(millis()) {}
+  uint32_t getCurrentTime() override { return base_time; }
+  void setCurrentTime(uint32_t time) override {
+    base_time = time;
+    fractional_ms = 0;
+    prev_millis = arduinoMonotonicMillis();
+  }
 
   void tick() override {
-    unsigned long now = millis();
-    accumulator += (now - prev_millis);
+    const uint32_t now = arduinoMonotonicMillis();
+    const uint32_t elapsed = now - prev_millis;
     prev_millis = now;
+    const uint32_t toNextSecond = 1000 - fractional_ms;
+    if (elapsed < toNextSecond) {
+      fractional_ms += elapsed;
+    } else {
+      const uint32_t remaining = elapsed - toNextSecond;
+      base_time += 1 + remaining / 1000;
+      fractional_ms = remaining % 1000;
+    }
   }
 };
 
 class ArduinoMillis : public mesh::MillisecondClock {
 public:
-  unsigned long getMillis() override { return millis(); }
+  unsigned long getMillis() override { return arduinoMonotonicMillis(); }
 };
 
 class StdRNG : public mesh::RNG {

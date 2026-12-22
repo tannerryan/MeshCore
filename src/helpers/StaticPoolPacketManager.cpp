@@ -1,57 +1,37 @@
 #include "StaticPoolPacketManager.h"
+#include <new>
 
-PacketQueue::PacketQueue(int max_entries) {
-  _table = new mesh::Packet*[max_entries];
-  _pri_table = new uint8_t[max_entries];
-  _schedule_table = new uint32_t[max_entries];
-  _size = max_entries;
-  _num = 0;
-}
+PacketQueue::PacketQueue(int max_entries)
+  : _entries(max_entries > 0 ? new (std::nothrow) Entry[max_entries] : nullptr),
+    _size(_entries ? max_entries : 0) {}
 
 int PacketQueue::countBefore(uint32_t now) const {
-  if (now == 0xFFFFFFFF) return _num;  // sentinel: count all entries regardless of schedule
-
   int n = 0;
   for (int j = 0; j < _num; j++) {
-    if ((int32_t)(_schedule_table[j] - now) > 0) continue;   // scheduled for future... ignore for now
-    n++;
+    if (static_cast<int32_t>(now - _entries[j].scheduled_for) >= 0) n++;
   }
   return n;
 }
 
 mesh::Packet* PacketQueue::get(uint32_t now) {
-  uint8_t min_pri = 0xFF;
   int best_idx = -1;
   for (int j = 0; j < _num; j++) {
-    if ((int32_t)(_schedule_table[j] - now) > 0) continue;   // scheduled for future... ignore for now
-    if (_pri_table[j] < min_pri) {  // select most important priority amongst non-future entries
-      min_pri = _pri_table[j];
+    if (static_cast<int32_t>(now - _entries[j].scheduled_for) < 0) continue;
+    if (_entries[j].priority == 0) return removeByIdx(j);
+    if (best_idx < 0 || _entries[j].priority < _entries[best_idx].priority) {
       best_idx = j;
     }
   }
-  if (best_idx < 0) return NULL;   // empty, or all items are still in the future
-
-  mesh::Packet* top = _table[best_idx];
-  int i = best_idx;
-  _num--;
-  while (i < _num) {
-    _table[i] = _table[i+1];
-    _pri_table[i] = _pri_table[i+1];
-    _schedule_table[i] = _schedule_table[i+1];
-    i++;
-  }
-  return top;
+  return removeByIdx(best_idx);
 }
 
 mesh::Packet* PacketQueue::removeByIdx(int i) {
   if (i < 0 || i >= _num) return NULL;  // invalid index
 
-  mesh::Packet* item = _table[i];
+  mesh::Packet* item = _entries[i].packet;
   _num--;
   while (i < _num) {
-    _table[i] = _table[i+1];
-    _pri_table[i] = _pri_table[i+1];
-    _schedule_table[i] = _schedule_table[i+1];
+    _entries[i] = _entries[i + 1];
     i++;
   }
   return item;
@@ -61,29 +41,50 @@ bool PacketQueue::add(mesh::Packet* packet, uint8_t priority, uint32_t scheduled
   if (_num == _size) {
     return false;
   }
-  _table[_num] = packet;
-  _pri_table[_num] = priority;
-  _schedule_table[_num] = scheduled_for;
-  _num++;
+  _entries[_num++] = {packet, scheduled_for, priority};
   return true;
 }
 
-StaticPoolPacketManager::StaticPoolPacketManager(int pool_size): unused(pool_size), send_queue(pool_size), rx_queue(pool_size) {
-  // load up our unusued Packet pool
-  for (int i = 0; i < pool_size; i++) {
-    unused.add(new mesh::Packet(), 0, 0);
+StaticPoolPacketManager::StaticPoolPacketManager(int pool_size)
+  : _pool_size(pool_size > 0 ? pool_size : 0),
+    _free_links(_pool_size ? new (std::nothrow) int[_pool_size] : nullptr),
+    _packets(_free_links ? new (std::nothrow) mesh::Packet[_pool_size] : nullptr),
+    send_queue(_packets ? _pool_size : 0),
+    rx_queue(send_queue.capacity()) {
+  if (!_packets || rx_queue.capacity() == 0) {
+    _free_links.reset();
+    _packets.reset();
+    _pool_size = 0;
+    return;
   }
+  for (int i = 0; i < _pool_size - 1; i++) {
+    _free_links[i] = i + 1;
+  }
+  _free_links[_pool_size - 1] = NO_FREE_SLOT;
+  _first_free = 0;
+  _free_count = _pool_size;
 }
 
 mesh::Packet* StaticPoolPacketManager::allocNew() {
-  return unused.removeByIdx(0);  // just get first one (returns NULL if empty)
+  if (_first_free == NO_FREE_SLOT) return nullptr;
+  const int index = _first_free;
+  _first_free = _free_links[index];
+  _free_links[index] = IN_USE;
+  --_free_count;
+  return &_packets[index];
 }
 
 void StaticPoolPacketManager::free(mesh::Packet* packet) {
-  if (packet == NULL) return;
-  if (!unused.add(packet, 0, 0)) {
-    MESH_DEBUG_PRINTLN("free: unused queue full, possible double-free detected");
+  if (!packet || !_packets) return;
+  const uintptr_t offset = reinterpret_cast<uintptr_t>(packet) - reinterpret_cast<uintptr_t>(_packets.get());
+  const uintptr_t index = offset / sizeof(mesh::Packet);
+  if (offset % sizeof(mesh::Packet) != 0 || index >= static_cast<uintptr_t>(_pool_size) || _free_links[index] != IN_USE) {
+    MESH_DEBUG_PRINTLN("StaticPoolPacketManager: invalid packet release");
+    return;
   }
+  _free_links[index] = _first_free;
+  _first_free = static_cast<int>(index);
+  ++_free_count;
 }
 
 void StaticPoolPacketManager::queueOutbound(mesh::Packet* packet, uint8_t priority, uint32_t scheduled_for) {
@@ -95,7 +96,6 @@ void StaticPoolPacketManager::queueOutbound(mesh::Packet* packet, uint8_t priori
 }
 
 mesh::Packet* StaticPoolPacketManager::getNextOutbound(uint32_t now) {
-  //send_queue.sort();   // sort by scheduled_for/priority first
   return send_queue.get(now);
 }
 
@@ -108,7 +108,7 @@ int  StaticPoolPacketManager::getOutboundTotal() const {
 }
 
 int StaticPoolPacketManager::getFreeCount() const {
-  return unused.count();
+  return _free_count;
 }
 
 mesh::Packet* StaticPoolPacketManager::getOutboundByIdx(int i) {

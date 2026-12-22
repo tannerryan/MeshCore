@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 // Mock Stream class for native testing
@@ -34,18 +35,34 @@ public:
     }
 
     virtual size_t print(unsigned char b, int r = DEC) { return 0; }
-    virtual size_t print(int v, int r = DEC) { return 0; }
-    virtual size_t print(unsigned int v, int r = DEC) { return 0; }
+    virtual size_t print(int v, int r = DEC) {
+        char text[48];
+        snprintf(text, sizeof(text), "%d", v);
+        return write(text);
+    }
+    virtual size_t print(unsigned int v, int r = DEC) {
+        char text[48];
+        snprintf(text, sizeof(text), "%u", v);
+        return write(text);
+    }
     virtual size_t print(long v, int r = DEC) { return 0; }
     virtual size_t print(unsigned long v, int r = DEC) { return 0; }
     virtual size_t print(long long v, int r = DEC) { return 0; }
     virtual size_t print(unsigned long long v, int r = DEC) { return 0; }
-    virtual size_t print(double v, int p = 2) { return 0; }
+    virtual size_t print(double v, int p = 2) {
+        char text[48];
+        snprintf(text, sizeof(text), "%.*f", p, v);
+        return write(text);
+    }
 
     size_t print(char c) { return write(c); }
     size_t print(const char* str) { return write(str); }
 
-    //size_t println(void)  { return 0; }
+    size_t println() { return write("\r\n"); }
+    size_t println(const char* text) {
+        const size_t written = print(text);
+        return written + println();
+    }
     
     virtual void flush() { /* Empty implementation for backward compatibility */ }    
 };

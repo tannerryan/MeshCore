@@ -2,12 +2,10 @@
 
 # Adds PlatformIO post-processing to convert hex files to uf2 files
 
-import os
-
 Import("env")
 
 firmware_hex = "${BUILD_DIR}/${PROGNAME}.hex"
-uf2_file = os.environ.get("UF2_FILE_PATH", "${BUILD_DIR}/${PROGNAME}.uf2")
+uf2_file = "${BUILD_DIR}/${PROGNAME}.uf2"
 
 def create_uf2_action(source, target, env):
     uf2_cmd = " ".join(
@@ -15,11 +13,11 @@ def create_uf2_action(source, target, env):
             '"$PYTHONEXE"',
             '"$PROJECT_DIR/bin/uf2conv/uf2conv.py"',
             '-f', '0xADA52840',
-            '-c', firmware_hex,
-            '-o', uf2_file,
+            '-c', f'"{firmware_hex}"',
+            '-o', f'"{uf2_file}"',
         ]
     )
-    env.Execute(uf2_cmd)
+    return env.Execute(uf2_cmd)
 
 env.AddCustomTarget(
     name="create_uf2",

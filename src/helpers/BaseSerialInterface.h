@@ -14,6 +14,7 @@ public:
   virtual bool isEnabled() const = 0;
 
   virtual bool isConnected() const = 0;
+  virtual uint32_t connectionGeneration() const { return 0; }
   virtual void loop() {};
 
   virtual bool isWriteBusy() const = 0;

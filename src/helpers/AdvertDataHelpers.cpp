@@ -1,5 +1,7 @@
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/UTF8Helpers.h>
+#include <stdio.h>
+#include <string.h>
 
   uint8_t AdvertDataBuilder::encodeTo(uint8_t app_data[]) {
     app_data[0] = _type;
@@ -36,62 +38,54 @@ bool AdvertDataParser::isValidName(const char *n) {
   return true;
 }
 
-  AdvertDataParser::AdvertDataParser(const uint8_t app_data[], uint8_t app_data_len) {
-    _name[0] = 0;
-    _lat = _lon = 0;
-    _flags = app_data[0];
-    _valid = false;
-    _extra1 = _extra2 = 0;
-  
-    int i = 1;
-    if (_flags & ADV_LATLON_MASK) {
-      memcpy(&_lat, &app_data[i], 4); i += 4;
-      memcpy(&_lon, &app_data[i], 4); i += 4;
-    }
-    if (_flags & ADV_FEAT1_MASK) {
-      memcpy(&_extra1, &app_data[i], 2); i += 2;
-    }
-    if (_flags & ADV_FEAT2_MASK) {
-      memcpy(&_extra2, &app_data[i], 2); i += 2;
-    }
+AdvertDataParser::AdvertDataParser(const uint8_t app_data[], size_t app_data_len) {
+  if (!app_data || app_data_len == 0 || app_data_len > MAX_ADVERT_DATA_SIZE) return;
 
-    if (app_data_len >= i) {
-      int nlen = 0;
-      if (_flags & ADV_NAME_MASK) {
-        nlen = app_data_len - i;  // remainder of app_data
-      }
-      if (nlen > 0) {
-        memcpy(_name, &app_data[i], nlen);
-        _name[nlen] = 0;  // set null terminator
-      }
-      _valid = true;
-    }
+  const uint8_t flags = app_data[0];
+  size_t name_offset = 1;
+  if (flags & ADV_LATLON_MASK) name_offset += sizeof(_lat) + sizeof(_lon);
+  if (flags & ADV_FEAT1_MASK) name_offset += sizeof(_extra1);
+  if (flags & ADV_FEAT2_MASK) name_offset += sizeof(_extra2);
+  if (name_offset > app_data_len) return;
+
+  _flags = flags;
+  size_t i = 1;
+  if (_flags & ADV_LATLON_MASK) {
+    memcpy(&_lat, &app_data[i], sizeof(_lat));
+    i += sizeof(_lat);
+    memcpy(&_lon, &app_data[i], sizeof(_lon));
+    i += sizeof(_lon);
   }
-
-#include <Arduino.h>
-
-void AdvertTimeHelper::formatRelativeTimeDiff(char dest[], int32_t seconds_from_now, bool short_fmt) {
-  const char *suffix;
-  if (seconds_from_now < 0) {
-    suffix = short_fmt ? "" : " ago";
-    seconds_from_now = -seconds_from_now;
-  } else {
-    suffix = short_fmt ? "" : " from now";
+  if (_flags & ADV_FEAT1_MASK) {
+    memcpy(&_extra1, &app_data[i], sizeof(_extra1));
+    i += sizeof(_extra1);
   }
-
-  if (seconds_from_now < 60) {
-    sprintf(dest, "%d secs %s", seconds_from_now, suffix);
-  } else {
-    int32_t mins = seconds_from_now / 60;
-    if (mins < 60) {
-      sprintf(dest, "%d mins %s", mins, suffix);
-    } else {
-      int32_t hours = mins / 60;
-      if (hours < 24) {
-        sprintf(dest, "%d hours %s", hours, suffix);
-      } else {
-        sprintf(dest, "%d days %s", hours / 24, suffix);
-      }
-    }
+  if (_flags & ADV_FEAT2_MASK) {
+    memcpy(&_extra2, &app_data[i], sizeof(_extra2));
   }
+  if (_flags & ADV_NAME_MASK) {
+    const size_t name_len = app_data_len - name_offset;
+    memcpy(_name, &app_data[name_offset], name_len);
+  }
+  _valid = true;
+}
+
+void AdvertTimeHelper::formatRelativeTimeDiff(char dest[], size_t dest_size, int32_t seconds_from_now, bool short_fmt) {
+  const bool past = seconds_from_now < 0;
+  const unsigned long seconds = past ? -static_cast<int64_t>(seconds_from_now) : seconds_from_now;
+  const char* suffix = short_fmt ? "" : (past ? " ago" : " from now");
+
+  unsigned long count = seconds;
+  const char* unit = "secs";
+  if (seconds >= 86400) {
+    count = seconds / 86400;
+    unit = "days";
+  } else if (seconds >= 3600) {
+    count = seconds / 3600;
+    unit = "hours";
+  } else if (seconds >= 60) {
+    count = seconds / 60;
+    unit = "mins";
+  }
+  snprintf(dest, dest_size, "%lu %s%s", count, unit, suffix);
 }

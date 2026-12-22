@@ -1,17 +1,9 @@
 #include <gtest/gtest.h>
 #include <cstring>
-#include <ed_25519.h>
 
 #include "Dispatcher.cpp"
 #include "Mesh.cpp"
-#include "helpers/AdvertDataHelpers.cpp"
 #include "helpers/BaseChatMesh.cpp"
-
-void StrHelper::strncpy(char* dest, const char* src, size_t buf_sz) {
-  if (buf_sz == 0) return;
-  std::strncpy(dest, src, buf_sz - 1);
-  dest[buf_sz - 1] = 0;
-}
 
 namespace mesh {
 
@@ -20,7 +12,8 @@ Identity::Identity() {
 }
 
 bool Identity::verify(const uint8_t*, const uint8_t*, int) const {
-  return true;
+  ADD_FAILURE() << "Contact lookup must not verify a signature";
+  return false;
 }
 
 LocalIdentity::LocalIdentity() : Identity() {
@@ -28,11 +21,13 @@ LocalIdentity::LocalIdentity() : Identity() {
 }
 
 void LocalIdentity::sign(uint8_t* sig, const uint8_t*, int) const {
+  ADD_FAILURE() << "Contact lookup must not sign data";
   memset(sig, 0, SIGNATURE_SIZE);
 }
 
-void LocalIdentity::calcSharedSecret(uint8_t* secret, const uint8_t* other_pub_key) const {
-  ed25519_key_exchange(secret, other_pub_key, prv_key);
+void LocalIdentity::calcSharedSecret(uint8_t* secret, const uint8_t*) const {
+  ADD_FAILURE() << "Contact lookup must not perform a key exchange";
+  memset(secret, 0, PUB_KEY_SIZE);
 }
 
 }  // namespace mesh
@@ -78,6 +73,7 @@ public:
   int getFreeCount() const override { return 16; }
   mesh::Packet* getOutboundByIdx(int) override { return nullptr; }
   mesh::Packet* removeOutboundByIdx(int) override { return nullptr; }
+  void inhibitDelayedReplies() override {}
   void queueInbound(mesh::Packet*, uint32_t) override {}
   mesh::Packet* getNextInbound(uint32_t) override { return nullptr; }
 };
@@ -91,8 +87,6 @@ public:
 
 class TestChatMesh : public BaseChatMesh {
 public:
-  int messages_received = 0;
-
   TestChatMesh(mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng,
                mesh::RTCClock& rtc, mesh::PacketManager& mgr, mesh::MeshTables& tables)
       : BaseChatMesh(radio, ms, rng, rtc, mgr, tables) {}
@@ -100,9 +94,7 @@ public:
   void onDiscoveredContact(ContactInfo&, bool, uint8_t, const uint8_t*) override {}
   ContactInfo* processAck(const uint8_t*) override { return nullptr; }
   void onContactPathUpdated(const ContactInfo&) override {}
-  void onMessageRecv(const ContactInfo&, mesh::Packet*, uint32_t, const char*) override {
-    messages_received++;
-  }
+  void onMessageRecv(const ContactInfo&, mesh::Packet*, uint32_t, const char*) override {}
   void onCommandDataRecv(const ContactInfo&, mesh::Packet*, uint32_t, const char*) override {}
   void onCLICommandRecv(const ContactInfo&, mesh::Packet*, uint32_t, const char*, char*) override {}
   void onSignedMessageRecv(const ContactInfo&, mesh::Packet*, uint32_t, const uint8_t*, const char*) override {}
@@ -113,10 +105,14 @@ public:
   uint32_t calcDirectTimeoutMillisFor(uint32_t, uint8_t) const override { return 1000; }
   void onSendTimeout() override {}
 
+  int heard = 0, advanced = 0;
+  void onContactHeard(const ContactInfo&, bool syncChanged) override {
+    ++heard;
+    if (syncChanged) ++advanced;
+  }
+  using BaseChatMesh::onPeerDataRecv;
   using BaseChatMesh::resetContacts;
   using BaseChatMesh::searchPeersByHash;
-  using BaseChatMesh::getPeerSharedSecret;
-  using mesh::Mesh::onRecvPacket;
 };
 
 struct MeshFixture {
@@ -131,45 +127,38 @@ struct MeshFixture {
 
 }  // namespace
 
-TEST(EmptyContactSlots, ZeroPubKeyProducesAllZeroSharedSecretForAnyPrivateKey) {
-  ContactInfo empty_slot;
-  memset(&empty_slot, 0, sizeof(empty_slot));
-  EXPECT_TRUE(empty_slot.isEmptySlot());
-
-  uint8_t raw_prv[PRV_KEY_SIZE];
-  for (int i = 0; i < PRV_KEY_SIZE; i++) {
-    raw_prv[i] = static_cast<uint8_t>(0xA5 ^ (i * 13 + 7));
+TEST(ContactSync, OnlyNewRoomPostsAdvanceTheCursor) {
+  MeshFixture fx;
+  ContactInfo room{};
+  room.type = ADV_TYPE_ROOM;
+  room.id.pub_key[0] = 7;
+  ASSERT_TRUE(fx.chat.addContact(room));
+  ASSERT_EQ(1, fx.chat.searchPeersByHash(room.id.pub_key));
+  mesh::Packet packet{};
+  packet.header = ROUTE_TYPE_DIRECT;
+  uint8_t data[12] = {12, 0, 0, 0, TXT_TYPE_SIGNED_PLAIN << 2, 1, 2, 3, 4, 'a'};
+  for (int i = 0; i < 3; ++i) {
+    fx.rtc.setCurrentTime(100 + i);
+    if (i == 2) {
+      data[4] = TXT_TYPE_PLAIN << 2;
+      memset(data + 5, 'b', 5);
+    }
+    fx.chat.onPeerDataRecv(&packet, PAYLOAD_TYPE_TXT_MSG, 0, nullptr, data, 10);
+    auto saved = fx.chat.lookupContactByPubKey(room.id.pub_key, PUB_KEY_SIZE);
+    ASSERT_NE(nullptr, saved);
+    EXPECT_EQ(12U, saved->sync_since);
+    EXPECT_EQ(100U + i, saved->lastmod);
+    EXPECT_EQ(1, fx.chat.advanced);
+    EXPECT_EQ(i + 1, fx.chat.heard);
   }
-  uint8_t secret[PUB_KEY_SIZE];
-  ed25519_key_exchange(secret, empty_slot.id.pub_key, raw_prv);
-
-  uint8_t expected_zeroes[PUB_KEY_SIZE] = { 0 };
-  EXPECT_EQ(0, memcmp(secret, expected_zeroes, PUB_KEY_SIZE));
 }
 
-TEST(EmptyContactSlots, NullKeyPeerPacketIsRejectedWhenAnonSlotsAreEmpty) {
+TEST(EmptyContactSlots, UnconfiguredSlotsDoNotMatchLookups) {
   MeshFixture fx;
-  fx.chat.self_id.pub_key[0] = 0x42;
-
-  // Craft a PAYLOAD_TYPE_TXT_MSG addressed to self_id (dest_hash=0x42) with src_hash=0x00,
-  // encrypted and MAC'd under the all-zero 32-byte key that an empty ContactInfo slot derives.
-  uint8_t zero_secret[PUB_KEY_SIZE] = { 0 };
-  uint8_t plaintext[16] = { 0 };
-  uint32_t ts = 1700000001;
-  memcpy(plaintext, &ts, 4);
-  plaintext[4] = (TXT_TYPE_PLAIN << 2);
-  strcpy(reinterpret_cast<char*>(&plaintext[5]), "forged");
-
-  mesh::Packet pkt;
-  pkt.header = ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_TXT_MSG << PH_TYPE_SHIFT);
-  pkt.path_len = 0;
-  pkt.payload[0] = 0x42;  // dest_hash (matches fx.chat.self_id)
-  pkt.payload[1] = 0x00;  // src_hash (matches all-zero pub_key if empty slots are not skipped)
-  int enc_len = mesh::Utils::encryptThenMAC(zero_secret, &pkt.payload[2], plaintext, 12);
-  pkt.payload_len = static_cast<uint8_t>(2 + enc_len);
-
-  fx.chat.onRecvPacket(&pkt);
-  EXPECT_EQ(0, fx.chat.messages_received);
+  const uint8_t unconfigured_key[PUB_KEY_SIZE] = {};
+  EXPECT_EQ(0, fx.chat.searchPeersByHash(unconfigured_key));
+  EXPECT_EQ(nullptr, fx.chat.lookupContactByPubKey(unconfigured_key, PUB_KEY_SIZE));
+  EXPECT_EQ(nullptr, fx.chat.searchContactsByPrefix(""));
 }
 
 TEST(EmptyContactSlots, SearchPeersByHashSkipsEmptyAnonSlotsAndFindsRealZeroPrefixPeer) {
@@ -180,8 +169,7 @@ TEST(EmptyContactSlots, SearchPeersByHashSkipsEmptyAnonSlotsAndFindsRealZeroPref
   EXPECT_EQ(0, fx.chat.searchPeersByHash(&zero_hash));
 
   // Add a legitimate permanent contact whose public key starts with 0x00.
-  ContactInfo peer;
-  memset(&peer, 0, sizeof(peer));
+  ContactInfo peer{};
   peer.type = ADV_TYPE_CHAT;
   peer.lastmod = 1700000100;
   strcpy(peer.name, "Alice");
@@ -211,8 +199,7 @@ TEST(EmptyContactSlots, PopulatedTransientAnonSlotStillMatchesEvenWhenLastmodIsZ
   MeshFixture fx;
   const uint8_t zero_hash = 0x00;
 
-  ContactInfo anon;
-  memset(&anon, 0, sizeof(anon));
+  ContactInfo anon{};
   anon.type = ADV_TYPE_NONE;
   anon.lastmod = 0;  // e.g. RTC not yet initialised on nRF52
   anon.id.pub_key[0] = 0x00;
@@ -224,7 +211,54 @@ TEST(EmptyContactSlots, PopulatedTransientAnonSlotStillMatchesEvenWhenLastmodIsZ
   EXPECT_NE(nullptr, fx.chat.lookupContactByPubKey(anon.id.pub_key, PUB_KEY_SIZE));
 }
 
+TEST(EmptyContactSlots, ResetRemovesPopulatedTransientAndPermanentContacts) {
+  MeshFixture fx;
+  ContactInfo transient{};
+  transient.type = ADV_TYPE_NONE;
+  transient.id.pub_key[1] = 41;
+  ASSERT_TRUE(fx.chat.addContact(transient));
+
+  ContactInfo permanent{};
+  permanent.type = ADV_TYPE_CHAT;
+  permanent.id.pub_key[1] = 64;
+  strcpy(permanent.name, "Alice");
+  ASSERT_TRUE(fx.chat.addContact(permanent));
+  ASSERT_EQ(2, fx.chat.searchPeersByHash(permanent.id.pub_key));
+
+  fx.chat.resetContacts();
+  EXPECT_EQ(0, fx.chat.searchPeersByHash(permanent.id.pub_key));
+  EXPECT_EQ(nullptr, fx.chat.lookupContactByPubKey(transient.id.pub_key, PUB_KEY_SIZE));
+  EXPECT_EQ(nullptr, fx.chat.lookupContactByPubKey(permanent.id.pub_key, PUB_KEY_SIZE));
+  EXPECT_EQ(nullptr, fx.chat.searchContactsByPrefix("Ali"));
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
+}
+
+TEST(EmptyContactSlots, DeletionPreservesNextUnsentContact) {
+  MeshFixture fx;
+  for (uint8_t id = 1; id <= 5; ++id) {
+    ContactInfo peer{};
+    peer.type = ADV_TYPE_CHAT;
+    peer.id.pub_key[0] = id;
+    peer.lastmod = id;
+    ASSERT_TRUE(fx.chat.addContact(peer));
+  }
+  auto iter = fx.chat.startContactsIterator();
+  ContactInfo peer;
+  ASSERT_TRUE(iter.hasNext(&fx.chat, peer));
+  ASSERT_EQ(peer.id.pub_key[0], 1);
+  ASSERT_TRUE(fx.chat.removeContact(peer, &iter));
+  for (uint8_t id : {5, 2}) {
+    auto* remove = fx.chat.lookupContactByPubKey(&id, 1);
+    ASSERT_NE(remove, nullptr);
+    ASSERT_TRUE(fx.chat.removeContact(*remove, &iter));
+  }
+  for (uint8_t id : {3, 4}) {
+    ASSERT_TRUE(iter.hasNext(&fx.chat, peer));
+    ASSERT_EQ(peer.id.pub_key[0], id);
+  }
+  EXPECT_FALSE(iter.hasNext(&fx.chat, peer));
 }

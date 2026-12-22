@@ -12,17 +12,20 @@ class CustomSX1262Wrapper : public RadioLibWrapper {
 public:
   CustomSX1262Wrapper(CustomSX1262& radio, mesh::MainBoard& board) : RadioLibWrapper(radio, board) { }
 
-  void setParams(float freq, float bw, uint8_t sf, uint8_t cr) override {
-    ((CustomSX1262 *)_radio)->setFrequency(freq);
-    ((CustomSX1262 *)_radio)->setSpreadingFactor(sf);
-    ((CustomSX1262 *)_radio)->setBandwidth(bw);
-    ((CustomSX1262 *)_radio)->setCodingRate(cr);
-    updatePreamble(sf);
+protected:
+  bool applyParams(float freq, float bw, uint8_t sf, uint8_t cr) override {
+    auto* radio = static_cast<CustomSX1262*>(_radio);
+    if (radio->setFrequency(freq) != RADIOLIB_ERR_NONE ||
+        radio->setSpreadingFactor(sf) != RADIOLIB_ERR_NONE ||
+        radio->setBandwidth(bw) != RADIOLIB_ERR_NONE ||
+        radio->setCodingRate(cr) != RADIOLIB_ERR_NONE || !updatePreamble(sf)) return false;
     PacketMillis pm = calcMaxPacketMillis(sf, bw, cr, preambleLengthForSF(sf));
     ((CustomSX1262 *)_radio)->setPreambleMillis(pm.preambleMillis);
     ((CustomSX1262 *)_radio)->setMaxPayloadMillis(pm.payloadMillis);
+    return true;
   }
 
+public:
   bool lastRxHadCRC() override {
     bool crc = true;
     ((CustomSX1262 *)_radio)->getLoRaRxHeaderInfo(NULL, &crc);

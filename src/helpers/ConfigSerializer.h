@@ -29,7 +29,7 @@ protected:
     uint8_t rd_mode;
     char pending;
     char rd_buf[CONFIG_MAX_TOKEN_LEN];
-    char _keys[CONFIG_MAX_DEPTH][CONFIG_MAX_KEYLEN];
+    char _keys[CONFIG_MAX_DEPTH][CONFIG_MAX_KEYLEN] = {};
 
   public:
     bool success = true;
@@ -58,7 +58,7 @@ protected:
   void def(const char* key, uint32_t& value);
   void def(const char* key, uint16_t& value);
   void def(const char* key, uint8_t& value);
-  void def(const char* key, float& value);
+  void def(const char* key, float& value, int decimals = 4);
   void def(const char* key, double& value);
   void def(const char* key, bool& value);
   void def(const char* key, ConfigSerializer& sub_obj);
@@ -68,8 +68,8 @@ protected:
   void markDirty() { _dirty = true; }
 
 public:
-  bool loadSerial(Stream& s);
-  bool saveSerial(Stream& s);
+  bool loadSerial(Stream& s, bool apply = true);
+  bool saveSerial(Stream& s, bool closeObject = true);
 
   virtual bool isDirty() const { return _dirty; }
   virtual void clearDirty() { _dirty = false; }

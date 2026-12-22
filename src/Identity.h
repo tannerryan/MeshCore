@@ -87,6 +87,12 @@ public:
   */
   static bool validatePrivateKey(const uint8_t prv[64]);
 
+  bool validKeyPair() const;
+
+  bool matchesKeyPair(const LocalIdentity& other) const {
+    return matches(other) && memcmp(prv_key, other.prv_key, sizeof(prv_key)) == 0;
+  }
+
   bool readFrom(Stream& s);
   bool writeTo(Stream& s) const;
   void printTo(Stream& s) const;

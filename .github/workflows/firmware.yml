@@ -1,0 +1,132 @@
+name: Firmware
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PLATFORMIO_SETTING_ENABLE_TELEMETRY: 'No'
+  PLATFORMIO_DISABLE_UPGRADE_CHECK: 'true'
+  PLATFORMIO_FORCE_COLOR: 'false'
+
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
+      version: ${{ steps.targets.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-build-environment
+      - name: Resolve build targets
+        id: targets
+        run: |
+          version=1.0.0
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            ./build.sh validate-tag "$GITHUB_REF_NAME"
+            version="$GITHUB_REF_NAME"
+          fi
+          targets=$(./build.sh list --json)
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: native
+            flags: ''
+          - mode: sanitizers
+            flags: -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-build-environment
+      - name: Build and observer wire fixtures
+        if: matrix.mode == 'native'
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          python3 test/observer_wire/run.py
+      - name: Native tests
+        env:
+          PLATFORMIO_BUILD_FLAGS: ${{ matrix.flags }}
+        run: |
+          mkdir -p test-results
+          pio test -e native -e native_kiss_modem --junit-output-path test-results/
+      - name: Fuzz packet and advertisement framing
+        if: matrix.mode == 'sanitizers'
+        env:
+          CXX: clang++-18
+        run: python3 test/fuzz/run.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: test-results-${{ matrix.mode }}
+          path: test-results/
+          if-no-files-found: warn
+
+  build:
+    needs: matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.matrix.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-build-environment
+      - name: Build and inspect firmware
+        env:
+          TARGET: ${{ matrix.target }}
+          FIRMWARE_VERSION: ${{ needs.matrix.outputs.version }}
+        run: ./build.sh build-firmware "$TARGET"
+      - name: Upload build records and notices
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: firmware-${{ matrix.target }}
+          path: |
+            out/${{ matrix.target }}/*-build.json
+            out/${{ matrix.target }}/*-notices.zip
+            out/${{ matrix.target }}/*.cdx.json
+            out/${{ matrix.target }}/*.sha256
+          if-no-files-found: error
+
+  release:
+    if: github.repository == 'tannerryan/MeshCore' && github.ref_type == 'tag' && github.event_name == 'push'
+    needs: [test, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-build-environment
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: firmware-*
+          merge-multiple: true
+          path: release-assets
+      - name: Verify release assets
+        run: ./build.sh verify-release --metadata-only "$GITHUB_REF_NAME" release-assets
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes

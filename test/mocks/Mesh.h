@@ -6,6 +6,8 @@ namespace mesh {
 
 class Radio {
 public:
+  bool permitted = true;
+  bool txAllowed() const { return permitted; }
   virtual ~Radio() = default;
   virtual bool isReceiving() { return false; }
   virtual uint32_t getEstAirtimeFor(uint16_t) { return 10; }

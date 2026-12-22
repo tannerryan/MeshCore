@@ -3,10 +3,10 @@
 
 using namespace mesh;
 
-static Packet makeFlood(uint8_t route_type, uint8_t payload_type, uint8_t hops) {
+static Packet makeFlood(uint8_t route_type, uint8_t payload_type, uint8_t hops, uint8_t width = 1) {
     Packet p;
     p.header = route_type | (payload_type << PH_TYPE_SHIFT);
-    p.setPathHashSizeAndCount(1, hops);
+    p.setPathHashSizeAndCount(width, hops);
     p.payload_len = 1;
     if (route_type == ROUTE_TYPE_TRANSPORT_FLOOD) {
         p.transport_codes[0] = 1;  // has to be non-zero
@@ -27,12 +27,13 @@ TEST(FloodHopLimit, ScopedFloodIsForwardedWhenMaxUnscopedIsZero) {
 }
 
 TEST(FloodHopLimit, UnscopedFloodSurvivesUpToMaxUnscopedHops) {
-    // matches the reported workaround: raising flood.max.unscoped to the expected hop count
-    auto ok = makeFlood(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_RESPONSE, 2);
-    EXPECT_FALSE(isFloodHopLimitExceeded(&ok, 64, 3, 8));
+    for (uint8_t width = 1; width <= 3; ++width) {
+        auto ok = makeFlood(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_RESPONSE, 2, width);
+        EXPECT_FALSE(isFloodHopLimitExceeded(&ok, 64, 3, 8));
 
-    auto too_far = makeFlood(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_RESPONSE, 3);
-    EXPECT_TRUE(isFloodHopLimitExceeded(&too_far, 64, 3, 8));
+        auto too_far = makeFlood(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_RESPONSE, 3, width);
+        EXPECT_TRUE(isFloodHopLimitExceeded(&too_far, 64, 3, 8));
+    }
 }
 
 TEST(FloodHopLimit, ScopedFloodStillHonoursFloodMaxAndAdvertMax) {
@@ -64,8 +65,6 @@ TEST(ReplyRoute, DirectRequestWithSuppliedPathRepliesDirect) {
     EXPECT_EQ(REPLY_ROUTE_DIRECT_SUPPLIED, chooseReplyRoute(false, true, false));
 }
 
-// the reported bug: a DIRECT login (app already has a path) was answered by flooding, even
-// with an out_path stored. Under flood.max.unscoped=0 that reply never arrives.
 TEST(ReplyRoute, DirectRequestWithKnownOutPathRepliesDirect) {
     EXPECT_EQ(REPLY_ROUTE_DIRECT_OUT_PATH,
               chooseReplyRoute(false, false, true));
@@ -94,8 +93,6 @@ TEST(ReplyScope, RepliesUnscopedToAnUnscopedFloodEvenWhenADefaultScopeExists) {
                                                  true));
 }
 
-// second half of the bug: a DIRECT request carries no transport codes, so recv_pkt_region is
-// always NULL. Un-scoped is dropped under flood.max.unscoped=0, and floods the mesh otherwise.
 TEST(ReplyScope, FallsBackToDefaultScopeWhenRequestScopeUnknown) {
     EXPECT_EQ(REPLY_SCOPE_DEFAULT, chooseReplyScope(false,
                                                     false,

@@ -27,6 +27,7 @@ class RegionMap {
   RegionEntry regions[MAX_REGION_ENTRIES];
   RegionEntry wildcard;
 
+  bool readMap(File& file);
   void printChildRegions(int indent, const RegionEntry* parent, Stream& out) const;
 
 public:
@@ -49,7 +50,15 @@ public:
   void setDefaultRegion(const RegionEntry* def);
   bool removeRegion(const RegionEntry& region);
   bool clear();
-  void resetFrom(const RegionMap& src) { num_regions = 0; next_id = src.next_id; }
+  void resetFrom(const RegionMap& src) {
+    num_regions = 0;
+    next_id = src.next_id;
+    home_id = src.home_id;
+    default_id = src.default_id;
+    wildcard.flags = src.wildcard.flags;
+  }
+  bool importLine(char* line, RegionEntry* (&stack)[8], RegionMap& active);
+  void resolveReferences();
   int getCount() const { return num_regions; }
   const RegionEntry* getByIdx(int i) const { return &regions[i]; }
   const RegionEntry* getRoot() const { return &wildcard; }
