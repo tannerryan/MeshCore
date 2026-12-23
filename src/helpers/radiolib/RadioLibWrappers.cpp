@@ -5,29 +5,49 @@
 #include <Arduino.h>
 
 namespace {
+/// Track the radio operation that owns the shared completion interrupt.
 enum class Mode { Idle, Rx, Tx };
 Mode mode = Mode::Idle;
 volatile bool irq_ready = false;
 volatile bool repliesEnabled = false;
 volatile bool localCompletion = true;
+bool rxRepliesArmed = false;
+bool txCompletionConsumed = false;
 
 constexpr unsigned NoiseFloorSamples = 64;
 constexpr int NoiseFloorThreshold = 14;
 constexpr uint32_t RxRetryIntervalMs = 100;
 }
 
-// The radio shares its IRQ for receive and transmit completion.
+/// Latch a completion and whether replies were disabled when the interrupt fired.
 static
 #ifdef ESP32
   IRAM_ATTR
 #endif
 void setFlag() {
-  localCompletion = !repliesEnabled;
+  if (!irq_ready) localCompletion = !repliesEnabled;
   irq_ready = true;
+}
+
+/// Preserve a completed receive before an operation can clear its radio flag.
+static void latchRxCompletion(PhysicalLayer* radio) {
+  if (mode == Mode::Idle) {
+    if (irq_ready && radio->checkIrq(RADIOLIB_IRQ_RX_DONE) != 1) irq_ready = false;
+    return;
+  }
+  if (mode != Mode::Rx || (!irq_ready && digitalRead(radio->getMod()->getIrq()) != HIGH)) return;
+  if (radio->checkIrq(RADIOLIB_IRQ_RX_DONE) == 1) {
+    const bool missedCallback = !irq_ready;
+    irq_ready = true;
+    if (missedCallback) localCompletion = !rxRepliesArmed || !repliesEnabled;
+  } else {
+    irq_ready = false;
+  }
 }
 
 void RadioLibWrapper::disableTx() {
   repliesEnabled = false;
+  rxRepliesArmed = false;
   if (irq_ready) localCompletion = true;
   restorePending = false;
   setTxAllowed(false);
@@ -35,6 +55,7 @@ void RadioLibWrapper::disableTx() {
 
 bool RadioLibWrapper::authorize(const LoRaProfile& p) {
   if (!ready(p)) return false;
+  latchRxCompletion(_radio);
   setTxAllowed(true);
   repliesEnabled = txAllowed();
   return repliesEnabled;
@@ -45,9 +66,11 @@ void RadioLibWrapper::begin() {
   paramsValid = powerValid = paramsPending = powerPending = false;
   mode = Mode::Idle;
   localCompletion = true;
+  rxRepliesArmed = false;
+  txCompletionConsumed = false;
   irq_ready = _board->getStartupReason() == BD_STARTUP_RX_PACKET;
   _rx_start_failed = false;
-  _radio->setPacketReceivedAction(setFlag);  // this is also SentComplete interrupt
+  _radio->setPacketReceivedAction(setFlag);
   updatePreamble(getSpreadingFactor());
 
   _noise_floor = 0;
@@ -124,6 +147,7 @@ void RadioLibWrapper::setTxPower(int8_t dbm) {
 void RadioLibWrapper::setParams(float freq, float bw, uint8_t sf, uint8_t cr) {
   LoRaProfile next{freq, bw, sf, cr, applied.power};
   checkProfile(next);
+  latchRxCompletion(_radio);
   // Standby can complete a pending RX interrupt while the bus is busy.
   if (mode != Mode::Tx && !irq_ready) _radio->standby();
   if (mode == Mode::Tx || irq_ready) {
@@ -151,6 +175,7 @@ bool RadioLibWrapper::updatePreamble(uint8_t sf) {
 }
 
 void RadioLibWrapper::recoverHeaderError() {
+  latchRxCompletion(_radio);
   if (mode != Mode::Rx || irq_ready) return;
   _radio->standby();
   if (irq_ready) return;
@@ -184,7 +209,7 @@ void RadioLibWrapper::doResetAGC() {
 }
 
 void RadioLibWrapper::resetAGC() {
-  // make sure we're not mid-receive of packet!
+  latchRxCompletion(_radio);
   if (mode == Mode::Tx || irq_ready) return;
   // Check again after the SPI query in case a packet just completed.
   if (isReceivingPacket() || irq_ready) return;
@@ -228,6 +253,7 @@ void RadioLibWrapper::startRecv() {
   // arrive before startReceive returns.
   irq_ready = false;
   mode = Mode::Rx;
+  rxRepliesArmed = repliesEnabled;
   const int err = _radio->startReceive();
   _rx_start_failed = err != RADIOLIB_ERR_NONE;
   if (_rx_start_failed) {
@@ -235,6 +261,7 @@ void RadioLibWrapper::startRecv() {
     ++failedRecoveries;
     mode = Mode::Idle;
     irq_ready = false;
+    rxRepliesArmed = false;
     max_packet_airtime_ms = 0;
     _last_rx_failure_ms = arduinoMonotonicMillis();
     MESH_DEBUG_PRINTLN("RadioLibWrapper: error: startReceive(%d)", err);
@@ -247,6 +274,9 @@ bool RadioLibWrapper::isInRecvMode() const {
 
 int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
   if (mode == Mode::Tx) return 0;
+
+  // A latched RX_DONE also covers a missed callback without probing a quiet radio.
+  latchRxCompletion(_radio);
 
   int len = 0;
   if (irq_ready) {
@@ -265,7 +295,6 @@ int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
         len = 0;
         n_recv_errors++;
       } else {
-      //  Serial.print("  readData() -> "); Serial.println(len);
 #ifdef WITH_MQTT_OBSERVER
         completed = applied;
 #endif
@@ -306,9 +335,17 @@ uint32_t RadioLibWrapper::getEstAirtimeFor(int len_bytes) {
 
 bool RadioLibWrapper::startSendRaw(const uint8_t* bytes, int len) {
   if (!txAllowed() || paramsPending || powerPending || mode == Mode::Tx) return false;
+  latchRxCompletion(_radio);
+  if (irq_ready) return false;
   _board->onBeforeTransmit();
+  latchRxCompletion(_radio);
+  if (irq_ready) {
+    _board->onAfterTransmit();
+    return false;
+  }
   irq_ready = false;
   mode = Mode::Tx;
+  txCompletionConsumed = false;
   const int err = _radio->startTransmit((uint8_t *) bytes, len);
   if (err == RADIOLIB_ERR_NONE) return true;
   MESH_DEBUG_PRINTLN("RadioLibWrapper: error: startTransmit(%d)", err);
@@ -318,8 +355,14 @@ bool RadioLibWrapper::startSendRaw(const uint8_t* bytes, int len) {
 }
 
 bool RadioLibWrapper::isSendComplete() {
-  if (mode == Mode::Tx && irq_ready) {
+  if (mode == Mode::Tx && !txCompletionConsumed &&
+      (irq_ready || digitalRead(_radio->getMod()->getIrq()) == HIGH)) {
+    if (_radio->checkIrq(RADIOLIB_IRQ_TX_DONE) != 1) {
+      irq_ready = false;
+      return false;
+    }
     irq_ready = false;
+    txCompletionConsumed = true;
 #ifdef WITH_MQTT_OBSERVER
     completed = applied;
 #endif
@@ -368,8 +411,13 @@ bool RadioLibWrapper::isChannelActive() {
 }
 
 bool RadioLibWrapper::isReceiving() {
+  latchRxCompletion(_radio);
   if (mode == Mode::Tx || irq_ready) return true;
   return isReceivingPacket() || irq_ready || isChannelActive();
+}
+
+bool RadioLibWrapper::hasPendingReceive() const {
+  return irq_ready && mode != Mode::Tx;
 }
 
 float RadioLibWrapper::getLastRSSI() const {
@@ -392,7 +440,7 @@ static float snr_threshold[] = {
 float RadioLibWrapper::packetScoreInt(float snr, int sf, int packet_len) {
   if (sf < 7 || sf > 12) return 0.0f;
 
-  if (snr < snr_threshold[sf - 7]) return 0.0f;    // Below threshold, no chance of success
+  if (snr < snr_threshold[sf - 7]) return 0.0f;
 
   auto success_rate_based_on_snr = (snr - snr_threshold[sf - 7]) / 10.0;
   auto collision_penalty = 1 - (packet_len / 256.0);   // Assuming max packet of 256 bytes

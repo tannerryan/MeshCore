@@ -1,9 +1,6 @@
 #include "SerialBLEInterface.h"
 #include "esp_mac.h"
 
-// See the following for generating UUIDs:
-// https://www.uuidgenerator.net/
-
 #define SERVICE_UUID           "6E400001-B5A3-F393-E0A9-E50E24DCCA9E" // UART service UUID
 #define CHARACTERISTIC_UUID_RX "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"
 #define CHARACTERISTIC_UUID_TX "6E400003-B5A3-F393-E0A9-E50E24DCCA9E"
@@ -23,7 +20,6 @@ void SerialBLEInterface::begin(const char* prefix, char* name, uint32_t pin_code
   char dev_name[32+16];
   sprintf(dev_name, "%s%s", prefix, name);
 
-  // Create the BLE Device
   BLEDevice::init(dev_name);
   BLEDevice::setSecurityCallbacks(this);
   BLEDevice::setMTU(MAX_FRAME_SIZE + 3);
@@ -33,16 +29,11 @@ void SerialBLEInterface::begin(const char* prefix, char* name, uint32_t pin_code
   sec.setPassKey(true, pin_code);
   sec.setAuthenticationMode(ESP_LE_AUTH_REQ_SC_MITM_BOND);
 
-  //BLEDevice::setPower(ESP_PWR_LVL_N8);
-
-  // Create the BLE Server
   pServer = BLEDevice::createServer();
   pServer->setCallbacks(this);
 
-  // Create the BLE Service
   pService = pServer->createService(SERVICE_UUID);
 
-  // Create a BLE Characteristic
   pTxCharacteristic = pService->createCharacteristic(CHARACTERISTIC_UUID_TX,
       BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY |
       BLECharacteristic::PROPERTY_READ_ENC | BLECharacteristic::PROPERTY_READ_AUTHEN);
@@ -55,7 +46,6 @@ void SerialBLEInterface::begin(const char* prefix, char* name, uint32_t pin_code
   pServer->getAdvertising()->addServiceUUID(SERVICE_UUID);
 }
 
-// -------- BLESecurityCallbacks methods
 
 uint32_t SerialBLEInterface::onPassKeyRequest() {
   BLE_DEBUG_PRINTLN("onPassKeyRequest()");
@@ -88,7 +78,6 @@ void SerialBLEInterface::onAuthenticationComplete(ble_gap_conn_desc* desc, int s
   }
 }
 
-// -------- BLEServerCallbacks methods
 
 void SerialBLEInterface::onConnect(BLEServer* pServer, ble_gap_conn_desc *desc) {
   BLE_DEBUG_PRINTLN("onConnect(), conn_id=%d, mtu=%d", desc->conn_handle, pServer->getPeerMTU(desc->conn_handle));
@@ -108,7 +97,6 @@ void SerialBLEInterface::onDisconnect(BLEServer* pServer) {
   }
 }
 
-// -------- BLECharacteristicCallbacks methods
 
 void SerialBLEInterface::onWrite(BLECharacteristic* pCharacteristic, ble_gap_conn_desc* desc) {
   const uint32_t writeGeneration = generation.load();
@@ -130,7 +118,6 @@ void SerialBLEInterface::onWrite(BLECharacteristic* pCharacteristic, ble_gap_con
   }
 }
 
-// ---------- public methods
 
 void SerialBLEInterface::clearBuffers() {
   // The readable GATT value outlives the notification queue.
@@ -144,11 +131,6 @@ void SerialBLEInterface::enable() {
 
   _isEnabled = true;
   clearBuffers();
-
-  // Start advertising
-
-  //pServer->getAdvertising()->setMinInterval(500);
-  //pServer->getAdvertising()->setMaxInterval(1000);
 
   pServer->getAdvertising()->start();
   adv_restart_time = 0;
@@ -227,15 +209,11 @@ size_t SerialBLEInterface::checkRecvFrame(uint8_t dest[]) {
 
       BLE_DEBUG_PRINTLN("SerialBLEInterface -> disconnecting...");
 
-      //pServer->getAdvertising()->setMinInterval(500);
-      //pServer->getAdvertising()->setMaxInterval(1000);
 
       adv_restart_time = millis() + ADVERT_RESTART_DELAY;
     } else {
       BLE_DEBUG_PRINTLN("SerialBLEInterface -> stopping advertising");
       BLE_DEBUG_PRINTLN("SerialBLEInterface -> connecting...");
-      // connecting
-      // do stuff here on connecting
       pServer->getAdvertising()->stop();
       adv_restart_time = 0;
     }
@@ -253,5 +231,5 @@ size_t SerialBLEInterface::checkRecvFrame(uint8_t dest[]) {
 }
 
 bool SerialBLEInterface::isConnected() const {
-  return deviceConnected;  //pServer != NULL && pServer->getConnectedCount() > 0;
+  return deviceConnected;
 }

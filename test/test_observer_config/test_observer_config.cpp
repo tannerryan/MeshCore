@@ -9,12 +9,14 @@ Stream Serial;
 
 namespace {
 
+/// Fixture for observer config cases.
 class ObserverConfigTest : public ::testing::Test {
 protected:
   observer::Config config;
   observer::BrokerConfig& broker = config.brokers[0];
   observer::BrokerEndpoint target{};
 
+  /// Reset fixture state before each test case.
   void SetUp() override {
     Preferences::clear();
     ASSERT_TRUE(observer::load(config));
@@ -22,6 +24,7 @@ protected:
   }
 };
 
+/// Verify observer config switching presets clears endpoint and credentials for that slot.
 TEST_F(ObserverConfigTest, SwitchingPresetsClearsEndpointAndCredentialsForThatSlot) {
   ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "custom"));
   ASSERT_TRUE(observer::configure(config, "mqtt1.server", "mqtts://old.example:8883"));
@@ -47,6 +50,7 @@ TEST_F(ObserverConfigTest, SwitchingPresetsClearsEndpointAndCredentialsForThatSl
   EXPECT_FALSE(observer::endpoint(broker, target));
 }
 
+/// Verify observer config changing custom server clears old authentication settings.
 TEST_F(ObserverConfigTest, ChangingCustomServerClearsOldAuthenticationSettings) {
   ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "custom"));
   ASSERT_TRUE(observer::configure(config, "mqtt1.server", "mqtts://old.example:8883"));
@@ -77,6 +81,7 @@ TEST_F(ObserverConfigTest, ChangingCustomServerClearsOldAuthenticationSettings) 
   EXPECT_STREQ(broker.password, "");
 }
 
+/// Verify observer config only changes to capture policy or destination discard queued traffic.
 TEST_F(ObserverConfigTest, OnlyChangesToCapturePolicyOrDestinationDiscardQueuedTraffic) {
   for (const char* key : {"mqtt1.preset", "mqtt2.preset"}) {
     ASSERT_TRUE(observer::configure(config, key, "custom"));
@@ -99,6 +104,7 @@ TEST_F(ObserverConfigTest, OnlyChangesToCapturePolicyOrDestinationDiscardQueuedT
   EXPECT_FALSE(observer::invalidatesCaptures(config, next, 1));
 }
 
+/// Verify observer config fallback password stays with its network.
 TEST_F(ObserverConfigTest, FallbackPasswordStaysWithItsNetwork) {
   ASSERT_TRUE(observer::configure(config, "mqtt.wifi.ssid", "first"));
   ASSERT_TRUE(observer::configure(config, "mqtt.wifi.password", "fixture-only"));
@@ -108,6 +114,7 @@ TEST_F(ObserverConfigTest, FallbackPasswordStaysWithItsNetwork) {
   EXPECT_STREQ(config.wifiPassword, "");
 }
 
+/// Verify observer config renewal follows applied token expiry across clock boundaries.
 TEST_F(ObserverConfigTest, RenewalFollowsAppliedTokenExpiryAcrossClockBoundaries) {
   const uint64_t issued = UINT32_MAX - 300;
   EXPECT_EQ(observer::tokenLifetime(86400, 0), 86400U);
@@ -118,6 +125,7 @@ TEST_F(ObserverConfigTest, RenewalFollowsAppliedTokenExpiryAcrossClockBoundaries
   EXPECT_EQ(observer::renewalTime("custom", issued, 2475), issued + 2228);
 }
 
+/// Verify observer config password preset requires complete credentials before saving.
 TEST_F(ObserverConfigTest, PasswordPresetRequiresCompleteCredentialsBeforeSaving) {
   ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "inwmesh"));
   ASSERT_TRUE(observer::endpoint(broker, target));
@@ -131,6 +139,7 @@ TEST_F(ObserverConfigTest, PasswordPresetRequiresCompleteCredentialsBeforeSaving
   EXPECT_FALSE(observer::save(config));
 }
 
+/// Verify observer config uses only the explicitly selected transport.
 TEST_F(ObserverConfigTest, UsesOnlyTheExplicitlySelectedTransport) {
   ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "custom"));
   EXPECT_FALSE(observer::endpoint(broker, target));
@@ -155,6 +164,7 @@ TEST_F(ObserverConfigTest, UsesOnlyTheExplicitlySelectedTransport) {
   EXPECT_STREQ(broker.audience, "");
 }
 
+/// Verify observer config plaintext presets require their configured authentication.
 TEST_F(ObserverConfigTest, PlaintextPresetsRequireTheirConfiguredAuthentication) {
   ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "eastidahomesh"));
   ASSERT_TRUE(observer::endpoint(broker, target));
@@ -180,6 +190,7 @@ TEST_F(ObserverConfigTest, PlaintextPresetsRequireTheirConfiguredAuthentication)
   EXPECT_TRUE(observer::save(config));
 }
 
+/// Verify observer config persists new settings without changing other slots.
 TEST_F(ObserverConfigTest, PersistsNewSettingsWithoutChangingOtherSlots) {
   ASSERT_TRUE(observer::configure(config, "mqtt.origin", "North hill"));
   ASSERT_TRUE(observer::configure(config, "mqtt.interval", "1"));
@@ -217,6 +228,7 @@ TEST_F(ObserverConfigTest, PersistsNewSettingsWithoutChangingOtherSlots) {
   EXPECT_EQ(saved.options.slots[0].packetsDisabled, 0);
 }
 
+/// Verify observer config requires the complete initial configuration.
 TEST_F(ObserverConfigTest, RequiresTheCompleteInitialConfiguration) {
   EXPECT_EQ(config.version, 1);
   Preferences prefs;
@@ -231,6 +243,7 @@ TEST_F(ObserverConfigTest, RequiresTheCompleteInitialConfiguration) {
   EXPECT_EQ(prefs.getBytesLength("config"), sizeof(config));
 }
 
+/// Verify observer config corrupt options use defaults and rejected save retains previous settings.
 TEST_F(ObserverConfigTest, CorruptOptionsUseDefaultsAndRejectedSaveRetainsPreviousSettings) {
   ASSERT_TRUE(observer::configure(config, "mqtt.origin", "Original title"));
   ASSERT_TRUE(observer::save(config));
@@ -252,6 +265,7 @@ TEST_F(ObserverConfigTest, CorruptOptionsUseDefaultsAndRejectedSaveRetainsPrevio
   EXPECT_EQ(saved.options.slots[4].neighbors, observer::NeighborsAuto);
 }
 
+/// Verify observer config neighbor mode defaults and overrides.
 TEST_F(ObserverConfigTest, NeighborModeDefaultsAndOverrides) {
   using observer::NeighborsAuto;
   using observer::NeighborsOff;
@@ -268,6 +282,7 @@ TEST_F(ObserverConfigTest, NeighborModeDefaultsAndOverrides) {
   EXPECT_FALSE(observer::wantsNeighbors(broker, NeighborsOn, NeighborsOff));
 }
 
+/// Verify observer config interval and filter bounds preserve previous settings.
 TEST_F(ObserverConfigTest, IntervalAndFilterBoundsPreservePreviousSettings) {
   ASSERT_TRUE(observer::configure(config, "mqtt.interval", "60"));
   ASSERT_TRUE(observer::configure(config, "mqtt.neighbors.interval", "12"));
@@ -285,6 +300,7 @@ TEST_F(ObserverConfigTest, IntervalAndFilterBoundsPreservePreviousSettings) {
   EXPECT_EQ(broker.filter, (1U << 0) | (1U << 3) | (1U << 15));
 }
 
+/// Verify observer config custom topic uses typed messages and rejects invalid patterns.
 TEST_F(ObserverConfigTest, CustomTopicUsesTypedMessagesAndRejectsInvalidPatterns) {
   ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "custom"));
   ASSERT_TRUE(observer::configure(config, "mqtt1.server", "mqtts://local.example:8883"));
@@ -320,6 +336,7 @@ TEST_F(ObserverConfigTest, CustomTopicUsesTypedMessagesAndRejectsInvalidPatterns
 
 } // namespace
 
+/// Run this host test suite and return its result.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

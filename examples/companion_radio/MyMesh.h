@@ -64,6 +64,7 @@
 #define REQ_TYPE_GET_TELEMETRY_DATA     0x03
 #define REQ_TYPE_GET_OWNER_INFO         0x07
 
+/// Recent advert identity, path and receive time.
 struct AdvertPath {
   uint8_t pubkey_prefix[7];
   uint8_t path_len;
@@ -72,29 +73,44 @@ struct AdvertPath {
   uint8_t path[MAX_PATH_SIZE];
 };
 
+/// Companion mesh role and its client protocol, radio and persistence handlers.
 class MyMesh : public BaseChatMesh, public DataStoreHost {
 public:
+  /// Bind the radio, random source, clock, routing tables and store.
   MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMeshTables &tables, DataStore& store);
 
+  /// Restore identity and preferences, initialize contacts and configure radio.
   void begin();
 #if defined(ETHERNET_ENABLED) || defined(ENABLE_WIFI_INTERFACE)
+  /// Return whether the optional companion TCP listener is enabled.
   bool tcpEnabled() const;
 #endif
+  /// Attach the local companion transport manager.
   void startInterface(MultiSerialInterface& serial);
+  /// Register the UI listener for mesh events.
   void setListener(MeshEventListener* listener) { _listener = listener; }
 
+  /// Return the configured node name.
   const char *getNodeName();
+  /// Return the active companion preferences.
   NodePrefs *getNodePrefs();
+  /// Return the active six-digit BLE pairing PIN.
   uint32_t getBLEPin();
+  /// Set the active BLE pairing PIN for this session.
   void setBLEPin(uint32_t active_pin);
 
+  /// Advance mesh, client, cache and deferred persistence work.
   void loop();
+  /// Decode one complete companion command frame by byte length.
   void handleCmdFrame(size_t len);
 
+  /// Switch the local serial console into filesystem rescue mode.
   void enterCLIRescue() override;
+  /// Persist active companion preferences through the checked save path.
   void savePrefs() override { savePrefsChecked(); }
 
 protected:
+  /// Save a BLE PIN and restore the prior value if persistence fails.
   bool savePin(uint32_t pin) {
     const auto previous = _prefs.ble_pin;
     _prefs.ble_pin = pin;
@@ -103,6 +119,7 @@ protected:
     return false;
   }
 
+  /// Save current preferences and clear dirty state only on success.
   bool savePrefsChecked() {
     _prefs.node_lat = sensors.node_lat;
     _prefs.node_lon = sensors.node_lon;
@@ -112,73 +129,120 @@ protected:
     return true;
   }
 
+  /// Return the configured RF airtime factor.
   float getAirtimeBudgetFactor() const override;
+  /// Return the configured channel interference threshold.
   int getInterferenceThreshold() const override;
+  /// Return whether CAD is enabled in active preferences.
   bool getCADEnabled() const override;
+  /// Return the configured AGC reset interval in milliseconds.
   int getAGCResetInterval() const override {
     return ((int)_prefs.agc_reset_interval) * 4000;   // milliseconds
   }
+  /// Compute receive-based relay delay in milliseconds from score and airtime.
   int calcRxDelay(float score, uint32_t air_time) const override;
+  /// Choose a randomized flood retry delay from estimated airtime.
   uint32_t getRetransmitDelay(const mesh::Packet *packet) override;
+  /// Choose a randomized direct retry delay from estimated airtime.
   uint32_t getDirectRetransmitDelay(const mesh::Packet *packet) override;
+  /// Return the configured number of extra ACK transmissions.
   uint8_t getExtraAckTransmitCount() const override;
+  /// Accept floods without an additional companion receive filter.
   bool filterRecvFloodPacket(mesh::Packet* packet) override;
+  /// Return the saved repeater forwarding permission.
   bool allowPacketForward(const mesh::Packet* packet) override;
 
+  /// Queue a flood with an explicit scope and configured path width.
   void sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint32_t delay_millis);
+  /// Queue a contact flood with the selected or default scope.
   void sendFloodScoped(const ContactInfo& recipient, mesh::Packet* pkt, uint32_t delay_millis=0) override;
+  /// Queue a channel flood with the selected or default scope.
   void sendFloodScoped(const mesh::GroupChannel& channel, mesh::Packet* pkt, uint32_t delay_millis=0) override;
 
+  /// Report whether a connected companion requests raw RF frames.
   bool wantsRawRx() const override { return _serial && _serial->isConnected(); }
+  /// Forward a bounded raw RF frame and signal values to the companion.
   void logRxRaw(float snr, float rssi, const uint8_t raw[], int len) override;
+  /// Return whether all valid unknown adverts may add contacts.
   bool isAutoAddEnabled() const override;
+  /// Check the configured auto-add mask for a contact type.
   bool shouldAutoAddContactType(uint8_t type) const override;
+  /// Return whether auto-add may replace the oldest eligible contact.
   bool shouldOverwriteWhenFull() const override;
+  /// Return the maximum advert hop count accepted for auto-add.
   uint8_t getAutoAddMaxHops() const override;
+  /// Notify the companion when contact capacity is exhausted.
   void onContactsFull() override;
+  /// Notify the companion when auto-add replaces a contact.
   void onContactOverwrite(const uint8_t* pub_key) override;
+  /// Report a matching path discovery or delegate path handling to the base mesh.
   bool onContactPathRecv(ContactInfo& from, uint8_t* in_path, uint8_t in_path_len, uint8_t* out_path, uint8_t out_path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len) override;
+  /// Notify listeners and schedule persistence for a discovered contact.
   void onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path_len, const uint8_t* path) override;
+  /// Schedule persistence and notify listeners when a path changes.
   void onContactPathUpdated(const ContactInfo &contact) override;
+  /// Match an ACK to an expected message and its contact.
   ContactInfo* processAck(const uint8_t *data) override;
+  /// Encode and queue a received direct message for the companion.
   void queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packet *pkt, uint32_t sender_timestamp,
                     const uint8_t *extra, int extra_len, const char *text);
 
+  /// Schedule persistence only when contact sync state changed.
   void onContactHeard(const ContactInfo& from, bool syncChanged) override;
+  /// Deliver a received direct text message to the companion and UI.
   void onMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                      const char *text) override;
+  /// Deliver received command data to the companion.
   void onCommandDataRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                          const char *text) override;
+  /// Handle a received remote CLI command within the reply buffer.
   void onCLICommandRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                          const char *text, char* reply) override;
+  /// Deliver a verified signed message to the companion.
   void onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                            const uint8_t *sender_prefix, const char *text) override;
+  /// Deliver a received channel text message to the companion.
   void onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint32_t timestamp,
                             const char *text) override;
+  /// Deliver received channel data to the companion.
   void onChannelDataRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint16_t data_type,
                          const uint8_t *data, size_t data_len) override;
 
+  /// Handle a contact request and write a bounded response.
   uint8_t onContactRequest(const ContactInfo &contact, uint32_t sender_timestamp, const uint8_t *data,
                            uint8_t len, uint8_t *reply) override;
+  /// Handle a response to a pending contact request.
   void onContactResponse(const ContactInfo &contact, const uint8_t *data, uint8_t len) override;
+  /// Deliver received control data to the companion.
   void onControlDataRecv(mesh::Packet *packet) override;
+  /// Deliver received raw data to the companion.
   void onRawDataRecv(mesh::Packet *packet) override;
+  /// Report received trace route data to the companion.
   void onTraceRecv(mesh::Packet *packet, uint32_t tag, uint32_t auth_code, uint8_t flags,
                    const uint8_t *path_snrs, const uint8_t *path_hashes, uint8_t path_len) override;
 
+  /// Compute a flood acknowledgement timeout in milliseconds.
   uint32_t calcFloodTimeoutMillisFor(uint32_t pkt_airtime_millis) const override;
+  /// Compute a direct acknowledgement timeout in milliseconds.
   uint32_t calcDirectTimeoutMillisFor(uint32_t pkt_airtime_millis, uint8_t path_len) const override;
+  /// Take no additional action on an outbound send timeout.
   void onSendTimeout() override;
 
   // DataStoreHost methods
+  /// Restore a contact into its saved slot.
   bool onContactLoaded(const ContactInfo& contact, uint16_t slot) override { return restoreContactAt(contact, slot); }
+  /// Remove a restored contact by full public key.
   void onContactRemoved(const uint8_t* key) override {
     if (auto* contact = lookupContactByPubKey(key, PUB_KEY_SIZE)) removeContact(*contact);
   }
+  /// Read a contact by index and return false at the end of the list.
   bool getContactForSave(uint32_t idx, ContactInfo& contact) override { return getContactByIdx(idx, contact); }
+  /// Restore a channel at its saved index.
   bool onChannelLoaded(uint8_t channel_idx, const ChannelDetails& ch) override { return setChannel(channel_idx, ch); }
+  /// Read a channel at its saved index.
   bool getChannelForSave(uint8_t channel_idx, ChannelDetails& ch) override { return getChannel(channel_idx, ch); }
 
+  /// Clear session-bound owner, login and data requests.
   void clearPendingReqs() {
     pending_owner = false;
     pending_login = pending_status = pending_telemetry = pending_discovery = pending_req = 0;
@@ -186,6 +250,7 @@ protected:
 
 public:
 #if ENV_INCLUDE_GPS == 1
+  /// Apply saved GPS interval and sensor preferences.
   void applyGpsPrefs() {
     if (_prefs.gps_interval > 0 &&
         sensors.getSettingByKey("gps_interval") != nullptr) {
@@ -197,18 +262,25 @@ public:
   }
 #endif
 
-  // To check if there is pending work
+  /// Report queued RF sends or unsaved contact changes.
   bool hasPendingWork() const;
 
 private:
+  /// Send a successful companion response frame.
   void writeOKFrame();
+  /// Send a companion response with the supplied error code.
   void writeErrFrame(uint8_t err_code);
+  /// Report that this companion command is disabled.
   void writeDisabledFrame();
+  /// Serialize one bounded contact response frame.
   bool writeContactRespFrame(uint8_t code, const ContactInfo &contact);
+  /// Decode a contact update and its modification time from a client frame.
   void updateContactFromFrame(ContactInfo &contact, uint32_t& last_mod, const uint8_t *frame, int len);
+  /// Buffer a received frame for later client delivery.
   void addToOfflineQueue(const uint8_t frame[], int len);
+  /// Read a contact advert from pending changes or durable storage.
   int getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[]) override;
-  // One advert can evict an old contact and enqueue its replacement.
+  /// Pending advert cache update for a possible eviction and replacement.
   struct CacheChange {
     uint8_t key[PUB_KEY_SIZE];
     uint8_t bytes[MAX_TRANS_UNIT];
@@ -217,10 +289,12 @@ private:
   uint8_t cacheCount = 0;
   uint16_t cacheFailures = 0;
 
+  /// Increment the saturated advert cache failure counter.
   void cacheFailed() {
     if (cacheFailures != UINT16_MAX) ++cacheFailures;
   }
 
+  /// Queue one advert cache update without filesystem access in a receive callback.
   bool putBlobByKey(const uint8_t key[], int key_len, const uint8_t src_buf[], int len) override {
     if (key_len != PUB_KEY_SIZE || len < 0 || len > MAX_TRANS_UNIT) {
       cacheFailed();
@@ -240,6 +314,7 @@ private:
     return true;  // queued only, no filesystem access from receive callbacks
   }
 
+  /// Persist pending advert cache updates outside receive callbacks.
   void flushCache() {
     for (uint8_t i = 0; i < cacheCount; ++i) {
       const auto& change = cacheChanges[i];
@@ -251,18 +326,26 @@ private:
     cacheCount = 0;
   }
 
+  /// Parse one local filesystem rescue command.
   void checkCLIRescueCmd();
 #ifndef ENABLE_USB_INTERFACE
+  /// Process local serial commissioning when USB companion mode is absent.
   void checkLocalProvisioning();
 #endif
+  /// Parse a local or remote text command into a bounded reply.
   bool handleCommand(const char* text, uint32_t sender_timestamp, char* reply, bool local = false);
+  /// Service companion transport input, output and sync.
   void checkSerialInterface();
+  /// Check a requested client radio frequency against supported bands.
   bool isValidClientRepeatFreq(uint32_t f) const;
 
-  // helpers, short-cuts
+  /// Persist and verify all channel slots.
   bool saveChannels() { return _store->saveChannels(this); }
+  /// Save pending contacts and schedule a bounded retry after failure.
   bool saveContacts();
+  /// Persist pending contacts when a save deadline exists.
   bool flushPendingContacts() { return !dirty_contacts_expiry || saveContacts(); }
+  /// Cancel pending writes and start an explicit storage erase.
   bool eraseStorage(bool rebuild = false);
 
   DataStore* _store;
@@ -290,7 +373,9 @@ private:
   uint32_t sign_data_len;
   unsigned long dirty_contacts_expiry;
   bool contactsFailed = false, prefsFailed = false;
+  /// Schedule the next contact save after a real edit.
   void scheduleContacts(const uint8_t* key);
+  /// Report whether requested radio settings took effect.
   void reportRadioApply();
 
   TransportKey send_scope;
@@ -299,15 +384,18 @@ private:
   uint8_t out_frame[MAX_FRAME_SIZE + 1];
   CayenneLPP telemetry;
 
+  /// Bounded companion frame retained while the client is disconnected.
   struct Frame {
     uint8_t len;
     uint8_t buf[MAX_FRAME_SIZE];
 
+    /// Identify whether this queued frame contains a channel message.
     bool isChannelMsg() const;
   };
   int offline_queue_len;
   Frame offline_queue[OFFLINE_QUEUE_SIZE];
 
+  /// Outbound message tag and contact awaiting an acknowledgement.
   struct AckTableEntry {
     unsigned long msg_sent;
     uint32_t ack;

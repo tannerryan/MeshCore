@@ -29,6 +29,7 @@ void DataStore::begin(FILESYSTEM* extra) {
 static constexpr unsigned MAX_BLOBRECS = 100;
 #define MAX_ADVERT_PKT_LEN   (2 + 32 + PUB_KEY_SIZE + 4 + SIGNATURE_SIZE + MAX_ADVERT_DATA_SIZE)
 
+/// Fixed-size M1 advert cache record.
 struct BlobRec {
   uint32_t timestamp;
   uint8_t  key[7];
@@ -36,7 +37,9 @@ struct BlobRec {
   uint8_t  data[MAX_ADVERT_PKT_LEN];
 };
 
+/// Count used LittleFS blocks and return KiB.
 static uint32_t usedLfsKilobytes(FILESYSTEM* fs) {
+  /// LittleFS page count and capacity during usage measurement.
   struct Traversal {
     lfs_size_t used;
     lfs_size_t capacity;
@@ -162,6 +165,7 @@ bool DataStore::saveContacts(DataStoreHost* host, bool (*filter)(const ContactIn
   return contacts.save(_getContactsChannelsFS(), host, filter);
 }
 
+/// Validate channel records and optionally restore them through callbacks.
 static bool readChannels(File& file, DataStoreHost* host = nullptr) {
   if (file.size() != MAX_GROUP_CHANNELS * 68) return false;
   for (uint8_t i = 0; i < MAX_GROUP_CHANNELS; ++i) {
@@ -236,7 +240,8 @@ uint8_t DataStore::getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_b
   return len;
 }
 
-// A successful write into the LittleFS buffer can still fail at close.
+/// Replace and read back an M1 advert cache record.
+/// Reopen the file because a buffered write can fail at close.
 static bool updateBlob(FILESYSTEM* fs, const uint8_t* key, const BlobRec& value) {
   File file = fs->open("/adv_blobs", FILE_O_WRITE);
   if (!file) return false;
@@ -292,6 +297,7 @@ bool DataStore::deleteBlobByKey(const uint8_t key[], int key_len) {
   return key_len >= 7 && checkAdvBlobFile() && updateBlob(_getContactsChannelsFS(), key, BlobRec{});
 }
 #else
+/// Encode a key prefix into the M7 advert blob path.
 inline void makeBlobPath(const uint8_t key[], int key_len, char* path, size_t path_size) {
   char fname[18];
   if (key_len > 8) key_len = 8; // just use first 8 bytes (prefix)

@@ -20,14 +20,17 @@ bool ConfigSerializer::saveSerial(Stream& s, bool closeObject) {
 #define TOK_END_OBJ    4
 #define TOK_WHITESPACE 5
 
+/// Accept JSON spacing around bounded settings tokens.
 static bool is_whitespace(char c) {
   return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
+/// Accept project setting keys, including digits in names such as gr_1hop.
 static bool is_key_char(char c) {
   // digits are allowed: keys like gr_1hop contain one, otherwise loadSerial
   // fails at that key and prefs stop reloading after a reboot
   return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
 }
+/// Accept the restricted unquoted value alphabet.
 static bool is_value_char(char c) {
   return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == '-' || c == '.';
 }

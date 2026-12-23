@@ -114,14 +114,22 @@
 
 #define KISS_FIRMWARE_VERSION 2
 
+/// Apply a new frequency in MHz, bandwidth in kHz, SF and CR.
 typedef void (*SetRadioCallback)(float freq, float bw, uint8_t sf, uint8_t cr);
+/// Apply requested LoRa transmit power in dBm.
 typedef void (*SetTxPowerCallback)(uint8_t power);
+/// Read current RSSI in dBm.
 typedef float (*GetCurrentRssiCallback)();
+/// Read received, sent and error packet counters.
 typedef void (*GetStatsCallback)(uint32_t* rx, uint32_t* tx, uint32_t* errors);
+/// Apply a boosted RX gain request and report support.
 typedef bool (*SetRxBoostedGainCallback)(bool enable);
+/// Read the applied boosted RX gain request.
 typedef bool (*GetRxBoostedGainCallback)();
+/// Deliver completed radio reception before a receiver restart.
 typedef void (*PollRxCallback)();
 
+/// Saved KISS radio parameters, with frequency and bandwidth in hertz.
 struct RadioConfig {
   uint32_t freq_hz;
   uint32_t bw_hz;
@@ -130,19 +138,22 @@ struct RadioConfig {
   uint8_t tx_power;
 };
 
+/// Kind of queued front-end module request.
 enum FemOpKind : uint8_t {
   FEM_OP_SET,
   FEM_OP_GET,
   FEM_OP_ERROR
 };
 
+/// One ordered front-end module operation or deferred reply.
 struct FemOp {
   FemOpKind kind;
   uint8_t apply_mask;  // FEM_OP_SET
-  uint8_t value_mask;  // FEM_OP_SET; error code for FEM_OP_ERROR
+  uint8_t value_mask;  // FEM_OP_SET value or FEM_OP_ERROR code.
   bool applied;        // FEM_OP_SET: hardware changed, reply still to be queued
 };
 
+/// KISS transmit scheduling and completion states.
 enum TxState {
   TX_IDLE,
   TX_WAIT_CLEAR,
@@ -152,6 +163,7 @@ enum TxState {
   TX_DONE_PENDING
 };
 
+/// KISS framing, host commands and permission-gated raw radio service.
 class KissModem {
   Stream& _serial;
   mesh::LocalIdentity& _identity;
@@ -191,9 +203,12 @@ class KissModem {
   bool _grantMayPersist = false;
   bool _offReplyPending = false;
   uint8_t _offError = 0;
+  /// Queue a completed Off result or retain it until output space returns.
   void sendOffResult();
   uint8_t (*_permission)(const RadioConfig&, bool) = nullptr;
+  /// Revoke any old profile grant before changing radio settings.
   bool revokeForChange();
+  /// Fail a queued transmission that has not reached the radio.
   void cancelWaitingTx();
   bool _signal_report_enabled;
   uint16_t _agc_reset_interval_sec;
@@ -212,91 +227,158 @@ class KissModem {
   uint8_t _tx_done_result;
   uint8_t _tx_hw_payload[KISS_HW_MAX_PAYLOAD_SIZE];
 
+  /// Append one KISS-escaped byte. Returns zero if dest is full.
   static uint16_t appendEscapedByte(uint8_t* dest, uint16_t idx, uint16_t max_len, uint8_t b);
+  /// Encode a complete bounded KISS frame. Returns zero on overflow.
   static uint16_t encodeFrame(uint8_t type, const uint8_t* data, uint16_t len, uint8_t* dest, uint16_t max_len);
+  /// Discard all queued host output and pending completion notices.
   void resetOutputQueue();
+  /// Remove the fully sent output frame at the queue head.
   void popTxFrame();
+  /// Write queued output until the stream reports backpressure.
   bool tryFlushFrames();
+  /// Queue an encoded host frame. Returns false when full or invalid.
   bool queueFrame(uint8_t type, const uint8_t* data, uint16_t len, bool mark_busy_error = true);
+  /// Emit one deferred busy error when queue space returns.
   bool queuePendingBusyError();
+  /// Queue a SetHardware response with its subcommand prefix.
   bool queueHardwareFrame(uint8_t sub_cmd, const uint8_t* data, uint16_t len, bool mark_busy_error);
+  /// Emit a deferred transmit-complete notice.
   bool queuePendingTxDone();
+  /// Store transmit result until a host notice can be queued.
   void setTxDonePending(uint8_t result);
+  /// Queue a hardware response and mark output congestion.
   bool writeHardwareFrame(uint8_t sub_cmd, const uint8_t* data, uint16_t len);
+  /// Queue a hardware error response code.
   void writeHardwareError(uint8_t error_code);
+  /// Dispatch one fully decoded host frame.
   void processFrame();
+  /// Dispatch a SetHardware subcommand and its payload.
   void handleHardwareCommand(uint8_t sub_cmd, const uint8_t* data, uint16_t len);
+  /// Advance CSMA, delay, radio send and completion states.
   void processTx();
+  /// Perform a scheduled AGC reset when the receiver is idle.
   void maybeResetAgc();
+  /// Read one supported front-end gain bit into enabled.
   bool queryFemGain(uint8_t bit, bool* enabled);
+  /// Apply one supported front-end gain bit.
   bool setFemGain(uint8_t bit, bool enable);
+  /// Read supported and enabled front-end gain masks.
   void readFemState(uint8_t* caps, uint8_t* values);
+  /// Queue the oldest front-end operation response.
   bool queueFemReply();
+  /// Apply the selected front-end gain mask.
   void applyFemState(uint8_t apply_mask, uint8_t value_mask);
+  /// Append one ordered front-end operation if space remains.
   void enqueueFemOp(FemOpKind kind, uint8_t apply_mask, uint8_t value_mask);
+  /// Apply and acknowledge queued front-end operations.
   void processFemOps();
 
+  /// Reply with the device public identity.
   void handleGetIdentity();
+  /// Reply with requested random bytes within the protocol limit.
   void handleGetRandom(const uint8_t* data, uint16_t len);
+  /// Verify a host-supplied signature and reply with the result.
   void handleVerifySignature(const uint8_t* data, uint16_t len);
+  /// Sign host data with the local identity and reply.
   void handleSignData(const uint8_t* data, uint16_t len);
+  /// Encrypt host data using a derived shared secret.
   void handleEncryptData(const uint8_t* data, uint16_t len);
+  /// Authenticate and decrypt host data.
   void handleDecryptData(const uint8_t* data, uint16_t len);
+  /// Derive a shared secret for a host-supplied peer key.
   void handleKeyExchange(const uint8_t* data, uint16_t len);
+  /// Hash host data and reply with the digest.
   void handleHash(const uint8_t* data, uint16_t len);
+  /// Validate and apply a requested radio profile.
   void handleSetRadio(const uint8_t* data, uint16_t len);
+  /// Apply a requested transmit power.
   void handleSetTxPower(const uint8_t* data, uint16_t len);
+  /// Reply with the current radio profile.
   void handleGetRadio();
+  /// Reply with requested transmit power.
   void handleGetTxPower();
+  /// Reply with the KISS protocol version.
   void handleGetVersion();
+  /// Reply with the current receive signal strength.
   void handleGetCurrentRssi();
+  /// Reply with channel activity state.
   void handleIsChannelBusy();
+  /// Reply with estimated airtime for a proposed frame.
   void handleGetAirtime(const uint8_t* data, uint16_t len);
+  /// Reply with current radio noise-floor estimate.
   void handleGetNoiseFloor();
+  /// Reply with radio packet counters.
   void handleGetStats();
+  /// Reply with board battery voltage.
   void handleGetBattery();
+  /// Echo a ping response.
   void handlePing();
+  /// Reply with requested sensor data.
   void handleGetSensors(const uint8_t* data, uint16_t len);
+  /// Reply with MCU temperature when available.
   void handleGetMCUTemp();
+  /// Request a board reboot after the host command.
   void handleReboot();
+  /// Reply with the configured device name.
   void handleGetDeviceName();
+  /// Enable or disable per-packet receive metadata.
   void handleSetSignalReport(const uint8_t* data, uint16_t len);
+  /// Reply with the receive-metadata setting.
   void handleGetSignalReport();
+  /// Reply with supported hardware capability bits.
   void handleGetCapabilities();
+  /// Set the AGC reset interval in seconds.
   void handleSetAgcResetInterval(const uint8_t* data, uint16_t len);
+  /// Reply with the AGC reset interval in seconds.
   void handleGetAgcResetInterval();
+  /// Queue a front-end gain change.
   void handleSetFemState(const uint8_t* data, uint16_t len);
+  /// Queue a front-end gain readback.
   void handleGetFemState();
+  /// Apply receiver boosted-gain request if supported.
   void handleSetRxBoostedGain(const uint8_t* data, uint16_t len);
+  /// Reply with receiver boosted-gain state.
   void handleGetRxBoostedGain();
 
 public:
+  /// Borrow the stream, identity, radio, board, sensors and random source.
   KissModem(Stream& serial, mesh::LocalIdentity& identity, mesh::RNG& rng,
             mesh::Radio& radio, mesh::MainBoard& board, SensorManager& sensors);
 
+  /// Reset host framing, output and transmit state after setup.
   void begin();
+  /// Process bounded host input, output and scheduled transmit work.
   void loop();
 
+  /// Bind current radio configuration to the permission callback.
   void setProvisioning(const RadioConfig& initial, uint8_t (*callback)(const RadioConfig&, bool), bool storedGrant) {
     _grantMayPersist = storedGrant;
     _config = initial;
     _permission = callback;
   }
+  /// Register an applied-radio callback.
   void setRadioCallback(SetRadioCallback cb) { _setRadioCallback = cb; }
+  /// Register an applied-power callback.
   void setTxPowerCallback(SetTxPowerCallback cb) { _setTxPowerCallback = cb; }
+  /// Register a current-RSSI callback.
   void setGetCurrentRssiCallback(GetCurrentRssiCallback cb) { _getCurrentRssiCallback = cb; }
+  /// Register a radio-counter callback.
   void setGetStatsCallback(GetStatsCallback cb) { _getStatsCallback = cb; }
-  // Only register these when the radio supports boosted RX gain; they define the capability.
-  // Delivers any completed RX packet to the host; called before settings that restart the receiver.
+  /// Register RX draining before receiver-affecting settings.
   void setPollRxCallback(PollRxCallback cb) { _pollRxCallback = cb; }
+  /// Register boosted-gain callbacks only on supporting radios.
   void setRxBoostedGainCallbacks(SetRxBoostedGainCallback set_cb, GetRxBoostedGainCallback get_cb) {
     _setRxBoostedGainCallback = set_cb;
     _getRxBoostedGainCallback = get_cb;
   }
 
+  /// Queue received RF bytes and optional signal metadata for the host.
   void onPacketReceived(int8_t snr, int8_t rssi, const uint8_t* packet, uint16_t len);
+  /// Return whether a transmit operation is scheduled or completing.
   bool isTxBusy() const { return _tx_state != TX_IDLE; }
-  /** True only when radio is actually transmitting; use to skip recvRaw in main loop. */
+  /// Return whether the driver is sending. The main loop avoids RX polling.
   bool isActuallyTransmitting() const { return _tx_state == TX_SENDING; }
+  /// Return whether host responses or notices await output space.
   bool isHostOutputBackedUp() const { return _offReplyPending || _tx_frame_count > 0 || _tx_busy_error_pending || _tx_done_pending; }
 };

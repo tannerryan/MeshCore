@@ -5,7 +5,7 @@
 #include <math.h>
 
 #ifndef FIRMWARE_VERSION
-#define FIRMWARE_VERSION "1.0.0"
+#define FIRMWARE_VERSION "v1.0.0"
 #endif
 #ifndef FIRMWARE_BUILD_DATE
 #define FIRMWARE_BUILD_DATE "unknown"
@@ -49,80 +49,97 @@ namespace mesh {
 #define  BD_STARTUP_NORMAL     0  // getStartupReason() codes
 #define  BD_STARTUP_RX_PACKET  1
 
+/// Board services used by radio, command and power-management code.
 class MainBoard {
 public:
+  /// Return measured battery voltage in millivolts.
   virtual uint16_t getBattMilliVolts() = 0;
+  /// Return MCU temperature in degrees Celsius, or NAN if unavailable.
   virtual float getMCUTemperature() { return NAN; }
+  /// Apply an ADC scale factor. Returns false when the board does not support it.
   virtual bool setAdcMultiplier(float multiplier) { return false; };
+  /// Return the current ADC scale factor, or zero if unsupported.
   virtual float getAdcMultiplier() const { return 0.0f; }
+  /// Return a board-owned, persistent manufacturer name string.
   virtual const char* getManufacturerName() const = 0;
+  /// Prepare board peripherals immediately before radio transmission.
   virtual void onBeforeTransmit() { }
+  /// Restore board peripherals after radio transmission.
   virtual void onAfterTransmit() { }
+  /// Restart the device.
   virtual void reboot() = 0;
+  /// Shut down board power where supported.
   virtual void powerOff() { /* no op */ }
-  // Called by example setup() functions to signal that boot is complete.
-  // Boards may override to stop a boot-indicator LED sequence or similar.
-  // Default no-op: boards that don't care need not implement anything.
+  /// Mark setup complete, allowing boards to stop boot indicators.
   virtual void onBootComplete() { /* no op */ }
-  virtual uint32_t getIRQGpio() { return -1; } // not supported. Returns DIO1 (SX1262) and DIO0 (SX127x)
+  /// Return radio DIO GPIO, or UINT32_MAX when unavailable.
+  virtual uint32_t getIRQGpio() { return -1; }
+  /// Sleep for secs seconds where the board supports low-power sleep.
   virtual void sleep(uint32_t secs)  { /* no op */ }
+  /// Read the board GPIO value mask, or zero if unsupported.
   virtual uint32_t getGpio() { return 0; }
+  /// Write a board GPIO value mask where supported.
   virtual void setGpio(uint32_t values) {}
+  /// Return a BD_STARTUP code.
   virtual uint8_t getStartupReason() const = 0;
+  /// Write the bootloader version to version. Returns false if unavailable.
   virtual bool getBootloaderVersion(char* version, size_t max_len) { return false; }
+  /// Start a board-supported OTA update and write a reply. Returns false if unsupported.
   virtual bool startOTAUpdate(const char* id, char reply[]) { return false; }
 
-  // Power management interface (boards with power management override these)
+  /// Return whether the board power manager is initialized.
   virtual bool isPwrMgtInitialised() const { return false; }
+  /// Return whether an external power source is detected.
   virtual bool isExternalPowered() { return false; }
-  // True while a board can identify an active battery-charging source.
+  /// Return whether a battery-charging source is active.
   virtual bool isChargerActive() { return false; }
 
-  // Optional, source-specific power detection. Boards that can distinguish a USB
-  // supply from a solar charger override these; defaults keep every other board
-  // unaffected (the generic CLI prints "n/a" when a capability is absent).
+  /// Return whether USB power detection is supported.
   virtual bool hasUsbPowerDetect() const { return false; }
+  /// Return whether USB power is present, if detectable.
   virtual bool isUsbPowered() { return false; }
+  /// Return whether solar charger detection is supported.
   virtual bool hasSolarChargerDetect() const { return false; }
+  /// Return whether the solar charger is active, if detectable.
   virtual bool isSolarChargerActive() { return false; }
+  /// Return the voltage at boot in millivolts, or zero if unavailable.
   virtual uint16_t getBootVoltage() { return 0; }
+  /// Return whether LPComp wake is supported.
   virtual bool getWakeLpcompSupported() const { return false; }
+  /// Return a board-specific reset reason code, or zero if unavailable.
   virtual uint32_t getResetReason() const { return 0; }
+  /// Return a board-owned description of a reset reason.
   virtual const char* getResetReasonString(uint32_t reason) { return "Not available"; }
+  /// Return a board-specific shutdown reason code, or zero if unavailable.
   virtual uint8_t getShutdownReason() const { return 0; }
+  /// Return a board-owned description of a shutdown reason.
   virtual const char* getShutdownReasonString(uint8_t reason) { return "Not available"; }
 
+  /// Handle a board command and write reply when recognized.
   virtual bool handleCommand(const char* command, uint32_t sender_timestamp, char* reply) { return false; }
 
-  // Called from the example main loops. Lets a board feed its watchdog and
-  // run periodic housekeeping. Default no-op.
+  /// Service board housekeeping, including a watchdog where implemented.
   virtual void loop() { /* no op */ }
 };
 
-/**
- * An abstraction of the device's Realtime Clock.
-*/
+/// Device clock providing Unix time in seconds.
 class RTCClock {
   uint32_t last_unique;
 protected:
+  /// Initialize the unique-time sequence.
   RTCClock() { last_unique = 0; }
 
 public:
-  /**
-   * \returns  the current time. in UNIX epoch seconds.
-  */
+  /// Return current Unix epoch time in seconds.
   virtual uint32_t getCurrentTime() = 0;
 
-  /**
-   * \param time  current time in UNIX epoch seconds.
-  */
+  /// Set current Unix epoch time in seconds.
   virtual void setCurrentTime(uint32_t time) = 0;
 
-  /**
-   * override in classes that need to periodically update internal state
-   */
+  /// Advance clock-specific state, if needed.
   virtual void tick() { /* no op */}
 
+  /// Return a strictly increasing second value, even after a clock correction.
   uint32_t getCurrentTimeUnique() {
     uint32_t t = getCurrentTime();
     if (t <= last_unique) {

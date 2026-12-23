@@ -6,83 +6,60 @@
 
 namespace mesh {
 
+/// Caller-provided source of random bytes.
 class RNG {
 public:
+  /// Fill sz bytes of the caller-owned destination.
   virtual void random(uint8_t* dest, size_t sz) = 0;
 
-  /**
-   * \returns  random number between _min (inclusive) and _max (exclusive)
-   */
+  /// Return a value in [_min, _max). Requires _max > _min.
   uint32_t nextInt(uint32_t _min, uint32_t _max);
 };
 
+/// Hashing, packet cryptography and text conversion helpers.
 class Utils {
 public:
-  /**
-   * \brief  calculates the SHA256 hash of 'msg', storing in 'hash' and truncating the hash to 'hash_len' bytes.
-  */
+  /// Hash msg_len bytes and write the first hash_len SHA-256 bytes to hash.
   static void sha256(uint8_t *hash, size_t hash_len, const uint8_t* msg, int msg_len);
 
-  /**
-   * \brief  calculates the SHA256 hash of two fragments, 'frag1' and 'frag2' (in that order), storing in 'hash' and truncating.
-  */
+  /// Hash two fragments in order and write hash_len SHA-256 bytes.
   static void sha256(uint8_t *hash, size_t hash_len, const uint8_t* frag1, int frag1_len, const uint8_t* frag2, int frag2_len);
 
-  /**
-   * \brief  Encrypts the 'src' bytes using AES128 cipher, using 'shared_secret' as key, with key length fixed at CIPHER_KEY_SIZE.
-   *         Final block is padded with zero bytes before encrypt. Result stored in 'dest'.
-   * \returns  The length in bytes put into 'dest'. (rounded up to block size)
-  */
+  /// Encrypt src_len bytes in AES-128 blocks with zero padding on the final block.
+  /// The caller supplies CIPHER_KEY_SIZE key bytes and space for the padded output.
+  /// Return the ciphertext length in bytes.
   static int encrypt(const uint8_t* shared_secret, uint8_t* dest, const uint8_t* src, int src_len);
 
-  /**
-   * \brief  Decrypt the 'src' bytes using AES128 cipher, using 'shared_secret' as key, with key length fixed at CIPHER_KEY_SIZE.
-   *         'src_len' should be multiple of block size, as returned by 'encrypt()'.
-   * \returns  The length in bytes put into 'dest'. (dest may contain trailing zero bytes in final block)
-  */
+  /// Decrypt block-aligned ciphertext into a caller-owned buffer.
+  /// The returned byte count includes any trailing zero padding.
   static int decrypt(const uint8_t* shared_secret, uint8_t* dest, const uint8_t* src, int src_len);
 
-  /**
-   * \brief  encrypts bytes in src, then calculates MAC on ciphertext, inserting into leading bytes of 'dest'.
-   * \returns  total length of bytes in 'dest' (MAC + ciphertext)
-  */
+  /// Write a leading CIPHER_MAC_SIZE-byte MAC followed by padded ciphertext.
+  /// The caller supplies room for both. Returns the total output length in bytes.
   static int encryptThenMAC(const uint8_t* shared_secret, uint8_t* dest, const uint8_t* src, int src_len);
 
-  /**
-   * \brief  checks the MAC (in leading bytes of 'src'), then if valid, decrypts remaining bytes in src.
-   * \returns  zero if MAC is invalid or ciphertext is not block-aligned, otherwise the length of decrypted bytes in 'dest'
-  */
+  /// Check the leading MAC before decrypting into dest.
+  /// Return zero for invalid MAC or length. Otherwise return decrypted bytes.
   static int MACThenDecrypt(const uint8_t* shared_secret, uint8_t* dest, const uint8_t* src, int src_len);
 
-  /**
-   * \brief  converts 'src' bytes with given length to Hex representation, and null terminates.
-  */
+  /// Write uppercase hex plus a terminator to a buffer of at least 2 * len + 1 bytes.
   static void toHex(char* dest, const uint8_t* src, size_t len);
 
-  /**
-   * \brief  converts 'src_hex' hexadecimal string (should be null term) back to raw bytes, storing in 'dest'.
-   * \param dest_size   must be exactly the expected size in bytes.
-   * \returns  true if successful
-  */
+  /// Decode exactly 2 * dest_size characters into dest.
+  /// Return false for length mismatch. This helper does not reject non-hex characters.
   static bool fromHex(uint8_t* dest, int dest_size, const char *src_hex);
 
-  /**
-   * \brief  Prints the hexadecimal representation of 'src' bytes of given length, to Stream 's'.
-  */
+  /// Print len bytes as uppercase hex to the caller-owned stream.
   static void printHex(Stream& s, const uint8_t* src, size_t len);
 
-  /**
-   * \brief  parse 'text' into parts separated by 'separator' char.
-   * \param  text  the text to parse (note is MODIFIED!)
-   * \param  parts  destination array to store pointers to starts of parse parts
-   * \param  max_num  max elements to store in 'parts' array
-   * \param  separator  the separator character
-   * \returns  the number of parts parsed (in 'parts')
-   */
+  /// Split mutable text in place and store up to max_num pointers into it.
+  /// Return the stored part count. Pointers remain valid only while text does.
   static int parseTextParts(char* text, const char* parts[], int max_num, char separator=',');
 
+  /// Return whether c is an ASCII hexadecimal digit.
   static bool isHexChar(char c);
 
+  /// Return whether every byte in buf is zero.
   static bool isZeroes(const uint8_t* buf, size_t len);
 };
 

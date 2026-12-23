@@ -3,7 +3,7 @@
 #include <limits.h>
 #include <openssl/evp.h>
 
-// Adapt the host encoder to the ESP SDK's signature for the standalone fixture.
+/// Encode bytes with OpenSSL using the ESP SDK function signature.
 inline int mbedtls_base64_encode(unsigned char* out, size_t capacity, size_t* written,
                                  const unsigned char* input, size_t length) {
   if (length > INT_MAX / 4 || 4 * ((length + 2) / 3) >= capacity) return -1;

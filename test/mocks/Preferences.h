@@ -6,19 +6,23 @@
 #include <unordered_map>
 #include <vector>
 
+/// In-memory NVS preference store for host tests.
 class Preferences {
 public:
+  /// Select an in-memory namespace and its read or write mode.
   bool begin(const char* name, bool readOnly = false) {
     namespaceName = name;
     writable = !readOnly;
     return writable || storage.count(namespaceName);
   }
 
+  /// Return the stored byte count for a preference key.
   size_t getBytesLength(const char* key) {
     const auto* bytes = find(key);
     return bytes ? bytes->size() : 0;
   }
 
+  /// Copy a saved preference value within caller capacity.
   size_t getBytes(const char* key, void* value, size_t capacity) {
     const auto* bytes = find(key);
     if (!bytes || bytes->empty() || bytes->size() > capacity) return 0;
@@ -26,6 +30,7 @@ public:
     return bytes->size();
   }
 
+  /// Store a preference value in memory and return its byte count.
   size_t putBytes(const char* key, const void* value, size_t size) {
     if (!writable) return 0;
     const auto* bytes = static_cast<const char*>(value);
@@ -33,9 +38,11 @@ public:
     return size;
   }
 
+  /// Clear retained host test state.
   static void clear() { storage.clear(); }
 
 private:
+  /// Find a stored fixture record by key.
   const std::vector<char>* find(const char* key) const {
     const auto space = storage.find(namespaceName);
     if (space == storage.end()) return nullptr;

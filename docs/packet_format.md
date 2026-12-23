@@ -1,6 +1,8 @@
 # MeshCore radio packets
 
-Read fields in order. The maximum radio frame is 255 bytes. See [payload layouts](payloads.md) for the body and [companion frames](companion_protocol.md) for the client interface.
+Read fields in order. The maximum radio frame is 255 bytes. See
+[payload layouts](payloads.md) for the body and
+[companion frames](companion_protocol.md) for the client interface.
 
 | Field | Bytes | Encoding |
 | --- | --- | --- |
@@ -21,7 +23,10 @@ Version 1 uses version bits `00`. Other versions are reserved.
 | `10` | Direct | Absent |
 | `11` | Transport direct | Present |
 
-Allow up to 63 one-byte, 32 two-byte or 21 three-byte hashes. Width code `11` is reserved. For example, `0x45` means five two-byte hashes. [Trace packets](payloads.md#trace-and-discovery) carry signal readings in the path.
+Allow up to 63 one-byte, 32 two-byte or 21 three-byte hashes. Width code `11` is
+reserved. For example, `0x45` means five two-byte hashes.
+[Trace packets](payloads.md#trace-and-discovery) carry signal readings in the
+path.
 
 ## Payload types
 

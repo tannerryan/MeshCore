@@ -150,6 +150,10 @@ class FirmwareArtifactsTest(unittest.TestCase):
                 path = sdk / binary
                 path.parent.mkdir(exist_ok=True, parents=True)
                 path.write_bytes(b"archive")
+        if board == "rak4631":
+            license_path = sdk / firmware.NRF_CRYPTO / "nrf_cc310/license.txt"
+            license_path.parent.mkdir(exist_ok=True, parents=True)
+            license_path.write_bytes(b"ARM Object Code and Header Files License\nRedistribution and use\n")
         with ZipFile(self.scratch / f"{stem}-notices.zip", "w") as archive:
             for name in ("LICENSE", firmware.MESHCORE_MIT):
                 archive.writestr(f"MeshCore/{name}", Path(name).read_bytes())
@@ -157,14 +161,38 @@ class FirmwareArtifactsTest(unittest.TestCase):
             if board == "rak4631":
                 members = ("framework/framework-arduinoadafruitnrf52/LICENSE",
                            "library/Arduino_LPS22HB/LICENSE.txt", "library/Arduino_LPS22HB/SOURCE-NOTICES.txt",
-                           "library/MicroNMEA/LICENSE", "MeshCore/variants/rak4631/SOURCE-NOTICES.txt")
+                           "library/MicroNMEA/LICENSE", "MeshCore/variants/rak4631/SOURCE-NOTICES.txt",
+                           "MeshCore/boards/nrf52840_s140_v6-NOTICE",
+                           "MeshCore/boards/nrf52840_s140_v6.ld",
+                           "MeshCore/boards/nrf52840_s140_v6_extrafs.ld",
+                           "MeshCore/bin/uf2conv/LICENSE.txt",
+                           "MeshCore/src/helpers/sensors/RAK12035-Ingo-LICENSE.txt",
+                           "MeshCore/src/helpers/sensors/RAK12035-RAKwireless-LICENSE.txt",
+                           "MeshCore/src/helpers/sensors/SOURCE-NOTICES.txt",
+                           "framework/TinyUSB/SOURCE-NOTICES.txt",
+                           "framework/Bluefruit52Lib/SOURCE-NOTICES.txt")
+                components.extend(({"type": "library", "name": "RAK12035 soil driver", "properties": []},
+                                   {"type": "application", "name": "Microsoft UF2 converter", "properties": []},
+                                   {"type": "library", "name": "Adafruit TinyUSB Library", "properties": []},
+                                   {"type": "library", "name": "Adafruit Bluefruit nRF52 Libraries",
+                                    "properties": []},
+                                   {"type": "library", "name": "Newlib", "version": "4.4.0",
+                                    "properties": []},
+                                   {"type": "library", "name": "Libgloss", "version": "4.4.0",
+                                    "properties": []}))
             else:
                 members = ("framework/framework-arduinoespressif32/LICENSE.md", "framework/ESP-IDF/LICENSE",
                            "library/ESP32-CH390/LICENSE", "library/ESP32-CH390/NOTICE")
                 archive.writestr(f"MeshCore/{firmware.CH390_PATCH}", Path(firmware.CH390_PATCH).read_bytes())
+                archive.writestr("MeshCore/variants/thinknode_m7/ch390-startup-NOTICE", "patch terms")
                 components.append({"type": "library", "name": "ESP32-CH390", "properties": []})
+                components.extend(({"type": "library", "name": "TLSF", "properties": []},
+                                   {"type": "library", "name": "SPIFFS", "properties": []},
+                                   {"type": "library", "name": "wpa_supplicant", "properties": []}))
             for member in members:
                 archive.writestr(member, "terms")
+            archive.writestr("library/CayenneLPP/SOURCE-NOTICES.txt", "Copyright The Things Network")
+            components.append({"type": "library", "name": "CayenneLPP", "properties": []})
         for part in components:
             part["properties"].append({"name": "meshcore:linked", "value": "true"})
         inventory = {
@@ -180,18 +208,24 @@ class FirmwareArtifactsTest(unittest.TestCase):
 
     def test_link_evidence_ignores_undefined_and_non_text_symbols(self):
         symbols = ("00100000 T xTaskGetTickCount\n00010001 t cJSON_Delete\n"
-                   "00010002 B lwip_socket\n         U http_parser_parse_url")
+                   "00010002 B lwip_socket\n         U http_parser_parse_url\n"
+                   "00010003 T ble_hs_conn_addrs\n00010004 T tlsf_add_pool\n"
+                   "00010005 T SPIFFS_mount\n00010006 T aes_unwrap\n"
+                   "00010007 T _ZN10CayenneLPP5resetEv\n"
+                   "00010008 T tu_fifo_clear\n00010009 T _ZN13BLEConnection6bondedEv")
         with patch.object(firmware, "installed_package", return_value=self.scratch), \
                 patch.object(firmware, "captured", return_value=symbols):
             versions = {"toolchain-xtensa-esp-elf": "1", "toolchain-gccarmnoneeabi": "2"}
             self.assertEqual(firmware.linked_libraries(self.scratch, versions, "thinknode_m7", "app"),
-                             {"FreeRTOS", "cJSON"})
+                             {"FreeRTOS", "cJSON", "NimBLE", "TLSF", "SPIFFS",
+                              "wpa_supplicant", "CayenneLPP", "Adafruit TinyUSB Library",
+                              "Adafruit Bluefruit nRF52 Libraries"})
             with self.assertRaisesRegex(ValueError, "SDK symbols"):
                 firmware.linked_libraries(self.scratch, versions, "rak4631", "app")
 
     def test_sdk_notices_require_members_and_matching_inventory(self):
         for board, target in (("rak4631", "RAK_4631_repeater"), ("thinknode_m7", "ThinkNode_M7_observer")):
-            self.sdk_fixture(board, target, "fw", "commit", "1")
+            inventory = self.sdk_fixture(board, target, "fw", "commit", "1")
             args = (self.scratch, "fw", target, "1", "commit")
             firmware.validate_inventory(*args)
             file = self.scratch / "fw-notices.zip"
@@ -214,6 +248,44 @@ class FirmwareArtifactsTest(unittest.TestCase):
                     archive.writestr(name, data + b"changed" if "/FreeRTOS/" in name else data)
             with self.assertRaisesRegex(ValueError, "FreeRTOS"):
                 firmware.validate_inventory(*args)
+            if board == "rak4631":
+                with ZipFile(file, "w") as archive:
+                    for name, data in contents.items():
+                        archive.writestr(name, data + b"changed" if name.endswith("CC310/license.txt") else data)
+                with self.assertRaisesRegex(ValueError, "ARM CryptoCell"):
+                    firmware.validate_inventory(*args)
+            with ZipFile(file, "w") as archive:
+                for name, data in contents.items():
+                    archive.writestr(name, data)
+            required_parts = (("RAK12035 soil driver", "Microsoft UF2 converter",
+                               "Adafruit TinyUSB Library", "Adafruit Bluefruit nRF52 Libraries",
+                               "CayenneLPP")
+                              if board == "rak4631" else
+                              ("TLSF", "SPIFFS", "wpa_supplicant", "CayenneLPP"))
+            for omitted in required_parts:
+                with self.subTest(board=board, component=omitted):
+                    remaining = [part for part in inventory["components"] if part["name"] != omitted]
+                    firmware.write_json(self.scratch / "fw.cdx.json",
+                                        {**inventory, "components": remaining})
+                    with self.assertRaisesRegex(ValueError, "inventory|component"):
+                        firmware.validate_inventory(*args)
+            firmware.write_json(self.scratch / "fw.cdx.json", inventory)
+
+    def test_each_m7_companion_requires_linked_nimble_inventory(self):
+        for role in ("companion_radio_ble", "companion_radio_usb",
+                     "companion_radio_wifi", "companion_radio_ethernet"):
+            target = f"ThinkNode_M7_{role}"
+            with self.subTest(target=target):
+                inventory = self.sdk_fixture("thinknode_m7", target, "fw", "commit", "1")
+                inventory["components"].append({"type": "library", "name": "NimBLE",
+                                                "properties": [{"name": "meshcore:linked", "value": "true"}]})
+                firmware.write_json(self.scratch / "fw.cdx.json", inventory)
+                args = (self.scratch, "fw", target, "1", "commit")
+                firmware.validate_inventory(*args)
+                inventory["components"].pop()
+                firmware.write_json(self.scratch / "fw.cdx.json", inventory)
+                with self.assertRaisesRegex(ValueError, "NimBLE"):
+                    firmware.validate_inventory(*args)
 
     def test_build_versions(self):
         commit = "0ec90837" + "a" * 32
@@ -280,6 +352,22 @@ class FirmwareArtifactsTest(unittest.TestCase):
             for image in files[:2]:
                 image.unlink()
             firmware.verify_release({target: "rak4631"}, tag, self.scratch, metadata_only=True)
+
+    def test_release_source_rejects_dirty_files_and_local_override(self):
+        with patch.object(firmware, "captured", return_value=" M README.md"):
+            with self.assertRaisesRegex(ValueError, "clean source"):
+                firmware.verify_clean_source(self.scratch)
+        with patch.object(firmware, "captured", return_value=""):
+            with patch.object(firmware.Path, "exists", return_value=True):
+                with self.assertRaisesRegex(ValueError, "clean source"):
+                    firmware.verify_clean_source(self.scratch)
+            firmware.verify_clean_source(self.scratch)
+
+    def test_release_source_excludes_downloaded_assets_only(self):
+        assets = Path.cwd() / "release-assets"
+        with patch.object(firmware, "captured", return_value="") as status:
+            firmware.verify_clean_source(assets)
+        self.assertEqual(status.call_args.args[-2:], (".", ":(exclude)release-assets/**"))
 
     def test_source_notices_preserve_terms_without_implementation(self):
         root = self.scratch / "src"

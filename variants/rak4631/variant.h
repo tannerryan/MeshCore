@@ -14,6 +14,8 @@
   You should have received a copy of the GNU Lesser General Public
   License along with this library; if not, write to the Free Software
   Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+
+  MeshCore modified the board pin and power configuration in 2026.
 */
 
 #ifndef _VARIANT_RAK4630_
@@ -25,7 +27,6 @@
 #define VARIANT_MCK (64000000ul)
 
 #define USE_LFXO // Board uses 32khz crystal for LF
-// define USE_LFRC    // Board uses RC for LF
 
 /*----------------------------------------------------------------------------
  *        Headers
@@ -59,7 +60,6 @@ extern "C"
 	static const uint8_t WB_SPI_MISO = 29; // IO_SLOT
 	static const uint8_t WB_SPI_MOSI = 30; // IO_SLOT
 
-// Number of pins defined in PinDescription array
 #define PINS_COUNT (48)
 #define NUM_DIGITAL_PINS (48)
 #define NUM_ANALOG_INPUTS (6)
@@ -75,18 +75,13 @@ extern "C"
 #define LED_GREEN PIN_LED1
 #define LED_BLUE PIN_LED2
 
-#define LED_STATE_ON 1 // State when LED is litted
-
-/*
- * Buttons
- */
-// RAK4631 has no buttons
+#define LED_STATE_ON 1  // Both LEDs are active high.
 
 /*
  * Analog pins
  */
-#define PIN_A0 (5)	//(3)
-#define PIN_A1 (31) //(4)
+#define PIN_A0 (5)
+#define PIN_A1 (31)
 #define PIN_A2 (28)
 #define PIN_A3 (29)
 #define PIN_A4 (30)
@@ -104,13 +99,9 @@ extern "C"
 	static const uint8_t A7 = PIN_A7;
 #define ADC_RESOLUTION 14
 
-// Power management boot protection threshold (millivolts)
-// Set to 0 to disable boot protection
-#define PWRMGT_VOLTAGE_BOOTLOCK 3300   // Won't boot below this voltage (mV)
-// LPCOMP wake configuration (voltage recovery from SYSTEMOFF)
-// AIN3 = P0.05 = PIN_A0 / PIN_VBAT_READ
-#define PWRMGT_LPCOMP_AIN 3
-#define PWRMGT_LPCOMP_REFSEL 4  // 5/8 VDD (~3.13-3.44V)
+#define PWRMGT_VOLTAGE_BOOTLOCK 3300  // Optional minimum boot voltage in millivolts. Zero disables this check.
+#define PWRMGT_LPCOMP_AIN 3  // Comparator channel for the battery divider on P0.05.
+#define PWRMGT_LPCOMP_REFSEL 4  // Comparator reference selection for five eighths of VDD.
 
 // Other pins
 #define PIN_AREF (2)
@@ -152,10 +143,10 @@ extern "C"
 #define  P_LORA_SCLK (43)
 #define  P_LORA_MISO (45)
 #define  P_LORA_MOSI (44)
-#define  SX126X_POWER_EN (37)
+#define  SX126X_POWER_EN (37)  // Enable the RF switch supply on P1.05.
 
 #define SX126X_DIO2_AS_RF_SWITCH  true
-#define SX126X_DIO3_TCXO_VOLTAGE   1.8
+#define SX126X_DIO3_TCXO_VOLTAGE   1.8  // TCXO voltage in volts supplied by SX1262 DIO3.
 
 /*
  * Wire Interfaces
@@ -168,18 +159,14 @@ extern "C"
 #define PIN_WIRE1_SDA (24)
 #define PIN_WIRE1_SCL (25)
 
-// QSPI Pins
-// QSPI occupied by GPIO's
-#define PIN_QSPI_SCK 3	// 19
-#define PIN_QSPI_CS 26	// 17
-#define PIN_QSPI_IO0 30 // 20
-#define PIN_QSPI_IO1 29 // 21
-#define PIN_QSPI_IO2 28 // 22
-#define PIN_QSPI_IO3 2	// 23
+#define PIN_QSPI_SCK 3
+#define PIN_QSPI_CS 26
+#define PIN_QSPI_IO0 30
+#define PIN_QSPI_IO1 29
+#define PIN_QSPI_IO2 28
+#define PIN_QSPI_IO3 2
 
-// On-board QSPI Flash
-// No onboard flash
-#define EXTERNAL_FLASH_DEVICES IS25LP080D
+#define EXTERNAL_FLASH_DEVICES IS25LP080D  // Device profile for optional external flash.
 #define EXTERNAL_FLASH_USE_QSPI
 
 #define PIN_GPS_1PPS      17  //GPS PPS pin
@@ -189,9 +176,5 @@ extern "C"
 #ifdef __cplusplus
 }
 #endif
-
-/*----------------------------------------------------------------------------
- *        Arduino objects - C++ only
- *----------------------------------------------------------------------------*/
 
 #endif

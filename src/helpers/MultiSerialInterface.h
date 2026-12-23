@@ -7,6 +7,7 @@
   #define MAX_INTERFACES 4
 #endif
 
+/// Type of a registered companion transport.
 enum class InterfaceType : uint8_t {
   NONE,
   Bluetooth,
@@ -16,14 +17,17 @@ enum class InterfaceType : uint8_t {
   HardwareSerial
 };
 
+/// Multiplex local transports while assigning one active command session.
 class MultiSerialInterface : public BaseSerialInterface {
 private:
 
+  /// Borrowed transport pointer and its connection type.
   struct RegisteredInterface {
     InterfaceType type = InterfaceType::NONE;
     BaseSerialInterface* instance = nullptr;
   };
 
+  /// Return whether a type requires explicit network opt-in.
   static bool network(InterfaceType type) {
     return type == InterfaceType::WiFi || type == InterfaceType::Ethernet;
   }
@@ -35,11 +39,13 @@ private:
   uint32_t _activeGeneration = 0;
   uint32_t _generation = 0;
 
+  /// Check that the active transport still owns the same live session.
   bool hasActiveSession() const {
     return _enabled && _active && _active->isEnabled() && _active->isConnected()
       && _active->connectionGeneration() == _activeGeneration;
   }
 
+  /// Forget active ownership and advance the public generation.
   void clearActiveSession() {
     if (!_active) return;
     _active = nullptr;
@@ -48,6 +54,7 @@ private:
   }
 
 public:
+  /// Register a borrowed interface in a free slot. Returns false when null or full.
   bool addInterface(InterfaceType type, BaseSerialInterface* iface) {
     // make sure an interface was provided
     if(iface == nullptr){
@@ -67,6 +74,7 @@ public:
     return false;
   }
 
+  /// Remove a registered interface and end its active session, if any.
   bool removeInterface(BaseSerialInterface* iface) {
     // make sure an interface was provided
     if(iface == nullptr){
@@ -86,6 +94,7 @@ public:
     return false;
   }
 
+  /// Enable registered Bluetooth transports.
   void enableBluetooth() {
     for(auto iface : _interfaces){
       if(iface.instance && iface.type == InterfaceType::Bluetooth){
@@ -94,6 +103,7 @@ public:
     }
   }
 
+  /// Disable registered Bluetooth transports.
   void disableBluetooth() {
     for(auto iface : _interfaces){
       if(iface.instance && iface.type == InterfaceType::Bluetooth){
@@ -102,6 +112,7 @@ public:
     }
   }
 
+  /// Return whether the first registered Bluetooth transport is enabled.
   bool isBluetoothEnabled() {
     for(auto iface : _interfaces){
       if(iface.instance && iface.type == InterfaceType::Bluetooth){
@@ -111,8 +122,10 @@ public:
     return false; 
   }
 
+  /// Return the network opt-in state.
   bool networkEnabled() const { return allowNetwork; }
 
+  /// Apply network opt-in to registered Wi-Fi and Ethernet transports.
   void setNetworkEnabled(bool on) {
     allowNetwork = on;
     for (auto iface : _interfaces) {
@@ -125,6 +138,7 @@ public:
     }
   }
 
+  /// Enable local transports and network transports when opted in.
   void enable() override {
     _enabled = true;
     for(auto iface : _interfaces){
@@ -134,7 +148,7 @@ public:
     }
   }
 
-  // disable all interfaces
+  /// Disable all transports and discard active session ownership.
   void disable() override {
     _enabled = false;
     clearActiveSession();
@@ -145,15 +159,19 @@ public:
     }
   }
 
+  /// Return the multiplexer enable state.
   bool isEnabled() const override { 
     return _enabled; 
   }
 
+  /// Return whether the active peer session remains connected.
   bool isConnected() const override { return hasActiveSession(); }
+  /// Return the generation of active-session ownership.
   uint32_t connectionGeneration() const override { return _generation; }
+  /// Return active transport type, or NONE without a live session.
   InterfaceType activeType() const { return hasActiveSession() ? _activeType : InterfaceType::NONE; }
 
-  // loop all interfaces
+  /// Service each transport and retire a disconnected active session.
   void loop() override {
     for(auto iface : _interfaces){
       if(iface.instance){
@@ -163,14 +181,17 @@ public:
     if (!hasActiveSession()) clearActiveSession();
   }
 
+  /// Return whether the active transport refuses another outgoing frame.
   bool isWriteBusy() const override {
     return hasActiveSession() && _active->isWriteBusy();
   }
 
+  /// Write only through the current live session.
   size_t writeFrame(const uint8_t src[], size_t len) override {
     return hasActiveSession() && len > 0 ? _active->writeFrame(src, len) : 0;
   }
 
+  /// Poll candidate transports and deliver a frame from the active session.
   size_t checkRecvFrame(uint8_t dest[]) override {
     if (!_enabled) return 0;
     if (!hasActiveSession()) clearActiveSession();

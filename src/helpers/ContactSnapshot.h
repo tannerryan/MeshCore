@@ -6,6 +6,7 @@
 
 namespace contact_snapshot {
 
+/// Returns the process-owned spare filesystem used for contact recovery.
 inline Adafruit_LittleFS& recovery() {
   static Adafruit_LittleFS fs;
   return fs;
@@ -13,7 +14,7 @@ inline Adafruit_LittleFS& recovery() {
 
 constexpr uint32_t Magic = 0x3154434d;
 
-// A trailing length detects a short write ending exactly between records.
+/// Checks record boundaries, capacity and the trailing length after a write.
 inline bool complete(File& file, bool terminal) {
   const size_t record = terminal ? 140 : 152;
   const size_t limit = terminal ? 100 : 350;
@@ -24,6 +25,7 @@ inline bool complete(File& file, bool terminal) {
          file.seek(n - 4) && file.read((uint8_t*)&length, 4) == 4 && length == n && file.seek(4);
 }
 
+/// Opens the current snapshot or backup and reports storage errors.
 inline File checkedOpen(FILESYSTEM* fs, const char* path) {
   char backup[64];
   if (!file_snapshot::suffixPath(backup, path, ".bak")) m1::storageError();
@@ -34,6 +36,7 @@ inline File checkedOpen(FILESYSTEM* fs, const char* path) {
   return file;
 }
 
+/// Opens a validated contact snapshot, including spare recovery when needed.
 inline File open(FILESYSTEM* fs, const char* path) {
   const bool terminal = !strcmp(path, "/contacts");
   File file = checkedOpen(fs, path);
@@ -45,6 +48,7 @@ inline File open(FILESYSTEM* fs, const char* path) {
   return file;
 }
 
+/// Copies and verifies a snapshot in spare storage before replacement.
 inline bool preserve(File& old, const char* path) {
   auto* spare = &recovery();
   if (!m1::mountSpare(*spare, true) || !file_snapshot::remove(spare, path)) return false;
@@ -69,6 +73,7 @@ inline bool preserve(File& old, const char* path) {
 }
 
 template <typename Writer, typename Validator = bool (*)(File&)>
+/// Saves a verified contact snapshot and updates its committed list marker.
 bool save(FILESYSTEM* fs, const char* path, Writer write, Validator validate = file_snapshot::acceptContents) {
   const bool terminal = !strcmp(path, "/contacts");
   File old = file_snapshot::open(fs, path);

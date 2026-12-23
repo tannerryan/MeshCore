@@ -4,13 +4,14 @@
 #include <helpers/SensorManager.h>
 #include <helpers/sensors/LocationProvider.h>
 
+/// Discover environmental sensors and collect permitted telemetry alongside optional GPS data.
 class EnvironmentSensorManager : public SensorManager {
 protected:
   static const int MAX_ACTIVE_SENSORS = 16;
 
-  // Query function pointer + sub-channel index (for multi-channel sensors like INA3221).
-  // Sub-channel is 0 for all single-output sensors.
+  /// Associate a telemetry callback with one output of a detected sensor.
   struct ActiveSensor {
+    /// Append readings for the selected sensor output to the assigned telemetry channel.
     void    (*query)(uint8_t channel, uint8_t sub_channel, CayenneLPP& telemetry);
     uint8_t   sub_channel;
   };
@@ -24,26 +25,40 @@ protected:
 
   #if ENV_INCLUDE_GPS
   LocationProvider* _location;
+  /// Request acquisition through the configured location provider.
   void start_gps();
+  /// Ask the location provider to stop acquisition.
   void stop_gps();
+  /// Run provider detection and retain its result for the GPS setting.
   void initBasicGPS();
   #endif
 
 public:
   #if ENV_INCLUDE_GPS
+  /// Borrow the location provider for detection, settings and telemetry.
   EnvironmentSensorManager(LocationProvider &location): _location(&location){};
+  /// Return the configured provider, even before detection succeeds.
   LocationProvider* getLocationProvider() { return _location; }
+  /// Report the result of the last GPS detection attempt.
   bool isGPSDetected() const override { return gps_detected; }
   #else
+  /// Create a sensor manager without a location provider.
   EnvironmentSensorManager(){};
   #endif
+  /// Probe configured I2C addresses and register active outputs in table order.
   bool begin() override;
+  /// Append only the location and environmental channels allowed by the requester.
   bool querySensors(uint8_t requester_permissions, CayenneLPP& telemetry) override;
   #if ENV_INCLUDE_GPS || defined(ENV_INCLUDE_BME680_BSEC)
+  /// Service active sensors and refresh the node position at the configured interval.
   void loop() override;
   #endif
+  /// Return the number of settings exposed by detected hardware.
   int getNumSettings() const override;
+  /// Return the setting name at this index or null if absent.
   const char* getSettingName(int i) const override;
+  /// Return the current setting as text or null if the index is unavailable.
   const char* getSettingValue(int i) const override;
+  /// Apply a GPS enable or update interval setting and report whether it was recognized.
   bool setSettingValue(const char* name, const char* value) override;
 };

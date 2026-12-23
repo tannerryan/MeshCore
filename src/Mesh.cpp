@@ -1,5 +1,4 @@
 #include "Mesh.h"
-//#include <Arduino.h>
 
 namespace mesh {
 
@@ -63,7 +62,7 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
         pkt->path[pkt->path_len++] = (int8_t) (pkt->getSNR()*4);
 
         uint32_t d = getDirectRetransmitDelay(pkt);
-        return ACTION_RETRANSMIT_DELAYED(5, d);  // schedule with priority 5 (for now), maybe make configurable?
+        return ACTION_RETRANSMIT_DELAYED(5, d);
       }
     }
     return ACTION_RELEASE;
@@ -291,7 +290,6 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
     case PAYLOAD_TYPE_RAW_CUSTOM: {
       if (pkt->isRouteDirect() && !_tables->checkAndMark(pkt)) {
         onRawDataRecv(pkt);
-        //action = routeRecvPacket(pkt);    don't flood route these (yet)
       }
       break;
     }
@@ -312,7 +310,6 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
             memcpy(&ack_crc, tmp.payload, 4);
 
             onAckRecv(&tmp, ack_crc);
-            //action = routeRecvPacket(&tmp);  // NOTE: currently not needed, as multipart ACKs not sent Flood
           }
         } else {
 
@@ -322,7 +319,7 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
 
     default:
       MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): unknown payload type, header: %d", getLogDateTime(), (int) pkt->header);
-      // Don't flood route unknown packet types!   action = routeRecvPacket(pkt);
+      // Unknown packet types are not forwarded.
       break;
   }
   return action;
@@ -713,7 +710,7 @@ void Mesh::sendDirect(Packet* packet, const uint8_t* path, uint8_t path_len, uin
     packet->payload_len += path_len;
 
     packet->path_len = 0;
-    pri = 5;   // maybe make this configurable
+    pri = 5;
   } else {
     packet->path_len = Packet::copyPath(packet->path, path, path_len);
     if (packet->getPayloadType() == PAYLOAD_TYPE_PATH) {

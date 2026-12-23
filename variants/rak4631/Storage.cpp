@@ -7,24 +7,29 @@
 #include <helpers/nrf52/FlashPages.h>
 #ifdef RAK_4631
 #include <helpers/SerialCommandReader.h>
+// Linker symbol at the application limit, checked before a recovery erase.
 extern "C" uint8_t __flash_arduino_end;
 #endif
 
 namespace m1 {
 namespace {
 FlashPages pages;
-flash_cache_t* hardware;
+flash_cache_t* hardware;  ///< BSP cache and flash callbacks captured during the first flush.
 StaticSemaphore_t mutexStorage;
 SemaphoreHandle_t mutex;
-bool resetPending;
+bool resetPending;  ///< Block stale writes between a live reset and reboot.
 
+/// Hold the shared flash mutex for one operation or flag update.
 struct Lock {
+  /// Wait for exclusive access to the shared cache.
   Lock() { xSemaphoreTake(mutex, portMAX_DELAY); }
+  /// Release the flash mutex when leaving the protected scope.
   ~Lock() { xSemaphoreGive(mutex); }
 };
 
-constexpr unsigned Block = 128;
+constexpr unsigned Block = 128;  ///< LittleFS block size in bytes, smaller than a hardware erase page.
 
+/// Read, program or erase part of one block. Reject writes during a pending reset.
 int transfer(const lfs_config* cfg, lfs_block_t block, lfs_off_t off,
              void* data, lfs_size_t length, bool write) {
   if (block >= cfg->block_count || off > Block || length > Block - off) return LFS_ERR_IO;
@@ -34,10 +39,12 @@ int transfer(const lfs_config* cfg, lfs_block_t block, lfs_off_t off,
   return pages.access(start + block * Block + off, data, length, write) ? 0 : LFS_ERR_IO;
 }
 
+/// Bind a LittleFS volume to a logical flash range and a pending format flag.
 struct Volume {
   lfs_config cfg{};
-  uint32_t flag;
+  uint32_t flag;  ///< Directory bit that records an unfinished format.
 
+  /// Map the byte range into LittleFS blocks backed by the shared page cache.
   Volume(uint32_t start, unsigned size, uint32_t pending) : flag(pending) {
     cfg.context = reinterpret_cast<void*>(uintptr_t(start));
     cfg.read_size = cfg.prog_size = cfg.block_size = cfg.lookahead = Block;
@@ -55,13 +62,13 @@ struct Volume {
     };
   }
 
+  /// Return true only if every mapped flash page reads as erased.
   bool empty() const {
     Lock lock;
     return pages.empty(reinterpret_cast<uintptr_t>(cfg.context), cfg.block_count * Block);
   }
 
-  // LittleFS 1.7 mounts on magic and version alone. Check the selected
-  // superblock's geometry before following any root pointers.
+  /// Mount and verify the geometry and root pointers before opening the root directory.
   bool probe(Adafruit_LittleFS& fs) {
     if (!fs.Adafruit_LittleFS::begin(&cfg)) return false;
     auto* lfs = fs._getFS();
@@ -84,12 +91,14 @@ struct Volume {
     return false;
   }
 
+  /// Format the volume, verify the new root and clear the pending flag on success.
   bool format(Adafruit_LittleFS& fs) {
     if (!fs.format() || !probe(fs)) return false;
     Lock lock;
     return pages.setFlags(pages.flags() & ~flag);
   }
 
+  /// Mount an existing volume, resume a pending format or initialize an allowed blank range.
   bool mount(Adafruit_LittleFS& fs, bool allowBlank) {
     const bool mounted = probe(fs);
     bool pending;
@@ -110,13 +119,12 @@ struct Volume {
   }
 };
 
-Volume primary(0xED000, 0x7000, FlashPages::Main);
-Volume extra(0xC8000, 0x25000, FlashPages::Secondary);
-Volume spare(0xB8000, 0x10000, FlashPages::Backup);
+Volume primary(0xED000, 0x7000, FlashPages::Main);  ///< Main settings and identity volume.
+Volume extra(0xC8000, 0x25000, FlashPages::Secondary);  ///< Secondary volume for companion contacts.
+Volume spare(0xB8000, 0x10000, FlashPages::Backup);  ///< Recovery volume for terminal data.
 }
 
-// Bind the pinned BSP's page buffer and SoftDevice erase/program callbacks
-// before the first mount. No SDK cache entry may bypass the page directory.
+/// Capture the BSP flash backend so all volume writes go through the page directory.
 extern "C" void __wrap_flash_cache_flush(flash_cache_t* cache) {
   hardware = cache;
 }

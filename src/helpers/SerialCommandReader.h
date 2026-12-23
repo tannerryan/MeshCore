@@ -2,12 +2,14 @@
 
 #include <Arduino.h>
 
+/// Assemble serial commands across polls, discarding invalid lines through their terminator.
 class SerialCommandReader {
   size_t length = 0;
   bool discard = false;
   bool afterCarriageReturn = false;
 
 public:
+  /// Consume up to 64 bytes into the same line buffer per poll and report a complete accepted command.
   template<size_t Size>
   bool read(Stream& port, char (&line)[Size], bool acceptEmpty = false) {
     for (size_t budget = 0; budget < 64 && port.available(); ++budget) {

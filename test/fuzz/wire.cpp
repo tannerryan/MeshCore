@@ -11,22 +11,26 @@
 
 namespace {
 
+/// Bounded byte reader for fuzz inputs.
 struct Input {
   const uint8_t* bytes;
   size_t remaining;
 
+  /// Consume one fuzz byte or return zero at end of input.
   uint8_t take() {
     if (remaining == 0) return 0;
     --remaining;
     return *bytes++;
   }
 
+  /// Consume two fuzz bytes as a little-endian value.
   uint16_t word() {
     const uint16_t high = take();
     return (high << 8) | take();
   }
 };
 
+/// Exercise packet parsing and serialization on fuzz bytes.
 void check_packet(Input input) {
   mesh::Packet original;
   const uint8_t route = input.take() % 4;
@@ -65,6 +69,7 @@ void check_packet(Input input) {
   assert(decoded.readFrom(prefix.data(), prefix.size()) == (cut > minimum_size));
 }
 
+/// Exercise advert parsing on fuzz bytes.
 void check_advert(Input input) {
   static constexpr std::array<std::string_view, 4> code_points = {"a", "é", "雪", "🌲"};
   const uint8_t type = input.take() % (ADV_TYPE_SENSOR + 1);
@@ -111,6 +116,7 @@ void check_advert(Input input) {
 
 } // namespace
 
+/// Exercise production wire parsing with one bounded fuzz input.
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   Input input{data, size};
   if (input.take() & 1) {

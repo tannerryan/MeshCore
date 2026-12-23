@@ -10,9 +10,12 @@
 
 namespace {
 
+/// Deterministic byte source for observer signing fixtures.
 class TestSeed : public mesh::RNG {
 public:
+  /// Set the deterministic seed sequence for observer fixtures.
   TestSeed(uint8_t first, uint8_t step) : first(first), step(step) {}
+  /// Fill the test buffer with deterministic random bytes.
   void random(uint8_t* output, size_t length) override {
     for (size_t i = 0; i < length; ++i) output[i] = first + i * step;
   }
@@ -22,12 +25,14 @@ private:
   uint8_t step;
 };
 
+/// Write one observer fixture record to standard output.
 bool print(const char* value, int length) {
   if (length <= 0 || static_cast<size_t>(length) != strlen(value)) return false;
   puts(value);
   return true;
 }
 
+/// Build a signed advert packet from synthetic fixture data.
 mesh::Packet makeAdvert(const mesh::LocalIdentity& sender, const uint8_t* data, size_t length) {
   constexpr uint8_t timestamp[] = {0x00, 0xF1, 0x53, 0x65};
   constexpr size_t signedPrefix = PUB_KEY_SIZE + sizeof(timestamp);
@@ -46,6 +51,7 @@ mesh::Packet makeAdvert(const mesh::LocalIdentity& sender, const uint8_t* data, 
   return packet;
 }
 
+/// Wrap a packet in observer receive metadata.
 observer::Capture receivedAdvert(const mesh::Packet& packet) {
   observer::Capture capture{};
   capture.length = packet.writeTo(capture.bytes);
@@ -54,6 +60,7 @@ observer::Capture receivedAdvert(const mesh::Packet& packet) {
   return capture;
 }
 
+/// Verify passive neighbor fields in generated observer output.
 int checkNeighbors(const mesh::LocalIdentity& sender, const mesh::LocalIdentity& receiver,
                    const char* name, const char* key, uint64_t timestamp) {
   const uint8_t appData[] = {ADV_TYPE_REPEATER | ADV_NAME_MASK, 'R', 'P', 'T'};
@@ -137,7 +144,9 @@ int checkNeighbors(const mesh::LocalIdentity& sender, const mesh::LocalIdentity&
 
 }  // namespace
 
+/// Emit deterministic observer wire fixture records.
 int main() {
+  /// Fixed date fields for observer status fixture output.
   struct Date { int year, mon, day, hour, min, sec; };
   const Date notBefore{2024, 1, 1, 0, 0, 0};
   const Date notAfter{2024, 3, 1, 0, 0, 0};

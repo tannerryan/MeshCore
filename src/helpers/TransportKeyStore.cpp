@@ -56,11 +56,8 @@ int TransportKeyStore::loadKeysFor(uint16_t id, TransportKey keys[], int max_num
       keys[n++] = cache_keys[i];
     }
   }
-  if (n > 0) return n;   // cache hit!
+  if (n > 0) return n;
 
-  // Keys exist only in the cache.
-
-  // store in cache (if room)
   for (int i = 0; i < n; i++) {
     putCache(id, keys[i]);
   }
@@ -70,17 +67,17 @@ int TransportKeyStore::loadKeysFor(uint16_t id, TransportKey keys[], int max_num
 bool TransportKeyStore::saveKeysFor(uint16_t id, const TransportKey keys[], int num) {
   invalidateCache();
 
-  return false;  // failed
+  return false;
 }
 
 bool TransportKeyStore::removeKeys(uint16_t id) {
   invalidateCache();
 
-  return false;  // failed
+  return false;
 }
 
 bool TransportKeyStore::clear() {
   invalidateCache();
 
-  return false;  // failed
+  return false;
 }

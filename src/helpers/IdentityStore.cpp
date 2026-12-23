@@ -9,12 +9,14 @@
 namespace {
 constexpr size_t IDENTITY_BYTES = PUB_KEY_SIZE + PRV_KEY_SIZE;
 
+/// Build a bounded identity path, leaving no usable path on overflow.
 bool makePath(char* path, size_t capacity, const char* directory, const char* name, const char* suffix) {
   if (!name || !name[0]) return false;
   int length = snprintf(path, capacity, "%s/%s.id%s", directory ? directory : "", name, suffix);
   return length >= 0 && static_cast<size_t>(length) < capacity;
 }
 
+/// Open a new candidate file with the board's truncating write mode.
 File openWrite(FILESYSTEM* fs, const char* path) {
 #if defined(NRF52_PLATFORM)
   return fs->open(path, FILE_O_WRITE);
@@ -23,15 +25,18 @@ File openWrite(FILESYSTEM* fs, const char* path) {
 #endif
 }
 
+/// Leave a missing path alone and report failed deletion of an existing one.
 bool removeIfPresent(FILESYSTEM* fs, const char* path) {
   return !fs->exists(path) || fs->remove(path);
 }
 
+/// Clear temporary key bytes through volatile writes before returning.
 void clearBytes(uint8_t* bytes, size_t size) {
   volatile uint8_t* clear = bytes;
   for (size_t i = 0; i < size; ++i) clear[i] = 0;
 }
 
+/// Copy and verify the previous keypair before replacing its primary.
 bool copyBackup(FILESYSTEM* fs, const char* path, const char* backup) {
   File source = fs->open(path);
   if (!source) return false;

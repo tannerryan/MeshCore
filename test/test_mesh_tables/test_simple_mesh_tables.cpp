@@ -3,8 +3,7 @@
 
 using namespace mesh;
 
-// Build a packet that calculatePacketHash() distinguishes by payload content.
-// header selects ROUTE_TYPE_FLOOD so isRouteDirect() returns false.
+/// Construct a flood packet with a deterministic payload.
 static Packet makeFloodPacket(uint8_t seed) {
     Packet p;
     p.header = ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_ACK << PH_TYPE_SHIFT);
@@ -14,6 +13,7 @@ static Packet makeFloodPacket(uint8_t seed) {
     return p;
 }
 
+/// Construct a direct packet with a deterministic payload.
 static Packet makeDirectPacket(uint8_t seed) {
     Packet p;
     p.header = ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_ACK << PH_TYPE_SHIFT);
@@ -25,6 +25,7 @@ static Packet makeDirectPacket(uint8_t seed) {
 
 // ── wasSeen: pure query ───────────────────────────────────────────────────────
 
+/// Verify simple mesh tables was seen returns false for unseen.
 TEST(SimpleMeshTables, WasSeen_ReturnsFalseForUnseen) {
     SimpleMeshTables t;
     Packet p = makeFloodPacket(0x01);
@@ -32,6 +33,7 @@ TEST(SimpleMeshTables, WasSeen_ReturnsFalseForUnseen) {
 }
 
 // wasSeen shouldn't change state
+/// Verify simple mesh tables was seen is pure query does not insert.
 TEST(SimpleMeshTables, WasSeen_IsPureQuery_DoesNotInsert) {
     SimpleMeshTables t;
     Packet p = makeFloodPacket(0x01);
@@ -41,6 +43,7 @@ TEST(SimpleMeshTables, WasSeen_IsPureQuery_DoesNotInsert) {
 
 // ── markSeen + wasSeen ───────────────────────────────────────────────────────
 
+/// Verify simple mesh tables mark seen makes was seen return true.
 TEST(SimpleMeshTables, MarkSeen_MakesWasSeenReturnTrue) {
     SimpleMeshTables t;
     Packet p = makeFloodPacket(0x01);
@@ -48,6 +51,7 @@ TEST(SimpleMeshTables, MarkSeen_MakesWasSeenReturnTrue) {
     EXPECT_TRUE(t.wasSeen(&p));
 }
 
+/// Verify simple mesh tables mark seen does not affect other packets.
 TEST(SimpleMeshTables, MarkSeen_DoesNotAffectOtherPackets) {
     SimpleMeshTables t;
     Packet p1 = makeFloodPacket(0x01);
@@ -57,7 +61,7 @@ TEST(SimpleMeshTables, MarkSeen_DoesNotAffectOtherPackets) {
 }
 
 // Canonical pattern used at every onRecvPacket call site:
-//   if (!wasSeen(pkt)) { markSeen(pkt); process(pkt); }
+/// Verify simple mesh tables query then mark works correctly.
 TEST(SimpleMeshTables, QueryThenMark_WorksCorrectly) {
     SimpleMeshTables t;
     Packet p = makeFloodPacket(0x01);
@@ -68,6 +72,7 @@ TEST(SimpleMeshTables, QueryThenMark_WorksCorrectly) {
 
 // ── dup stats ────────────────────────────────────────────────────────────────
 
+/// Verify simple mesh tables was seen increments flood dup stat.
 TEST(SimpleMeshTables, WasSeen_IncrementsFloodDupStat) {
     SimpleMeshTables t;
     Packet p = makeFloodPacket(0x01);
@@ -77,6 +82,7 @@ TEST(SimpleMeshTables, WasSeen_IncrementsFloodDupStat) {
     EXPECT_EQ(0u, t.getNumDirectDups());
 }
 
+/// Verify simple mesh tables was seen increments direct dup stat.
 TEST(SimpleMeshTables, WasSeen_IncrementsDirectDupStat) {
     SimpleMeshTables t;
     Packet p = makeDirectPacket(0x01);
@@ -88,6 +94,7 @@ TEST(SimpleMeshTables, WasSeen_IncrementsDirectDupStat) {
 
 // ── clear ────────────────────────────────────────────────────────────────────
 
+/// Verify simple mesh tables clear removes seen packet.
 TEST(SimpleMeshTables, Clear_RemovesSeenPacket) {
     SimpleMeshTables t;
     Packet p = makeFloodPacket(0x01);
@@ -97,11 +104,13 @@ TEST(SimpleMeshTables, Clear_RemovesSeenPacket) {
     EXPECT_FALSE(t.wasSeen(&p));
 }
 
+/// Run this host test suite and return its result.
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }
 
+/// Verify simple mesh tables check and mark counts only repeated receives.
 TEST(SimpleMeshTables, CheckAndMarkCountsOnlyRepeatedReceives) {
   SimpleMeshTables tables;
   Packet packet = makeFloodPacket(91);

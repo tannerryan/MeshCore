@@ -4,6 +4,7 @@
 #include <RadioLib.h>
 #include "MeshCore.h"
 
+/// Configure the SX1262 for the board and bound receive activity using IRQ deadlines.
 class CustomSX1262 : public SX1262 {
   uint32_t _preambleMillis = 66;
   uint32_t _maxPayloadMillis = 3934;
@@ -12,8 +13,10 @@ class CustomSX1262 : public SX1262 {
   bool _preambleSeen = false;
 
   public:
+    /// Bind the SX1262 to its RadioLib module.
     CustomSX1262(Module *mod) : SX1262(mod) { }
 
+    /// Initialize the radio and request board options. Success reflects begin() only.
     bool std_init(SPIClass* spi = NULL)
     {
   #ifdef SX126X_DIO3_TCXO_VOLTAGE
@@ -44,7 +47,7 @@ class CustomSX1262 : public SX1262 {
     #endif
   #endif
       int status = begin(LORA_FREQ, LORA_BW, LORA_SF, cr, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, LORA_TX_POWER, 16, tcxo, useRegulatorLDO);
-      // if radio init fails with -707/-706, try again with tcxo voltage set to 0.0f
+      // Retry the two SPI command errors with TCXO control disabled.
       if (status == RADIOLIB_ERR_SPI_CMD_FAILED || status == RADIOLIB_ERR_SPI_CMD_INVALID) {
         MESH_DEBUG_PRINTLN("SX1262 init failed with error %d, retrying with TCXO at 0.0V", status);
         tcxo = 0.0f;
@@ -53,7 +56,7 @@ class CustomSX1262 : public SX1262 {
       if (status != RADIOLIB_ERR_NONE) {
         Serial.print("ERROR: radio init failed: ");
         Serial.println(status);
-        return false;  // fail
+        return false;
       }
     
       setCRC(1);
@@ -77,7 +80,6 @@ class CustomSX1262 : public SX1262 {
       setRfSwitchPins(SX126X_RXEN, SX126X_TXEN);
   #endif 
 
-  // for improved RX with Heltec v4
   #ifdef SX126X_REGISTER_PATCH
     uint8_t r_data = 0;
     readRegister(0x8B5, &r_data, 1);
@@ -87,14 +89,15 @@ class CustomSX1262 : public SX1262 {
 
       MESH_DEBUG_PRINTLN("SX1262 status=0x%02X device_errors=0x%04X", getStatus(), getDeviceErrors());
 
-      return true;  // success
+      return true;
     }
 
+    /// Start continuous reception with preamble detection included in the IRQ flags.
     int16_t startReceive() override {
-      // include the PREAMBLE_DETECTED irq bit in reported flags
       return SX1262::startReceive(RADIOLIB_SX126X_RX_TIMEOUT_INF, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
     }
 
+    /// Check preamble and header activity, clearing damaged or expired receive flags.
     bool isReceiving() {
       uint32_t irq = getIrqFlags();
       bool preamble = irq & RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED; // bit 2
@@ -108,7 +111,6 @@ class CustomSX1262 : public SX1262 {
         return false;
       }
       if (!header && _headerSeen) {
-        // something cleared the header flag, reset our state.
         _preambleSeen = false; _headerSeen = false;
         return false;
       }
@@ -138,15 +140,18 @@ class CustomSX1262 : public SX1262 {
       return false;
     }
 
+    /// Set the preamble-to-header timeout in milliseconds.
     void setPreambleMillis(uint32_t preambleMillis) {
       _preambleMillis = preambleMillis;
       MESH_DEBUG_PRINTLN("Set _preambleMillis=%u", _preambleMillis);
     }
+    /// Set the payload reception timeout in milliseconds.
     void setMaxPayloadMillis(uint32_t payloadMillis) {
       _maxPayloadMillis = payloadMillis;
       MESH_DEBUG_PRINTLN("Set _maxPayloadMillis=%u", _maxPayloadMillis);
     }
 
+    /// Read the gain register and check for boosted reception.
     bool getRxBoostedGainMode() {
       uint8_t rxGain = 0;
       readRegister(RADIOLIB_SX126X_REG_RX_GAIN, &rxGain, 1);

@@ -16,17 +16,21 @@
 namespace observer {
 namespace {
 
+/// Bounded JSON writer that clears output on overflow.
 class JsonBuffer {
 public:
+  /// Initialize an empty output string if storage is available.
   JsonBuffer(char* output, size_t capacity)
       : output(output), capacity(output ? capacity : 0) {
     if (this->capacity) output[0] = '\0';
   }
 
+  /// Append a NUL-terminated fragment while preserving output bounds.
   void append(const char* text) {
     append(text, strlen(text));
   }
 
+  /// Append a byte span while preserving output bounds.
   void append(const char* text, size_t length) {
     if (!fits(length)) return;
     memcpy(output + used, text, length);
@@ -34,6 +38,7 @@ public:
     output[used] = '\0';
   }
 
+  /// Append printf-formatted text while preserving output bounds.
   void format(const char* pattern, ...) __attribute__((format(printf, 2, 3))) {
     if (!fits(0)) return;
     va_list args;
@@ -47,6 +52,7 @@ public:
     }
   }
 
+  /// Escape JSON text and replace invalid UTF-8 sequences.
   void quoted(const char* value) {
     append("\"");
     while (!failed && value && *value) {
@@ -81,6 +87,7 @@ public:
     append("\"");
   }
 
+  /// Append exactly two hex digits per input byte.
   void hex(const uint8_t* data, size_t length, bool lowercase = false) {
     if (!fits(length * 2)) return;
     if (lowercase) {
@@ -96,6 +103,7 @@ public:
     used += length * 2;
   }
 
+  /// Return written bytes or zero and clear output after any failure.
   int finish() {
     if (!failed && capacity) return static_cast<int>(used);
     if (capacity) output[0] = '\0';
@@ -103,6 +111,7 @@ public:
   }
 
 private:
+  /// Reserve space for the fragment and the final NUL byte.
   bool fits(size_t length) {
     if (failed || length >= capacity - used) {
       failed = true;
@@ -117,12 +126,14 @@ private:
   bool failed = false;
 };
 
+/// UTC timestamp rendered in wire, date and time formats.
 struct Timestamp {
   char utc[33];
   char date[11];
   char time[9];
 };
 
+/// Render Unix milliseconds into UTC fields, rejecting overflow and invalid time.
 bool formatTimestamp(uint64_t milliseconds, Timestamp& timestamp) {
   const uint64_t wholeSeconds = milliseconds / 1000;
   const auto seconds = static_cast<time_t>(wholeSeconds);
@@ -140,6 +151,7 @@ bool formatTimestamp(uint64_t milliseconds, Timestamp& timestamp) {
       == sizeof(timestamp.utc) - 1;
 }
 
+/// Begin a JSON record with origin name, full key and UTC timestamp.
 void appendOrigin(JsonBuffer& out, const char* name, const char* key,
                   const Timestamp& timestamp) {
   out.append("{\"origin\":");
@@ -149,6 +161,7 @@ void appendOrigin(JsonBuffer& out, const char* name, const char* key,
   out.format(",\"timestamp\":\"%s\"", timestamp.utc);
 }
 
+/// Append a nonempty named string claim to a JSON object.
 void appendOptionalClaim(JsonBuffer& out, const char* claim, const char* value) {
   if (value && *value) {
     out.format(",\"%s\":", claim);

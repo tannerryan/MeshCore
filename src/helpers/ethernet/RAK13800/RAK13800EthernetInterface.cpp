@@ -8,6 +8,7 @@ namespace {
 constexpr TickType_t RetryInterval = pdMS_TO_TICKS(30000);
 SPIClass ethernetSpi(NRF_SPIM1, 29, 3, 30);
 
+/// Wait for link and acquire a verified static address or DHCP lease.
 bool configureAddress(uint8_t* mac) {
   if (Ethernet.linkStatus() != LinkON) return false;
 #if defined(ETHERNET_STATIC_IP) && defined(ETHERNET_STATIC_GATEWAY) && defined(ETHERNET_STATIC_SUBNET) && defined(ETHERNET_STATIC_DNS)

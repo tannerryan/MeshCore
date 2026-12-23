@@ -17,7 +17,7 @@ env:
 
 jobs:
   matrix:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       targets: ${{ steps.targets.outputs.targets }}
       version: ${{ steps.targets.outputs.version }}
@@ -29,7 +29,7 @@ jobs:
       - name: Resolve build targets
         id: targets
         run: |
-          version=1.0.0
+          version=v1.0.0
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             ./build.sh validate-tag "$GITHUB_REF_NAME"
             version="$GITHUB_REF_NAME"
@@ -39,7 +39,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
@@ -67,7 +67,7 @@ jobs:
       - name: Fuzz packet and advertisement framing
         if: matrix.mode == 'sanitizers'
         env:
-          CXX: clang++-18
+          CXX: clang++-22
         run: python3 test/fuzz/run.py
       - uses: actions/upload-artifact@v7.0.2
         if: always()
@@ -78,7 +78,7 @@ jobs:
 
   build:
     needs: matrix
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -108,7 +108,7 @@ jobs:
   release:
     if: github.repository == 'tannerryan/MeshCore' && github.ref_type == 'tag' && github.event_name == 'push'
     needs: [test, build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     concurrency:

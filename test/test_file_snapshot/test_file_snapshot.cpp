@@ -7,16 +7,19 @@
 #include "../../examples/companion_radio/ContactJournal.cpp"
 #undef ESP32
 
+/// Initialize a synthetic public identity.
 mesh::Identity::Identity() { memset(pub_key, 0, sizeof(pub_key)); }
 
 namespace {
 constexpr char Path[] = "/prefs.json";
 
+/// Write bytes to the simulated output stream.
 void write(fs::FS& fs, const char* path, const std::string& contents) {
   fs.files[path] = {contents.begin(), contents.end()};
 }
 }
 
+/// Verify file snapshot committed deletion wins even when backup cannot open.
 TEST(FileSnapshot, CommittedDeletionWinsEvenWhenBackupCannotOpen) {
   fs::FS fs;
   write(fs, Path, "");
@@ -42,6 +45,7 @@ TEST(FileSnapshot, CommittedDeletionWinsEvenWhenBackupCannotOpen) {
   EXPECT_FALSE(load());
 }
 
+/// Verify file snapshot retains the previous file after short write.
 TEST(FileSnapshot, RetainsThePreviousFileAfterShortWrite) {
   fs::FS fs;
   lora::State state;
@@ -61,6 +65,7 @@ TEST(FileSnapshot, RetainsThePreviousFileAfterShortWrite) {
   EXPECT_STREQ(previous.node_name, loaded.node_name);
 }
 
+/// Verify file snapshot reads the backup after an interrupted promotion.
 TEST(FileSnapshot, ReadsTheBackupAfterAnInterruptedPromotion) {
   fs::FS fs;
   lora::State state;
@@ -85,6 +90,7 @@ TEST(FileSnapshot, ReadsTheBackupAfterAnInterruptedPromotion) {
   EXPECT_FALSE(fs.exists("/prefs.json.bak"));
 }
 
+/// Verify file snapshot interrupted repair retains verified backup.
 TEST(FileSnapshot, InterruptedRepairRetainsVerifiedBackup) {
   fs::FS fs;
   NodePrefs prefs, loaded;
@@ -102,6 +108,7 @@ TEST(FileSnapshot, InterruptedRepairRetainsVerifiedBackup) {
   EXPECT_STREQ(loaded.node_name, "Original");
 }
 
+/// Verify file snapshot permission requires an intact primary for the same role and profile.
 TEST(FileSnapshot, PermissionRequiresAnIntactPrimaryForTheSameRoleAndProfile) {
   fs::FS fs;
   NodePrefs p, loaded;
@@ -130,6 +137,7 @@ TEST(FileSnapshot, PermissionRequiresAnIntactPrimaryForTheSameRoleAndProfile) {
   EXPECT_EQ(state, lora::State::Unknown);
 }
 
+/// Verify file snapshot companion retains explicit zero and selective contact settings.
 TEST(FileSnapshot, CompanionRetainsExplicitZeroAndSelectiveContactSettings) {
   fs::FS fs;
   NodePrefs prefs;
@@ -156,6 +164,7 @@ TEST(FileSnapshot, CompanionRetainsExplicitZeroAndSelectiveContactSettings) {
   }
 }
 
+/// Verify file snapshot missing grant or corrupt data cannot apply preferences.
 TEST(FileSnapshot, MissingGrantOrCorruptDataCannotApplyPreferences) {
   fs::FS fs;
   NodePrefs prefs, loaded;
@@ -173,6 +182,7 @@ TEST(FileSnapshot, MissingGrantOrCorruptDataCannotApplyPreferences) {
   EXPECT_EQ(loaded.manual_add_contacts, 1);
 }
 
+/// Verify file snapshot revocation survives restart without repeated writes.
 TEST(FileSnapshot, RevocationSurvivesRestartWithoutRepeatedWrites) {
   fs::FS fs;
   NodePrefs prefs, loaded;
@@ -189,7 +199,7 @@ TEST(FileSnapshot, RevocationSurvivesRestartWithoutRepeatedWrites) {
 
   auto saveOff = [&]() { return lora::saveConfig(&fs, "companion", prefs, false); };
   EXPECT_EQ(lora::revoke(&fs, Path, "companion", profile, saveOff), lora::Revocation::Saved);
-  EXPECT_FALSE(lora::revoked(&fs));
+  EXPECT_FALSE(lora::revoked(&fs, Path));
   const unsigned writes = fs.writeOpens;
   EXPECT_EQ(lora::revoke(&fs, Path, "companion", profile, saveOff), lora::Revocation::Saved);
   EXPECT_EQ(fs.writeOpens, writes);
@@ -197,7 +207,7 @@ TEST(FileSnapshot, RevocationSurvivesRestartWithoutRepeatedWrites) {
   EXPECT_EQ(state, lora::State::Off);
 
   ASSERT_TRUE(lora::saveConfig(&fs, "companion", prefs, true));
-  ASSERT_TRUE(lora::clearRevocation(&fs));
+  ASSERT_TRUE(lora::clearRevocation(&fs, Path));
   ASSERT_TRUE(lora::loadConfig(&fs, "companion", loaded, state));
   EXPECT_EQ(state, lora::State::On);
   fs.files.clear();
@@ -205,6 +215,7 @@ TEST(FileSnapshot, RevocationSurvivesRestartWithoutRepeatedWrites) {
   EXPECT_EQ(state, lora::State::Unknown);
 }
 
+/// Verify file snapshot failed settings save can persist revocation without restoring old grant.
 TEST(FileSnapshot, FailedSettingsSaveCanPersistRevocationWithoutRestoringOldGrant) {
   fs::FS fs;
   NodePrefs prefs, loaded;
@@ -221,7 +232,7 @@ TEST(FileSnapshot, FailedSettingsSaveCanPersistRevocationWithoutRestoringOldGran
   fs.write_limit = 10;
   auto saveOff = [&]() { return lora::saveConfig(&fs, "companion", prefs, false); };
   EXPECT_EQ(lora::revoke(&fs, Path, "companion", profile, saveOff), lora::Revocation::Fallback);
-  EXPECT_TRUE(lora::validRevocation(&fs));
+  EXPECT_TRUE(lora::validRevocation(&fs, Path));
   const unsigned writes = fs.writeOpens;
   EXPECT_EQ(lora::revoke(&fs, Path, "companion", profile, saveOff), lora::Revocation::Saved);
   EXPECT_EQ(fs.writeOpens, writes);
@@ -244,13 +255,20 @@ TEST(FileSnapshot, FailedSettingsSaveCanPersistRevocationWithoutRestoringOldGran
   EXPECT_EQ(state, lora::State::Off);
 }
 
+/// Verify file snapshot local off command reports fallback storage failure.
 TEST(FileSnapshot, LocalOffCommandReportsFallbackStorageFailure) {
+  /// Synthetic driver used by the file snapshot test.
   struct Driver {
     bool allowed = true;
+    /// Return the configured radio transmit permission.
     bool txAllowed() const { return allowed; }
+    /// Report whether the fixture radio profile is ready.
     bool ready(const LoRaProfile&) const { return true; }
+    /// Record immediate TX revocation in the fixture driver.
     void disableTx() { allowed = false; }
+    /// Apply an explicit TX grant to the fixture driver.
     bool authorize(const LoRaProfile&) { allowed = true; return true; }
+    /// Format synthetic receiver health for command replies.
     void formatReceiverHealth(char* reply, size_t) const { strcpy(reply, "> rx:0"); }
   } driver;
   fs::FS fs;
@@ -274,6 +292,7 @@ TEST(FileSnapshot, LocalOffCommandReportsFallbackStorageFailure) {
   EXPECT_EQ(state, lora::State::Off);
 }
 
+/// Verify file snapshot complete write failure leaves TX off locally but old grant may return.
 TEST(FileSnapshot, CompleteWriteFailureLeavesTxOffLocallyButOldGrantMayReturn) {
   fs::FS fs;
   NodePrefs prefs, loaded;
@@ -288,18 +307,114 @@ TEST(FileSnapshot, CompleteWriteFailureLeavesTxOffLocallyButOldGrantMayReturn) {
   fs.allow_rename = false;
   EXPECT_EQ(lora::revoke(&fs, Path, "companion", profile,
       [&]() { return lora::saveConfig(&fs, "companion", prefs, false); }), lora::Revocation::Failed);
-  EXPECT_FALSE(lora::revoked(&fs));
+  EXPECT_FALSE(lora::revoked(&fs, Path));
   ASSERT_TRUE(lora::loadConfig(&fs, "companion", loaded, state));
   EXPECT_EQ(state, lora::State::On);
 }
 
+/// Verify a new grant cannot unmask another settings file's revoked grant.
+TEST(FileSnapshot, ScopedRevocationSurvivesAnotherRoleGrant) {
+  fs::FS fs;
+  NodePrefs prefs, loaded;
+  prefs.freq = 800.125f;
+  prefs.bw = 125;
+  prefs.sf = 9;
+  prefs.cr = 6;
+  prefs.tx_power_dbm = 3;
+  const auto profile = LoRaProfile::from(prefs);
+  lora::State state;
+  ASSERT_TRUE(lora::saveConfig(&fs, "companion", prefs, true));
+  fs.limit_write_to = "/prefs.json.tmp";
+  fs.write_limit = 10;
+  ASSERT_EQ(lora::revoke(&fs, Path, "companion", profile,
+      [&]() { return lora::saveConfig(&fs, "companion", prefs, false); }), lora::Revocation::Fallback);
+  fs.limit_write_to.clear();
+  ASSERT_TRUE(lora::save(&fs, "/kiss_radio", "kiss", profile, true,
+      [](Stream& out) { return out.write(uint8_t(1)) == 1; }));
+  ASSERT_TRUE(lora::clearRevocation(&fs, "/kiss_radio"));
+  EXPECT_FALSE(lora::revoked(&fs, "/kiss_radio"));
+  ASSERT_TRUE(lora::loadConfig(&fs, "companion", loaded, state));
+  EXPECT_EQ(state, lora::State::Off);
+  ASSERT_TRUE(lora::saveConfig(&fs, "companion", prefs, true));
+  ASSERT_TRUE(lora::clearRevocation(&fs, Path));
+  ASSERT_TRUE(lora::loadConfig(&fs, "companion", loaded, state));
+  EXPECT_EQ(state, lora::State::On);
+}
+
+/// Verify a saved Off setting also revokes old grants in every other role.
+TEST(FileSnapshot, SavedOffRevokesAnotherRolesOldGrant) {
+  fs::FS fs;
+  NodePrefs prefs, loaded;
+  prefs.freq = 800.125f;
+  prefs.bw = 125;
+  prefs.sf = 9;
+  prefs.cr = 6;
+  prefs.tx_power_dbm = 3;
+  const auto profile = LoRaProfile::from(prefs);
+  ASSERT_TRUE(lora::saveConfig(&fs, "companion", prefs, true));
+  ASSERT_TRUE(lora::save(&fs, "/kiss_radio", "kiss", profile, true,
+      [](Stream& out) { return out.write(uint8_t(1)) == 1; }));
+  ASSERT_EQ(lora::revoke(&fs, Path, "companion", profile,
+      [&]() { return lora::saveConfig(&fs, "companion", prefs, false); }), lora::Revocation::Saved);
+  EXPECT_TRUE(lora::revoked(&fs, "/kiss_radio"));
+  EXPECT_TRUE(lora::revoked(&fs, "/node_prefs"));
+  lora::State state;
+  ASSERT_TRUE(lora::loadConfig(&fs, "companion", loaded, state));
+  EXPECT_EQ(state, lora::State::Off);
+
+  ASSERT_TRUE(lora::save(&fs, "/kiss_radio", "kiss", profile, true,
+      [](Stream& out) { return out.write(uint8_t(1)) == 1; }));
+  ASSERT_TRUE(lora::clearRevocation(&fs, "/kiss_radio"));
+  EXPECT_FALSE(lora::revoked(&fs, "/kiss_radio"));
+  EXPECT_TRUE(lora::revoked(&fs, Path));
+  EXPECT_FALSE(lora::revoked(&fs, "/node_prefs"));
+}
+
+/// Verify legacy global veto migration finishes before its old grant is exposed.
+TEST(FileSnapshot, LegacyRevocationMigratesBeforeAnotherRoleGrant) {
+  fs::FS fs;
+  NodePrefs prefs, loaded;
+  prefs.freq = 800.125f;
+  prefs.bw = 125;
+  prefs.sf = 9;
+  prefs.cr = 6;
+  prefs.tx_power_dbm = 3;
+  lora::State state;
+  ASSERT_TRUE(lora::saveConfig(&fs, "companion", prefs, true));
+  const auto marker = std::vector<uint8_t>{'o', 'f', 'f', '\n'};
+  fs.files[lora::RevokedBackup] = marker;
+  ASSERT_TRUE(lora::save(&fs, "/kiss_radio", "kiss", LoRaProfile::from(prefs), true,
+      [](Stream& out) { return out.write(uint8_t(1)) == 1; }));
+  fs.limit_write_to = "/tx_rev_p.tmp";
+  fs.write_limit = 2;
+  EXPECT_FALSE(lora::clearRevocation(&fs, "/kiss_radio"));
+  EXPECT_TRUE(lora::revoked(&fs, "/kiss_radio"));
+  EXPECT_TRUE(lora::revoked(&fs, Path));
+  fs.limit_write_to.clear();
+  ASSERT_TRUE(lora::clearRevocation(&fs, "/kiss_radio"));
+  EXPECT_FALSE(lora::revoked(&fs, "/kiss_radio"));
+  EXPECT_TRUE(lora::revoked(&fs, Path));
+  EXPECT_FALSE(lora::revoked(&fs, "/node_prefs"));
+  EXPECT_FALSE(fs.exists(lora::RevokedPath));
+  EXPECT_FALSE(fs.exists(lora::RevokedBackup));
+  ASSERT_TRUE(lora::loadConfig(&fs, "companion", loaded, state));
+  EXPECT_EQ(state, lora::State::Off);
+}
+
+/// Verify file snapshot local off command distinguishes persistent and temporary revocation.
 TEST(FileSnapshot, LocalOffCommandDistinguishesPersistentAndTemporaryRevocation) {
+  /// Synthetic driver used by the file snapshot test.
   struct Driver {
     bool allowed = true, pending = true;
+    /// Return the configured radio transmit permission.
     bool txAllowed() const { return allowed; }
+    /// Report whether the fixture radio profile is ready.
     bool ready(const LoRaProfile&) const { return true; }
+    /// Record immediate TX revocation in the fixture driver.
     void disableTx() { allowed = pending = false; }
+    /// Apply an explicit TX grant to the fixture driver.
     bool authorize(const LoRaProfile&) { allowed = true; return true; }
+    /// Format synthetic receiver health for command replies.
     void formatReceiverHealth(char* reply, size_t) const { strcpy(reply, "> rx:0"); }
   } driver;
   fs::FS fs;
@@ -339,16 +454,19 @@ TEST(FileSnapshot, LocalOffCommandDistinguishesPersistentAndTemporaryRevocation)
 }
 
 namespace {
+/// Synthetic contacts used by the file snapshot test.
 struct Contacts : DataStoreHost {
   std::vector<ContactInfo> list;
   ContactJournal* interrupt = nullptr;
 
+  /// Insert a restored contact at its saved slot.
   bool onContactLoaded(const ContactInfo& c, uint16_t slot) override {
     if (slot > list.size()) return false;
     list.insert(list.begin() + slot, c);
     return true;
   }
 
+  /// Remove a saved contact by full public key.
   void onContactRemoved(const uint8_t* key) override {
     for (auto it = list.begin(); it != list.end(); ++it) {
       if (!memcmp(it->id.pub_key, key, PUB_KEY_SIZE)) {
@@ -358,6 +476,7 @@ struct Contacts : DataStoreHost {
     }
   }
 
+  /// Copy a saved contact by index and optionally inject an edit.
   bool getContactForSave(uint32_t i, ContactInfo& c) override {
     if (i >= list.size()) return false;
     c = list[i];
@@ -369,9 +488,12 @@ struct Contacts : DataStoreHost {
     return true;
   }
 
+  /// Reject channel loading in this contact-only fixture.
   bool onChannelLoaded(uint8_t, const ChannelDetails&) override { return false; }
+  /// Return no channel in this contact-only fixture.
   bool getChannelForSave(uint8_t, ChannelDetails&) override { return false; }
 
+  /// Add a synthetic contact to the fixture.
   void add(uint8_t id) {
     ContactInfo c{};
     c.type = 1;
@@ -382,6 +504,7 @@ struct Contacts : DataStoreHost {
 };
 }
 
+/// Verify contact journal coalesces full keys and restores order after delete and re add.
 TEST(ContactJournal, CoalescesFullKeysAndRestoresOrderAfterDeleteAndReAdd) {
   fs::FS fs;
   ContactJournal journal;
@@ -410,6 +533,7 @@ TEST(ContactJournal, CoalescesFullKeysAndRestoresOrderAfterDeleteAndReAdd) {
   EXPECT_EQ(restored.list[1].id.pub_key[PUB_KEY_SIZE - 1], 2);
 }
 
+/// Verify contact journal recovers committed prefix and retries an interrupted checkpoint.
 TEST(ContactJournal, RecoversCommittedPrefixAndRetriesAnInterruptedCheckpoint) {
   fs::FS fs;
   ContactJournal journal;
@@ -445,6 +569,7 @@ TEST(ContactJournal, RecoversCommittedPrefixAndRetriesAnInterruptedCheckpoint) {
   EXPECT_EQ(restored.list[0].sync_since, 9U);
 }
 
+/// Verify contact journal a second interrupted promotion retains the latest checkpoint.
 TEST(ContactJournal, ASecondInterruptedPromotionRetainsTheLatestCheckpoint) {
   fs::FS fs;
   ContactJournal journal;
@@ -463,6 +588,7 @@ TEST(ContactJournal, ASecondInterruptedPromotionRetainsTheLatestCheckpoint) {
   EXPECT_EQ(restored.list[0].sync_since, 11U);
 }
 
+/// Verify contact journal preserves a newer edit during save.
 TEST(ContactJournal, PreservesANewerEditDuringSave) {
   fs::FS fs;
   ContactJournal journal;
@@ -479,6 +605,7 @@ TEST(ContactJournal, PreservesANewerEditDuringSave) {
   EXPECT_EQ(restored.list[0].sync_since, 42U);
 }
 
+/// Run this host test suite and return its result.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

@@ -4,7 +4,6 @@
 #include "ble_gap.h"
 #include "ble_hci.h"
 
-// Magic numbers came from actual testing
 #define BLE_HEALTH_CHECK_INTERVAL  10000  // Advertising watchdog check every 10 seconds
 #define BLE_RETRY_THROTTLE_MS      250    // Throttle retries to 250ms when queue buildup detected
 
@@ -203,7 +202,6 @@ void SerialBLEInterface::begin(const char* prefix, char* name, uint32_t pin_code
 
 }
 
-// Called with the session lock held, so a reset cannot race either queue endpoint.
 void SerialBLEInterface::resetReceiveQueue() {
   recv_queue_head = 0;
   recv_queue_len = 0;

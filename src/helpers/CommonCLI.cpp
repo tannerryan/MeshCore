@@ -10,7 +10,7 @@
 #define BRIDGE_MAX_BAUD 115200
 #endif
 
-// Believe it or not, this std C function is busted on some platforms!
+/// Parse an unsigned decimal prefix for CLI numeric settings.
 static uint32_t _atoi(const char* sp) {
   uint32_t n = 0;
   while (*sp && *sp >= '0' && *sp <= '9') {
@@ -20,6 +20,7 @@ static uint32_t _atoi(const char* sp) {
   return n;
 }
 
+/// Reject characters reserved by the CLI and region parser.
 static bool isValidName(const char *n) {
   while (*n) {
     if (*n == '[' || *n == ']' || *n == '\\' || *n == ':' || *n == ',' || *n == '?' || *n == '*') return false;
@@ -32,9 +33,9 @@ bool CommonCLI::loadPrefs(FILESYSTEM* fs, RadioLibWrapper& radio) {
   driver = &radio;
   storage = fs;
   lora::State state;
-  lora::loadConfig(fs, _callbacks->getRole(), *_prefs, state);
+  const bool loaded = lora::loadConfig(fs, _callbacks->getRole(), *_prefs, state);
   if (state == lora::State::Fault) file_snapshot::storageError();
-  if (state == lora::State::Unknown) {
+  if (loaded && state == lora::State::Unknown) {
     _prefs->advert_interval = _prefs->flood_advert_interval = 0;
   }
   return state == lora::State::On;
@@ -790,16 +791,19 @@ void CommonCLI::handleGetCmd(uint32_t sender_timestamp, char* command, char* rep
   }
 }
 
+/// Return the first character after leading ASCII spaces.
 static char* skipSpaces(char* s) {
   while (*s == ' ') s++;
   return s;
 }
 
+/// Remove trailing ASCII spaces in a mutable string.
 static void rtrimSpaces(char* s) {
   char* e = s + strlen(s);
   while (e > s && e[-1] == ' ') *--e = '\0';
 }
 
+/// Split one space-delimited token and advance the mutable cursor.
 static char* takeToken(char** cursor) {
   char* p = skipSpaces(*cursor);
   if (*p == '\0') { *cursor = p; return nullptr; }
@@ -810,6 +814,7 @@ static char* takeToken(char** cursor) {
   return tok;
 }
 
+/// Split a region name from an optional jump target in place.
 static char* splitNameJump(char* tok) {
   for (char* q = tok; *q; q++) {
     if (*q == '|' || *q == ',') {
@@ -822,6 +827,7 @@ static char* splitNameJump(char* tok) {
   return nullptr;
 }
 
+/// Add one region definition segment and update the current parent.
 static bool processRegionDefSegment(RegionMap* map, char* tok, RegionEntry** cursor, char* reply) {
   char* jump = splitNameJump(tok);
   char* name = skipSpaces(tok);

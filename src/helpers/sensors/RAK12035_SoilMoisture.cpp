@@ -21,36 +21,12 @@
 #include "MeshCore.h"
 #include <Wire.h>
 
-/*----------------------------------------------------------------------*
- * Constructor.                                                         *
- *----------------------------------------------------------------------*/
- // RAK12035_SoilMoisture(uint8_t addr)
- //
- // Accepts the I2C Address to look for the RAK12035
- // Initializes the I2C to null (will be setup later in Wire.Begin()
- //
- // No hardware is touched in the constructor.
- // I2C communication is deferred until begin() is called. 
- //------------------------------------------------------------------------------
-
 RAK12035_SoilMoisture::RAK12035_SoilMoisture(uint8_t addr)
 {
     _addr = addr;   // Save the sensor's I2C address
-    _i2c = nullptr; // Bus not assigned yet; must be set in begin()
+    _i2c = nullptr;
 }
 
-//------------------------------------------------------------------------------ 
-// setup() 
-//------------------------------------------------------------------------------ 
-// setup(TwoWire &i2c) 
-// 
-// Assigns the I2C bus that this driver instance will use. This allows the 
-// application to choose between Wire, Wire1, or any other TwoWire instance 
-// supported by the platform. 
-// 
-// No I2C communication occurs here; setup() simply stores the pointer so that 
-// begin() and all register‑level operations know which bus to use. 
-//------------------------------------------------------------------------------
 void RAK12035_SoilMoisture::setup(TwoWire &i2c)
 
 {
@@ -58,37 +34,8 @@ void RAK12035_SoilMoisture::setup(TwoWire &i2c)
     _i2c->begin();                // Initialize the bus to Wire or Wire1
 }
 
-//------------------------------------------------------------------------------ 
-// RAK12035 Soil Moisture begin() 
-//------------------------------------------------------------------------------ 
-// 
-// Performs initialization of the RAK12035 soil‑moisture sensor. This 
-// routine assumes that the application has already selected the I2C bus via 
-// setup() and that the bus has been initialized externally (Wire.begin()).
-// It uses the passed in I2C Address (default 0x20)
-//
-// ***  This code does not support three sensors ***
-//      The RAK12023 has three connectors, but each of the sensors attached must
-//      all have different I2C addresses.
-//      This code has a function to set the I2C address of a sensor
-//      and currently only supports one address 0x20 (the default).
-//      To support three sensors, EnvironmentSensorManager would need to be modified
-//      to support multiple instances of the RAK12035_SoilMoisture class,
-//      each with a different address. (0x20, 0x21, 0x22) 
-//      The begin() function would need to be modified to loop through the three addresses
-//
-// DEBUG STATEMENTS: Can be enabled by uncommenting or adding:
-//      File:    variants/rak4631 platformio.ini
-//      Section example: [env:RAK_4631_companion_radio_ble] 
-//      Enable Debug statements: -D MESH_DEBUG=1
-// 
-//------------------------------------------------------------------------------
 bool RAK12035_SoilMoisture::begin(uint8_t addr)
 {
-//    MESH_DEBUG_PRINTLN("begin() - Start of RAK12035 initialization");
-//    MESH_DEBUG_PRINTLN("begin() - RAK12035 passed in Address %02X", addr);
-
-// 1. Ensure setup() was called
     if (_i2c == nullptr) {
         MESH_DEBUG_PRINTLN("RAK12035 ERROR: I2C bus not set!");
         return false;
@@ -97,57 +44,17 @@ bool RAK12035_SoilMoisture::begin(uint8_t addr)
     uint16_t _dry_cal = 200;
     uint16_t _wet_cal = 600;
     uint8_t _version = 0;
-    uint8_t _addr;                   // The I2C address to be used (passed in parameter)
-
-/*------------------------------------------------------------------------------------------
- * Set Calibration values -  This is done with custom a firmware version
- *
- *      USE the Build Flag: -D ENABLE_RAK12035_CALIBRATION = 1
- * OR
- *      Change the value to 1 in the RAK12035_SoilMoisture.h file
- * 
- * Calibration Procedure:
- * 1) Flash the Calibration version of the firmware.
- * 2) Leave the sensor dry, power up the device.
- * 3) After detecting the RAK12035 this firmware will display calibration data on Channel 3
- * 
- *      Frequency = Current Capacitance Value
- *      Temperature = Current Wet calibration value
- *      Power = Current Dry calibration value
- *  
- *  4) Click refresh several times.  This will take a capacitance reading and if it is
- *     greater than the current Dry value it will store it in the sensor
- *     The value will bounce a little as you click refresh, but it eventually settles down (a few clicks)
- *     the stored value will stabalize at it's Maximum value.
- * 
- * 5) Put the sensor in water.  
- * 
- * 6) Click refresh several times.  This will take a capacitance reading and if it is
- *     less than the current Wet value it will store it in the sensor
- *     The value will bounce a little as you click refresh, but it eventually settles down (a few clicks)
- *     the stored value will stabalize at it's Minimum value.
- * 
- * 7) The Sensor is now calibrated, turn off the device.
- * 
- * 8) Reflash the device with the non-Calibration Firmware, Data will be shown on Channel 2
- *                             
- *------------------------------------------------------------------------------------------
-*/ 
+    uint8_t _addr;
 
 #if ENABLE_RAK12035_CALIBRATION 
-    uint16_t _wet = 2000;         // A high value the should be out of the normal Wet range
+    // Calibration builds seed both limits. Telemetry queries then track the dry maximum and wet minimum.
+    uint16_t _wet = 2000;
      set_humidity_full(_wet);
 
-   uint16_t _dry = 50;            // A low value the should be out of the normal Dry range
+   uint16_t _dry = 50;
    set_humidity_zero(_dry);
 #endif
 
- /*--------------------------------------------------------------------------------
-  * 
-  *   Check if a sensor is present and return true if found, false if not present
-  *
-  *--------------------------------------------------------------------------------
-  */
        if (query_sensor()) {
              MESH_DEBUG_PRINTLN("begin() - Sensor responded with valid version");
              return true;
@@ -157,13 +64,6 @@ bool RAK12035_SoilMoisture::begin(uint8_t addr)
         return false;
     }
 }
-
-/*---------------------------------------------------------------------------------
- *
- * Below are all the routines to execute the various I2C commands supported
- * by the RAK12035 sensor
- * 
- *--------------------------------------------------------------------------------*/
 
 uint16_t RAK12035_SoilMoisture::get_sensor_capacitance()            //Command 01 - (r) 2 byte
 {
@@ -239,13 +139,6 @@ bool RAK12035_SoilMoisture::sensor_sleep()                          //Command 06
     }
     MESH_DEBUG_PRINTLN("Function 6: sensor_sleep() SUCCESS: Sensor acknowledged sleep command");
 
-// Optional: turn off sensor power AFTER successful sleep command
-
-// This has been commented out due to a pin name conflict with the Heltec v3
-// This will need to be resolved if this function is to be utilized in the future
-/*
-    digitalWrite(WB_IO2, LOW);
-*/
     return true;
 }
 
@@ -372,18 +265,6 @@ uint16_t RAK12035_SoilMoisture::get_humidity_zero()                 //Command 0B
 }
 
 
-/*------------------------------------------------------------------------------------------*
- * getEvent() - High-level function to read both moisture and temperature in one call.      *
- *------------------------------------------------------------------------------------------*
- * This function reads the moisture percentage and temperature from the sensor and returns  *
- * them via output parameters. This may be used for the telemetry delivery in the MeshCore  *
- * firmware, with a single function to get all sensor data.                                 *
- *                                                                                          *
- * The function returns true if both readings were successfully obtained, or false if any   *
- * error occurred during I2C communication.                                                 *
- *                                                                                          *
- * This function is currently not used                                                      *
- *------------------------------------------------------------------------------------------*/
 bool RAK12035_SoilMoisture::getEvent(uint8_t *humidity, uint16_t *temp)
 {
     // Read moisture (0-100%)
@@ -403,74 +284,25 @@ bool RAK12035_SoilMoisture::getEvent(uint8_t *humidity, uint16_t *temp)
     return true;
 }
 
-/*------------------------------------------------------------------------------------------*
- * Sensor Power Management and Reset Routines
- * 
- * These routines manage the power and reset state of the sensor. The sensor_on() routine is 
- * designed to power on the sensor and wait for it to become responsive, while the reset() 
- * routine toggles the reset pin and waits for the sensor to respond with a valid version.
- * 
- * They are for a future sensor power management function.
- *------------------------------------------------------------------------------------------*/
-
 bool RAK12035_SoilMoisture::sensor_on()
 {
     uint8_t data;
- // This has been commented out due to a pin name conflict with the Heltec v3
- // This will need to be resolved if this function is to be utilized in the future
-
-/*
-    pinMode(WB_IO2, OUTPUT);
-	digitalWrite(WB_IO2, HIGH);     //Turn on Sensor Power
-
-    pinMode(WB_IO4, OUTPUT);        //Set IO4 Pin to Output (connected to *reset on sensor)
-	digitalWrite(WB_IO4, LOW);      //*reset - Reset the Sensor
-	delay(1);                       //Wait for the minimum *reset, 1mS is longer than required minimum
-    digitalWrite(WB_IO4, HIGH);     //Deassert Reset
-
-    delay(10);                     // Wait for the sensor code to complete initialization
-*/
 	uint8_t v = 0;
     uint32_t timeout = millis();
-	while ((!query_sensor()))                    //Wait for sensor to respond to I2C commands, 
-	{                                            //indicating it is ready
-		if ((millis() - timeout) > 50){          //0.5 second timeout for sensor to respond
+	while ((!query_sensor()))
+	{
+		if ((millis() - timeout) > 50){
             MESH_DEBUG_PRINTLN("reset() - Timeout, no response from I2C commands");
             return false;
         }
         else {
-			delay(10);                           //delay 10mS
+			delay(10);
         }
     }
 }
 
 bool RAK12035_SoilMoisture::reset()
 {
-// This function is for a future Sensor Power Management function.
-// When power is reapplied this will reset the sensor and wait for it to respond
-// with a valid version.
-//
-// The Atmel 8495 Microcoltroller: Reset input. A low level on this pin for longer than
-// the minimum pulse length will generate a reset, even if the clock is not
-// running and provided the reset pin has not been disabled. The minimum pulse length is 
-// given in Table 25-5 on page 240. 2000ns = .002mS
-// Shorter pulses are not guaranteed to generate a reset.
-//
-//  Power is never removed so the Sensor reset was removed and is not needed, 
-//  But might be needed if power is ever switched off.  Here is tested code.
-
-// This has been commented out due to a pin name conflict with the Heltec v3
-// This will need to be resolved if this function is to be utilized in the future
-
-/*
-    pinMode(WB_IO4, OUTPUT);        //Set IO4 Pin to Output (connected to *reset on sensor)
-    MESH_DEBUG_PRINTLN("Assert *reset (Low) for 1 mS");
-    digitalWrite(WB_IO4, LOW);      //Reset the Sensor
-    delay(1);                       //Wait for the minimum *reset, 1mS is longer than required minimum
-    MESH_DEBUG_PRINTLN("reset() - De-assert *reset (High)");
-    digitalWrite(WB_IO4, HIGH);     // Deassert Reset
-*/
-
     MESH_DEBUG_PRINTLN("reset() - Begin poling in 100mS intervals for a non-zero version");
     uint32_t start_time = millis();
     MESH_DEBUG_PRINTLN("reset() - Timeout, Start Time: %d milliseconds", start_time);
@@ -512,12 +344,6 @@ bool RAK12035_SoilMoisture::reset()
         return true;
 }
 
-
-/*------------------------------------------------------------------------------------------*
- * Below are the low-level I2C read and write functions. These handle the actual
- * communication with the sensor registers. The higher-level functions call these
- * to perform specific tasks.
- *------------------------------------------------------------------------------------------*/
 
 bool RAK12035_SoilMoisture::read_rak12035(uint8_t cmd, uint8_t *data, uint8_t length)
 {

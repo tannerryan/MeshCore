@@ -5,6 +5,7 @@
 
 namespace {
 
+/// Fragmented byte stream for serial command reader tests.
 class Console : public Stream {
   std::string input;
   size_t position = 0;
@@ -12,20 +13,25 @@ class Console : public Stream {
 public:
   std::string output;
 
+  /// Queue incoming bytes for a simulated companion session.
   void receive(const std::string& fragment) { input += fragment; }
 
+  /// Return unread bytes from the simulated input stream.
   int available() override { return static_cast<int>(input.size() - position); }
 
+  /// Read one byte from the simulated input stream.
   int read() override {
     return position < input.size() ? static_cast<unsigned char>(input[position++]) : -1;
   }
 
+  /// Write bytes to the simulated output stream.
   size_t write(uint8_t byte) override {
     output += static_cast<char>(byte);
     return 1;
   }
 };
 
+/// Verify serial command reader reads fragmented lines with one caller buffer.
 TEST(SerialCommandReader, ReadsFragmentedLinesWithOneCallerBuffer) {
   Console console;
   SerialCommandReader reader;
@@ -48,6 +54,7 @@ TEST(SerialCommandReader, ReadsFragmentedLinesWithOneCallerBuffer) {
   EXPECT_TRUE(console.output.empty());
 }
 
+/// Verify serial command reader discards overlong line and reads next command.
 TEST(SerialCommandReader, DiscardsOverlongLineAndReadsNextCommand) {
   Console console;
   SerialCommandReader reader;
@@ -66,6 +73,7 @@ TEST(SerialCommandReader, DiscardsOverlongLineAndReadsNextCommand) {
   EXPECT_FALSE(reader.read(console, line));
 }
 
+/// Verify serial command reader accepts line filling the buffer before terminator.
 TEST(SerialCommandReader, AcceptsLineFillingTheBufferBeforeTerminator) {
   Console console;
   SerialCommandReader reader;
@@ -77,6 +85,7 @@ TEST(SerialCommandReader, AcceptsLineFillingTheBufferBeforeTerminator) {
   EXPECT_TRUE(console.output.empty());
 }
 
+/// Verify serial command reader emits one blank line for region import with cr lf.
 TEST(SerialCommandReader, EmitsOneBlankLineForRegionImportWithCrLf) {
   Console console;
   SerialCommandReader reader;
@@ -95,6 +104,7 @@ TEST(SerialCommandReader, EmitsOneBlankLineForRegionImportWithCrLf) {
 
 } // namespace
 
+/// Run this host test suite and return its result.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

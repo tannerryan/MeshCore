@@ -5,14 +5,13 @@
 #include <MicroNMEA.h>
 #include <RTClib.h>
 #include <string.h>
-#include "GpsGuard.h"   // epochFromFields(); the guard itself only with GPS_GUARD
+#include "GpsGuard.h"   // epochFromFields is used even when GPS_GUARD is off.
 
 #ifndef GPS_PERIODIC_ACQUISITION_TIMEOUT_MS
     #define GPS_PERIODIC_ACQUISITION_TIMEOUT_MS 300000UL
 #endif
-// default limit for the periodic window before the first fix since boot (a cold start
-// can take up to ~30 min with a weak sky view); 0 = keep searching until a fix.
-// Can be changed at runtime with `gps firstfix`.
+// The first periodic fix uses a longer window for a cold start or weak sky view.
+// Zero keeps searching until a fix. The `gps firstfix` command changes this value.
 #ifndef GPS_FIRST_FIX_TIMEOUT_MS
     #define GPS_FIRST_FIX_TIMEOUT_MS 3600000UL
 #endif
@@ -31,6 +30,7 @@
     #define GPS_3D_FIX_PREFERRED_MS 300000UL
 #endif
 
+/// Parse serial NMEA fixes and manage periodic acquisition and clock updates.
 class MicroNMEALocationProvider : public LocationProvider {
     // MicroNMEA never writes past the length it is given, but its fixed-width field
     // skips can read a few bytes past the end of a malformed sentence. The zeroed tail
@@ -66,11 +66,12 @@ class MicroNMEALocationProvider : public LocationProvider {
     uint8_t _gsa_fix_mode = 0;      // fix mode from the last GSA: 1 = none, 2 = 2D, 3 = 3D
     unsigned long _gsa_ms = 0;
 
-    static bool isGsa(const char* id) {   // GPGSA, GNGSA, BDGSA, ...
+    /// Recognize a GSA sentence regardless of the talker prefix.
+    static bool isGsa(const char* id) {
         const size_t n = strlen(id);
         return n >= 3 && strcmp(id + n - 3, "GSA") == 0;
     }
-    // $--GSA,<mode A/M>,<fix 1/2/3>,...
+    /// Record the fix mode and arrival time from the second GSA field.
     void parseGsa(const char* s) {
         s = strchr(s, ',');
         if (s != NULL) s = strchr(s + 1, ',');
@@ -79,7 +80,7 @@ class MicroNMEALocationProvider : public LocationProvider {
             _gsa_ms = millis();
         }
     }
-    // 0 (unknown) if the receiver does not send GSA, or sent none recently
+    /// Return the latest GSA mode, or zero if missing or older than two seconds.
     uint8_t currentFixMode() const {
         return (_gsa_fix_mode != 0 && (uint32_t)(millis() - _gsa_ms) <= 2000) ? _gsa_fix_mode : 0;
     }
@@ -87,10 +88,12 @@ class MicroNMEALocationProvider : public LocationProvider {
     GpsGuard _guard;
 #endif
 
+    /// Compute elapsed milliseconds across a timer rollover.
     static uint32_t ageMs(unsigned long timestamp) {
         return (uint32_t)(millis() - timestamp);
     }
 
+    /// Write the elapsed milliseconds or "never" for an unseen event.
     static void formatAge(char* out, size_t out_size, bool seen, unsigned long timestamp) {
         if (!seen) {
             snprintf(out, out_size, "never");
@@ -99,6 +102,7 @@ class MicroNMEALocationProvider : public LocationProvider {
         }
     }
 
+    /// Start a fresh periodic search with an empty parser and reset receiver.
     void startPeriodicAcquisition() {
         nmea.clear();
         time_valid = 0;
@@ -110,6 +114,7 @@ class MicroNMEALocationProvider : public LocationProvider {
         _goodFixInWindow = false;
     }
 
+    /// Count any missed fix, stop the receiver and schedule the next search.
     void finishPeriodicAcquisition() {
         if (_firstFixInWindow == 0) fixStatsMiss();
         _driver->stop();
@@ -119,9 +124,8 @@ class MicroNMEALocationProvider : public LocationProvider {
         _nextAcquisition = millis() + _gpsPeriodSeconds * 1000UL;
     }
 
+    /// Accept a coherent fix, retaining a recent 3D position over a newer 2D fix.
     bool saveFix() {
-        // only store a fix when the snapshot is coherent (sats > 0).
-        // Returns true if the fix was accepted (stored, or kept out by a recent 3D fix).
         if (nmea.getNumSatellites() == 0) return false;
 #ifdef GPS_GUARD
         // only plausible, stable fixes become the last fix (position, telemetry, time sync)
@@ -149,6 +153,7 @@ class MicroNMEALocationProvider : public LocationProvider {
         return true;
     }
 
+    /// Use consecutive valid samples to synchronize the clock when requested and permitted.
     void updateTime() {
         if (!isValid() || (millis() - _last_nmea_ms) > 2000) time_valid = 0;   // no stale time
 
@@ -167,18 +172,18 @@ class MicroNMEALocationProvider : public LocationProvider {
         if (isValid()) time_valid++;
     }
 
-    // the time sync has had its chance: done, not needed, or refused by GPS_GUARD.
-    // updateTime() tries it on the tick where time_valid goes from 3 to 4.
+    /// Check whether the current search has allowed time for a pending clock update.
     bool timeSyncSettled() const {
         return _clock == nullptr || !_time_sync_needed || time_valid > 3;
     }
 
-    // the receiver's current date and time, or 0 if a field is out of range
+    /// Convert the current receiver fields to Unix seconds, returning zero for invalid fields.
     uint32_t currentEpoch() {
         return GpsGuard::epochFromFields(nmea.getYear(), nmea.getMonth(), nmea.getDay(),
                                          nmea.getHour(), nmea.getMinute(), nmea.getSecond());
     }
 
+    /// Ask the optional GPS guard whether the proposed clock change is acceptable.
     bool timeSyncAllowed() {
 #ifdef GPS_GUARD
         return _guard.acceptTime(getTimestamp(), _clock->getCurrentTime());
@@ -188,9 +193,11 @@ class MicroNMEALocationProvider : public LocationProvider {
     }
 
 public:
+    /// Borrow the serial driver and optional clock for the lifetime of the provider.
     MicroNMEALocationProvider(NmeaGpsDriver& driver, mesh::RTCClock* clock = nullptr)
         : nmea(_nmeaBuffer, NMEA_BUFFER_LEN), _clock(clock), _driver(&driver) {}
 
+    /// Start the receiver and initialize timing for a new acquisition.
     void begin() override {
         _begin_calls++;
         _onceDeadline = 0;
@@ -211,10 +218,12 @@ public:
         }
     }
 
+    /// Request a hardware reset from the serial driver.
     void reset() override {
         _driver->reset();
     }
 
+    /// Cancel pending searches and clear live parser state while retaining the saved fix.
     void stop() override {
         _stop_calls++;
         _onceDeadline = 0;
@@ -224,44 +233,54 @@ public:
         time_valid = 0;
     }
 
+    /// Report whether the serial receiver is running and enabled.
     bool isActive() override {
         return _driver->isActive();
     }
 
+    /// Check whether the driver can read a physical enable switch.
     bool hasHardwareEnableState() const override {
         return _driver->hasHardwareEnableState();
     }
 
+    /// Return the receiver switch state, defaulting to enabled when absent.
     bool isHardwareEnabled() const override {
         return _driver->isHardwareEnabled();
     }
 
+    /// Probe the UART for receiver activity using a timeout in milliseconds.
     bool detect(uint32_t timeout_ms) override {
         return _driver->detect(timeout_ms);
     }
 
+    /// Set the delay in seconds and make the next periodic search due immediately.
     void setGpsPeriod(uint32_t seconds) override {
         _gpsPeriodSeconds = seconds;
         _nextAcquisition = millis();
         _acquiringPeriodically = false;
     }
 
+    /// Return the delay in seconds, or zero for continuous acquisition.
     uint32_t getGpsPeriod() const override {
         return _gpsPeriodSeconds;
     }
 
+    /// Set the initial search limit in seconds. Zero disables that timeout.
     void setFirstFixTimeout(uint32_t seconds) override {
         _firstFixTimeoutSeconds = seconds;
     }
 
+    /// Return the initial search limit in seconds.
     uint32_t getFirstFixTimeout() const override {
         return _firstFixTimeoutSeconds;
     }
 
+    /// Return seconds since the current or last search began.
     uint32_t getAcquisitionAge() const override {
         return (uint32_t)(millis() - _acquisitionStarted) / 1000UL;
     }
 
+    /// Bring the next search forward or temporarily enable an idle receiver.
     bool startOnce() override {
         if (_gpsOn) { // already on, acquire now
             _nextAcquisition = millis();
@@ -272,27 +291,33 @@ public:
         return true;
     }
 
+    /// Clear old parser data and request synchronization from fresh samples.
     void syncTime() override {
         nmea.clear();
         LocationProvider::syncTime();
     }
 
-    // Position, altitude and satellite count describe the last saved fix
-    // Before the first saved fix, fall back to the live parser state
-    // (not with GPS_GUARD: an unverified position is never reported).
 #ifdef GPS_GUARD
+    /// Borrow the guard used to validate serial fixes and time updates.
     GpsGuard* getGuard() override { return &_guard; }
+    /// Report whether a fix has passed the guard.
     bool hasValidFix() override { return _lastFix.valid; }
+    /// Return saved latitude in microdegrees, or zero before a fix passes the guard.
     long getLatitude() override { return _lastFix.latitude; }
+    /// Return saved longitude in microdegrees, or zero before a fix passes the guard.
     long getLongitude() override { return _lastFix.longitude; }
+    /// Return saved altitude in millimetres, or zero before a fix passes the guard.
     long getAltitude() override { return _lastFix.altitude; }
 #else
+    /// Return saved latitude in microdegrees, falling back to the live parser.
     long getLatitude() override {
         return _lastFix.valid ? _lastFix.latitude : nmea.getLatitude();
     }
+    /// Return saved longitude in microdegrees, falling back to the live parser.
     long getLongitude() override {
         return _lastFix.valid ? _lastFix.longitude : nmea.getLongitude();
     }
+    /// Return saved or live altitude in millimetres, or zero when unavailable.
     long getAltitude() override {
         if (_lastFix.valid) return _lastFix.altitude;
         long alt = 0;
@@ -301,14 +326,14 @@ public:
     }
 #endif
 
-    // GPS time minus clock time, from a current fix with a settled time
+    /// Write GPS time minus local time in seconds once the receiver clock settles.
     bool getClockOffset(long& offset) override {
         if (_clock == nullptr || !isValid() || time_valid < 3 || currentEpoch() == 0) return false;
         offset = (long)getTimestamp() - (long)_clock->getCurrentTime();
         return true;
     }
 
-    // write the current GPS time to the clock now (caller has done its own checks)
+    /// Apply settled GPS time immediately after the caller has checked the proposed change.
     bool applyTimeNow() override {
         if (_clock == nullptr || !isValid() || time_valid < 3 || currentEpoch() == 0) return false;
         _clock->setCurrentTime(getTimestamp());
@@ -316,24 +341,31 @@ public:
         _last_time_sync = millis();
         return true;
     }
+    /// Return the saved satellite count or the live count before the first saved fix.
     long satellitesCount() override {
         return _lastFix.valid ? _lastFix.satellites : nmea.getNumSatellites();
     }
+    /// Read the parser validity flag independently of any guard checks.
     bool isValid() override { return nmea.isValid(); }
 
+    /// Return current Unix seconds or the saved timestamp if live time is unusable.
     long getTimestamp() override {
         if (!nmea.isValid()) return _lastFix.timestamp;
         uint32_t t = currentEpoch();
         return t != 0 ? t : _lastFix.timestamp;
     }
 
+    /// Discard pending UART bytes.
     void drain() override { _driver->drain(); }
+    /// Borrow the current sentence until the parser buffer changes.
     const char* getSentence() const { return nmea.getSentence(); }
 
+    /// Forward a command to the serial driver for NMEA framing.
     void sendSentence(const char* sentence) override {
         _driver->sendNmeaSentence(sentence);
     }
 
+    /// Parse incoming sentences until one matches the prefix or the millisecond timeout expires.
     bool waitFor(const char* prefix, uint32_t timeout_ms) override {
         const size_t prefixLength = strlen(prefix);
         const uint32_t deadline = millis() + timeout_ms;
@@ -353,6 +385,7 @@ public:
         return false;
     }
 
+    /// Process incoming fixes, schedule receiver power changes and service clock updates.
     void loop() override {
         if (_driver->pollGpsSwitch()) _gpsOn = true;
 
@@ -441,6 +474,7 @@ public:
         updateTime();
     }
 
+    /// Write UART counts, checksum results, sample ages and fix mode into the supplied buffer.
     void formatDiagnostics(char* out, size_t out_size) override {
         if (out_size == 0) return;
 

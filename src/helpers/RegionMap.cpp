@@ -3,15 +3,16 @@
 #include <helpers/TxtDataHelpers.h>
 #include <SHA256.h>
 
-// helper class for region map exporter, we emulate Stream with a safe buffer writer.
-
+/// Adapt a fixed text buffer to the write-only stream used by the region exporter.
 class BufStream : public Stream {
 public:
+  /// Borrow the output buffer and reserve space for a terminator when possible.
   BufStream(char *buf, size_t max_len)
     : _buf(buf), _max_len(max_len), _pos(0) {
     if (_max_len > 0) _buf[0] = 0;
   }
 
+  /// Append one byte and terminate the text, returning zero if full.
   size_t write(uint8_t c) override {
     if (_pos + 1 >= _max_len) return 0;
     _buf[_pos++] = c;
@@ -19,6 +20,7 @@ public:
     return 1;
   }
 
+  /// Append as many bytes as fit and return the count written.
   size_t write(const uint8_t *buffer, size_t size) override {
     size_t written = 0;
     while (written < size) {
@@ -28,11 +30,16 @@ public:
     return written;
   }
 
+  /// Report no readable bytes on this output stream.
   int available() override { return 0; }
+  /// Return the end-of-input sentinel for this write-only stream.
   int read() override { return -1; }
+  /// Report that there is no input byte to inspect.
   int peek() override { return -1; }
+  /// Leave the buffer unchanged because writes take effect immediately.
   void flush() override {}
 
+  /// Return the number of stored bytes excluding the terminator.
   size_t length() const { return _pos; }
 
 private:
@@ -51,10 +58,10 @@ RegionMap::RegionMap(TransportKeyStore& store) : _store(&store) {
 }
 
 bool RegionMap::is_name_char(uint8_t c) {
-  // accept all alpha-num or accented characters, but exclude most punctuation chars
   return c == '-' || c == '$' || c == '#' || (c >= '0' && c <= '9') || c >= 'A';
 }
 
+/// Borrow the name after its optional leading hash sign.
 static const char* skip_hash(const char* name) {
   return *name == '#' ? name + 1 : name;
 }
@@ -342,7 +349,7 @@ size_t RegionMap::exportTo(char *dest, size_t max_len) const {
   if (!dest || max_len == 0) return 0;
 
   BufStream bs(dest, max_len);
-  exportTo(bs);              // ← reuse existing logic
+  exportTo(bs);
   return bs.length();
 }
 

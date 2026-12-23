@@ -7,7 +7,6 @@
 #include <helpers/UTF8Helpers.h>
 #include <helpers/BaseSerialInterface.h>
 
-/* ------------------------------ Config -------------------------------- */
 
 #ifndef LORA_BW
   #define LORA_BW 250
@@ -76,20 +75,17 @@ void MyMesh::putNeighbour(const mesh::Identity &id, uint32_t timestamp, float sn
   uint32_t oldest_timestamp = 0xFFFFFFFF;
   NeighbourInfo *neighbour = &neighbours[0];
   for (int i = 0; i < MAX_NEIGHBOURS; i++) {
-    // if neighbour already known, we should update it
     if (id.matches(neighbours[i].id)) {
       neighbour = &neighbours[i];
       break;
     }
 
-    // otherwise we should update the least recently updated neighbour
     if (neighbours[i].heard_timestamp < oldest_timestamp) {
       neighbour = &neighbours[i];
       oldest_timestamp = neighbour->heard_timestamp;
     }
   }
 
-  // update neighbour info
   neighbour->id = id;
   neighbour->advert_timestamp = timestamp;
   neighbour->heard_timestamp = getRTCClock()->getCurrentTime();
@@ -220,8 +216,8 @@ uint8_t MyMesh::handleAnonClockReq(const mesh::Identity& sender, uint32_t sender
   return 0;
 }
 
-/* --------------------- Cayenne LPP helpers ----------------------------*/
 
+/// Require complete telemetry threshold fields with at most four bytes per value.
 static bool validDeltaFields(const uint8_t* fields, size_t size) {
   size_t offset = 0;
   while (size - offset >= 2) {
@@ -232,13 +228,12 @@ static bool validDeltaFields(const uint8_t* fields, size_t size) {
   return offset == size;
 }
 
+/// Decode the first matching telemetry value or return the supplied default.
 static float findTelemValue(const uint8_t* buf, uint8_t size, uint8_t channel, uint8_t type, float def_value) {
   uint8_t i = 0;
 
   while (i + 2 < size) {
-    // Get channel #
     uint8_t ch = buf[i++];
-    // Get data type
     uint8_t t = buf[i++];
     uint8_t sz = LPPData::getDataSize(t);
 
@@ -250,7 +245,6 @@ static float findTelemValue(const uint8_t* buf, uint8_t size, uint8_t channel, u
   return def_value;   // not found
 }
 
-/* ------------------ end Cayenne LPP helpers ----------------------*/
 
 bool MyMesh::telemHasChanged(ClientInfo* c) {
   auto buf = telemetry.getBuffer();
@@ -292,8 +286,6 @@ bool MyMesh::telemHasChanged(ClientInfo* c) {
 }
 
 int MyMesh::handleRequest(ClientInfo *sender, uint32_t sender_timestamp, uint8_t *payload, size_t payload_len) {
-  // uint32_t now = getRTCClock()->getCurrentTimeUnique();
-  // memcpy(reply_data, &now, 4);   // response packets always prefixed with timestamp
   memcpy(reply_data, &sender_timestamp, 4); // reflect sender_timestamp back in response packet (kind of like a 'tag')
 
   if (payload[0] == REQ_TYPE_GET_STATUS) {  // guests can also access this now
@@ -483,7 +475,7 @@ int MyMesh::handleRequest(ClientInfo *from, uint32_t sender_timestamp, uint8_t r
       from->extra.sensor.expiry_timestamp = getRTCClock()->getCurrentTime() + timeout_secs;
       from->extra.sensor.min_deltas_len = min_deltas_len;
       memcpy(from->extra.sensor.min_deltas, &payload[8], min_deltas_len);
-      // reply with actual expiry seconds (we could modify/impose restriction)
+      // Reply with the applied expiry in seconds.
       memcpy(&reply_data[4], &timeout_secs, 2);
       memset(&reply_data[6], 0, 2);  // reserved
       strcpy((char *)&reply_data[8], r ? r->name : "");  // reply with name of scope that will be used
@@ -769,6 +761,7 @@ void MyMesh::getPeerSharedSecret(uint8_t *dest_secret, int peer_idx) {
   }
 }
 
+/// Recognize a shared advertisement by its pair of zero transport codes.
 static bool isShare(const mesh::Packet *packet) {
   if (packet->hasTransportCodes()) {
     return packet->transport_codes[0] == 0 && packet->transport_codes[1] == 0;  // codes { 0, 0 } means 'send to nowhere'
@@ -780,7 +773,6 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
                           const uint8_t *app_data, size_t app_data_len) {
   mesh::Mesh::onAdvertRecv(packet, id, timestamp, app_data, app_data_len); // chain to super impl
 
-  // if this a zero hop advert (and not via 'Share'), add it to neighbours
   if (packet->getPathHashCount() == 0 && !isShare(packet)) {
     AdvertDataParser parser(app_data, app_data_len);
     if (parser.isValid() && parser.getType() == ADV_TYPE_REPEATER) { // just keep neigbouring Repeaters
@@ -887,11 +879,11 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
       if (text_len > 0) {
         uint32_t timestamp = getRTCClock()->getCurrentTimeUnique();
         if (timestamp == sender_timestamp) {
-          // WORKAROUND: the two timestamps need to be different, in the CLI view
+          // Keep reply timestamps distinct so clients identify each response.
           timestamp++;
         }
         memcpy(temp, &timestamp, 4);        // mostly an extra blob to help make packet_hash unique
-        temp[4] = (TXT_TYPE_CLI_DATA << 2); // NOTE: legacy was: TXT_TYPE_PLAIN
+        temp[4] = (TXT_TYPE_CLI_DATA << 2);
         _reply_echo.note(temp, 5 + text_len);
 
         auto reply = createDatagram(PAYLOAD_TYPE_TXT_MSG, client->id, secret, temp, 5 + text_len);
@@ -918,14 +910,12 @@ bool MyMesh::onPeerPathRecv(mesh::Packet *packet, int sender_idx, const uint8_t 
     MESH_DEBUG_PRINTLN("PATH to client, path_len=%d", (uint32_t)path_len);
     auto client = acl.getClientByIdx(i);
 
-    // store a copy of path, for sendDirect()
     client->out_path_len = mesh::Packet::copyPath(client->out_path, path, path_len);
     client->last_activity = getRTCClock()->getCurrentTime();
   } else {
     MESH_DEBUG_PRINTLN("onPeerPathRecv: invalid peer idx: %d", i);
   }
 
-  // NOTE: no reciprocal path send!!
   return false;
 }
 
@@ -1054,14 +1044,14 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   _prefs.cr = LORA_CR;
   _prefs.tx_power_dbm = LORA_TX_POWER;
 #ifndef OBSERVER_ONLY
-  _prefs.advert_interval = 0;
-  _prefs.flood_advert_interval = 0;
+  _prefs.advert_interval = 120;
+  _prefs.flood_advert_interval = 23;
 #endif
   _prefs.flood_max = 64;
   _prefs.flood_max_unscoped = 64;
   _prefs.flood_max_advert = 8;
   _prefs.interference_threshold = 0; // disabled
-  _prefs.cad_enabled = 0;            // hardware CAD before TX (off by default; 'set cad on')
+  _prefs.cad_enabled = 0;            // Hardware CAD before TX starts off.
   _prefs.loop_detect = LOOP_DETECT_MINIMAL;
 
   // bridge defaults
@@ -1084,7 +1074,7 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
 #ifdef SX126X_RX_BOOSTED_GAIN
   _prefs.rx_boosted_gain = SX126X_RX_BOOSTED_GAIN;
 #else
-  _prefs.rx_boosted_gain = 1; // enabled by default;
+  _prefs.rx_boosted_gain = 1; // This role defaults to boosted RX gain.
 #endif
 #endif
   _prefs.radio_fem_rxgain = 1;
@@ -1488,7 +1478,6 @@ void MyMesh::loop() {
     telemetry.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);
     // query other sensors -- target specific
     sensors.querySensors(0xFF, telemetry);  // allow all telemetry permissions
-  	// This MCU temperature will be overridden by external sensors (if any)
     float temperature = board.getMCUTemperature();
     if (!isnan(temperature)) {   // Supported boards with built-in temperature sensor. ESP32-C3 may return NAN
       telemetry.addTemperature(TELEM_CHANNEL_SELF, temperature);    // Built-in MCU Temperature
@@ -1536,10 +1525,10 @@ void MyMesh::loop() {
   last_millis = now;
 }
 
-// To check if there is pending work
 bool MyMesh::hasPendingWork() const {
 #if defined(WITH_BRIDGE)
-  if (bridge.isRunning()) return true;  // bridge needs WiFi radio, can't sleep
+  // The active serial bridge needs regular service even when the transmit queue is empty.
+  if (bridge.isRunning()) return true;
 #endif
   return _mgr->getOutboundTotal() > 0;
 }

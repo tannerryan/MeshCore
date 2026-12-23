@@ -37,6 +37,7 @@
 
 #include "icons.h"
 
+/// Startup page showing firmware version and build date.
 class SplashScreen : public UIScreen {
   UITask* _task;
   unsigned long dismiss_after;
@@ -44,6 +45,7 @@ class SplashScreen : public UIScreen {
   const char* _build_date;
 
 public:
+  /// Copy the visible firmware version and schedule splash dismissal.
   SplashScreen(UITask* task, const char* ver, const char* build_date) : _task(task) {
     // strip off dash and commit hash by changing dash to null terminator
     // e.g: v1.2.3-abcdef -> v1.2.3
@@ -59,6 +61,7 @@ public:
     dismiss_after = millis() + BOOT_SCREEN_MILLIS;
   }
 
+  /// Draw this screen and return milliseconds until its next refresh.
   int render(DisplayDriver& display) override {
     // meshcore logo
     display.setColor(UIColor::corp_blue);
@@ -85,6 +88,7 @@ public:
     return 1000;
   }
 
+  /// Advance screen timers without blocking the main loop.
   void poll() override {
     if (millis() >= dismiss_after) {
       _task->gotoHomeScreen();
@@ -93,7 +97,7 @@ public:
 };
 
 #if ENV_INCLUDE_GPS == 1
-// exact period with the largest unit that divides it: "30s", "5m", "2h"
+/// Format a GPS interval using an exact seconds, minutes or hours unit.
 static void formatGpsPeriod(char* buf, size_t size, uint32_t seconds) {
   if (seconds % 3600 == 0) {
     snprintf(buf, size, "%luh", (unsigned long)(seconds / 3600));
@@ -104,7 +108,7 @@ static void formatGpsPeriod(char* buf, size_t size, uint32_t seconds) {
   }
 }
 
-// age of the last fix, rounded down to a single unit: "45s", "12m", "3h"
+/// Format the last GPS fix age using the largest practical unit.
 static void formatFixAge(char* buf, size_t size, uint32_t seconds) {
   if (seconds < 60) {
     snprintf(buf, size, "%lus", (unsigned long)seconds);
@@ -116,12 +120,15 @@ static void formatFixAge(char* buf, size_t size, uint32_t seconds) {
 }
 #endif
 
+/// Recent advert name with its receive time.
 struct AdvertPath {
   char    name[32];
   uint32_t recv_timestamp;
 };
 
+/// Main companion page for status, contacts and controls.
 class HomeScreen : public UIScreen {
+  /// Pages reachable from the main companion screen.
   enum HomePage {
     FIRST,
     RECENT,
@@ -160,6 +167,7 @@ class HomeScreen : public UIScreen {
   uint32_t discovery_req_time = 0;
 #endif
 
+  /// Draw a battery indicator from millivolt readings.
   void renderBatteryIndicator(DisplayDriver& display, uint16_t batteryMilliVolts) {
     // Convert millivolts to percentage
 #ifndef BATT_MIN_MILLIVOLTS
@@ -231,6 +239,7 @@ class HomeScreen : public UIScreen {
   int sensors_scroll_offset = 0;
   int next_sensors_refresh = 0;
 
+  /// Refresh sensor values shown on the home screen.
   void refresh_sensors() {
     if (millis() > next_sensors_refresh) {
       sensors_lpp.reset();
@@ -252,6 +261,7 @@ class HomeScreen : public UIScreen {
   }
 
 public:
+  /// Bind home-page data sources and initialize recent display state.
   HomeScreen(UITask* task, mesh::RTCClock* rtc, SensorManager* sensors, NodePrefs* node_prefs)
      : _task(task), _rtc(rtc), _sensors(sensors), _node_prefs(node_prefs), _page(0),
        _shutdown_init(false), sensors_lpp(200)
@@ -260,6 +270,7 @@ public:
     recent_next_idx = 0;
   }
 
+  /// Move a discovered contact into the bounded recent list.
   void addToRecents(ContactInfo &contact) {
     auto p = &recent[recent_next_idx];
     recent_next_idx = (recent_next_idx + 1) % UI_RECENT_LIST_SIZE;
@@ -269,6 +280,7 @@ public:
   }
 
 #if UI_DISCOVER_SCREEN
+  /// Queue a node discovery request when UI conditions allow it.
   bool sendDiscoverRequest() {
     uint8_t cmd_bytes[6];
     cmd_bytes[0] = CTL_TYPE_NODE_DISCOVER_REQ | 1; // DISCOVER_REQ | prefix only
@@ -285,6 +297,7 @@ public:
     return false;
   }
 
+  /// Update discovered nodes from a received control response.
   void handleDiscoverResponse(const mesh::Packet* packet) {
     if (disc_nodes_count < DISCOVERED_NODES_TABLE_SIZE && memcmp(&packet->payload[2], &disc_node_req_tag, 4) == 0) {
       auto d = &discovered[disc_nodes_count++];
@@ -302,12 +315,14 @@ public:
   }
 #endif
 
+  /// Advance screen timers without blocking the main loop.
   void poll() override {
     if (_shutdown_init && !_task->isButtonPressed()) {  // must wait for USR button to be released
       _task->shutdown();
     }
   }
 
+  /// Draw this screen and return milliseconds until its next refresh.
   int render(DisplayDriver& display) override {
     display.setColor(UIColor::title_bkg);
     display.fillRect(0, 0, display.width(), 12);
@@ -690,6 +705,7 @@ public:
     return 5000;   // next render after 5000 ms
   }
 
+  /// Handle one input key and report whether the screen consumed it.
   bool handleInput(char c) override {
     if (c == KEY_LEFT || c == KEY_PREV) {
       _page = (_page + HomePage::Count - 1) % HomePage::Count;
@@ -781,10 +797,12 @@ public:
   #define UI_MSG_PREVIEW_SIZE 78
 #endif
 
+/// Display recent message previews and input actions.
 class MsgPreviewScreen : public UIScreen {
   UITask* _task;
   mesh::RTCClock* _rtc;
 
+  /// One stored message preview entry.
   struct MsgEntry {
     uint32_t timestamp;
     char origin[62];
@@ -796,8 +814,10 @@ class MsgPreviewScreen : public UIScreen {
   MsgEntry unread[MAX_UNREAD_MSGS];
 
 public:
+  /// Bind the message preview page to its UI and clock.
   MsgPreviewScreen(UITask* task, mesh::RTCClock* rtc) : _task(task), _rtc(rtc) { num_unread = 0; }
 
+  /// Append a bounded message preview for display.
   void addPreview(uint8_t path_count, const char* from_name, const char* msg) {
     head = (head + 1) % MAX_UNREAD_MSGS;
     if (num_unread < MAX_UNREAD_MSGS) num_unread++;
@@ -812,6 +832,7 @@ public:
     StrHelper::strncpy(p->msg, msg, sizeof(p->msg));
   }
 
+  /// Draw this screen and return milliseconds until its next refresh.
   int render(DisplayDriver& display) override {
     char tmp[16];
     display.setCursor(0, 0);
@@ -850,6 +871,7 @@ public:
     return display.isEink() ? 10000 : 1000; // 10 s for eink
   }
 
+  /// Handle one input key and report whether the screen consumed it.
   bool handleInput(char c) override {
     if (c == KEY_NEXT || c == KEY_RIGHT) {
       head = (head + MAX_UNREAD_MSGS - 1) % MAX_UNREAD_MSGS;
@@ -1249,7 +1271,7 @@ void UITask::loop() {
 #ifdef KEEP_DISPLAY_ON_USB
       // Opt-in: refresh the auto-off deadline while externally powered, so the
       // timer counts from the moment external power is removed. Off by default
-      // because OLED panels burn in quickly; only enable for LCD targets or
+      // because OLED panels burn in quickly. Enable only for LCD targets or
       // where the display is replaceable.
       if (board.isExternalPowered()) {
         _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;

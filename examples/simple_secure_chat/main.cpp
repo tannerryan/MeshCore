@@ -17,8 +17,6 @@
 #include <RTClib.h>
 #include <target.h>
 
-/* ---------------------------------- CONFIGURATION ------------------------------------- */
-
 #define FIRMWARE_VER_TEXT FIRMWARE_VERSION " (build: " FIRMWARE_BUILD_DATE ")"
 
 #ifndef LORA_BW
@@ -48,7 +46,7 @@
 
 #define  PUBLIC_GROUP_PSK  "izOH6cXN6mrJ5e26oRXNcg=="
 
-// Believe it or not, this std C function is busted on some platforms!
+/// Parse a leading unsigned decimal number without platform atoi differences.
 static uint32_t _atoi(const char* sp) {
   uint32_t n = 0;
   while (*sp && *sp >= '0' && *sp <= '9') {
@@ -58,23 +56,24 @@ static uint32_t _atoi(const char* sp) {
   return n;
 }
 
-/* -------------------------------------------------------------------------------------- */
-
-struct NodePrefs {  // persisted to file
-  float airtime_factor;
+/// Persist terminal identity display, location and radio choices.
+struct NodePrefs {
+  float airtime_factor;  // Ratio of idle to permitted airtime.
   char node_name[32];
-  double node_lat, node_lon;
-  float freq;
-  int8_t tx_power_dbm;
+  double node_lat, node_lon;  // Decimal degrees.
+  float freq;  // MHz.
+  int8_t tx_power_dbm;  // Requested dBm.
   uint8_t unused[3];
 };
 
+/// Run the local terminal, contact store and mesh callbacks.
 class MyMesh : public BaseChatMesh, ContactVisitor {
   FILESYSTEM* _fs;
   NodePrefs _prefs;
   float bandwidth = LORA_BW;
   uint8_t sf = LORA_SF, cr = LORA_CR;
 
+  /// Return the current requested frequency, bandwidth, spreading and power.
   LoRaProfile profile() const { return {_prefs.freq, bandwidth, sf, cr, _prefs.tx_power_dbm}; }
   uint32_t expected_ack_crc;
   ChannelDetails* _public;
@@ -84,14 +83,17 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
   uint8_t tmp_buf[256];
   char hex_buf[512];
 
+  /// Send a peer flood with two bytes per hop.
   void sendFloodScoped(const ContactInfo& recipient, mesh::Packet* pkt, uint32_t delay) override {
     terminal_chat::sendOriginFlood(*this, pkt, delay);
   }
 
+  /// Send a group flood with two bytes per hop.
   void sendFloodScoped(const mesh::GroupChannel& channel, mesh::Packet* pkt, uint32_t delay) override {
     terminal_chat::sendOriginFlood(*this, pkt, delay);
   }
 
+  /// Return the short contact-role name shown by the terminal.
   const char* getTypeName(uint8_t type) const {
     if (type == ADV_TYPE_CHAT) return "Chat";
     if (type == ADV_TYPE_REPEATER) return "Repeater";
@@ -99,6 +101,7 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
     return "??";  // unknown
   }
 
+  /// Load the validated contact snapshot, keeping stored encoded paths.
   void loadContacts() {
     File file = contact_snapshot::open(_fs, "/contacts");
     if (file) {
@@ -131,6 +134,7 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
     }
   }
 
+  /// Save a verified contact snapshot and report whether it committed.
   bool saveContacts() {
     const auto write = [&](File& file) {
       ContactsIterator iter = startContactsIterator();
@@ -159,12 +163,14 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
   bool contactsPending = false;
   uint32_t saveAt = 0;
 
+  /// Schedule contact persistence at the first pending edit deadline.
   void queueContacts() {
     // Keep the first deadline even if adverts keep arriving.
     if (!contactsPending) saveAt = futureMillis(5000);
     contactsPending = true;
   }
 
+  /// Save pending contact edits and report whether the write succeeded.
   bool flushContacts() {
     contactsPending = !saveContacts();
     if (contactsPending) {
@@ -174,6 +180,7 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
     return !contactsPending;
   }
 
+  /// Advance the mesh clock to a Unix timestamp in seconds.
   void setClock(uint32_t timestamp) {
     uint32_t curr = getRTCClock()->getCurrentTime();
     if (timestamp > curr) {
@@ -184,6 +191,7 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
     }
   }
 
+  /// Import a contact card from the terminal command text.
   void importCard(const char* command) {
     while (*command == ' ') command++;   // skip leading spaces
     if (memcmp(command, "meshcore://", 11) == 0) {
@@ -207,18 +215,22 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
   }
 
 protected:
+  /// Return the configured ratio of idle to permitted radio airtime.
   float getAirtimeBudgetFactor() const override {
     return _prefs.airtime_factor;
   }
 
+  /// Disable score-based receive delay for terminal traffic.
   int calcRxDelay(float score, uint32_t air_time) const override {
     return 0;  // disable rxdelay
   }
 
+  /// Allow the terminal to relay otherwise eligible mesh packets.
   bool allowPacketForward(const mesh::Packet* packet) override {
     return true;
   }
 
+  /// Display a discovered contact and schedule its updated record for saving.
   void onDiscoveredContact(ContactInfo& contact, bool is_new, uint8_t path_len, const uint8_t* path) override {
 
     Serial.printf("ADVERT from -> %s\n", contact.name);
@@ -228,25 +240,23 @@ protected:
     queueContacts();
   }
 
+  /// Report a learned route and schedule the contact snapshot.
   void onContactPathUpdated(const ContactInfo& contact) override {
     Serial.printf("PATH to: %s, path_len=%d\n", contact.name, (uint32_t) contact.out_path_len);
     queueContacts();
   }
 
+  /// Print the expected ACK round-trip time and clear the pending ACK code.
   ContactInfo* processAck(const uint8_t *data) override {
     if (memcmp(data, &expected_ack_crc, 4) == 0) {     // got an ACK from recipient
       Serial.printf("   Got ACK! (round trip: %d millis)\n", _ms->getMillis() - last_msg_sent);
-      // NOTE: the same ACK can be received multiple times!
       expected_ack_crc = 0;  // reset our expected hash, now that we have received ACK
       return NULL;
     }
-
-    //uint32_t crc;
-    //memcpy(&crc, data, 4);
-    //MESH_DEBUG_PRINTLN("unknown ACK received: %08X (expected: %08X)", crc, expected_ack_crc);
     return NULL;
   }
 
+  /// Print a received peer message and apply an explicit clock-sync request.
   void onMessageRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text) override {
     Serial.printf("(%s) MSG -> from %s\n", pkt->isRouteDirect() ? "DIRECT" : "FLOOD", from.name);
     Serial.printf("   %s\n", text);
@@ -256,15 +266,19 @@ protected:
     }
   }
 
+  /// Ignore command data in this local terminal role.
   void onCommandDataRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text) override {
   }
 
+  /// Decline remote CLI commands for this terminal role.
   void onCLICommandRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text, char* reply) override {
   }
 
+  /// Ignore signed message callbacks not displayed by the terminal.
   void onSignedMessageRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t sender_timestamp, const uint8_t *sender_prefix, const char *text) override {
   }
 
+  /// Print a received Public channel message and its route type.
   void onChannelMessageRecv(const mesh::GroupChannel& channel, mesh::Packet* pkt, uint32_t timestamp, const char *text) override {
     if (pkt->isRouteDirect()) {
       Serial.printf("PUBLIC CHANNEL MSG -> (Direct!)\n");
@@ -274,32 +288,36 @@ protected:
     Serial.printf("   %s\n", text);
   }
 
+  /// Return no response to unsupported contact requests.
   uint8_t onContactRequest(const ContactInfo& contact, uint32_t sender_timestamp, const uint8_t* data, uint8_t len, uint8_t* reply) override {
     return 0;  // unknown
   }
 
+  /// Ignore unsupported contact responses.
   void onContactResponse(const ContactInfo& contact, const uint8_t* data, uint8_t len) override {
-    // not supported
   }
 
+  /// Return the flood ACK timeout in milliseconds from packet airtime.
   uint32_t calcFloodTimeoutMillisFor(uint32_t pkt_airtime_millis) const override {
     return SEND_TIMEOUT_BASE_MILLIS + (FLOOD_SEND_TIMEOUT_FACTOR * pkt_airtime_millis);
   }
+  /// Return the direct ACK timeout in milliseconds for the encoded hop count.
   uint32_t calcDirectTimeoutMillisFor(uint32_t pkt_airtime_millis, uint8_t path_len) const override {
     uint8_t path_hash_count = path_len & 63;
     return SEND_TIMEOUT_BASE_MILLIS + 
          ( (pkt_airtime_millis*DIRECT_SEND_PERHOP_FACTOR + DIRECT_SEND_PERHOP_EXTRA_MILLIS) * (path_hash_count + 1));
   }
 
+  /// Tell the local operator that the expected ACK did not arrive in time.
   void onSendTimeout() override {
     Serial.println("   ERROR: timed out, no ACK.");
   }
 
 public:
+  /// Allocate process-lifetime scheduling helpers and initialize terminal defaults.
   MyMesh(mesh::Radio& radio, StdRNG& rng, mesh::RTCClock& rtc, SimpleMeshTables& tables)
      : BaseChatMesh(radio, *new ArduinoMillis(), rng, rtc, *new StaticPoolPacketManager(16), tables)
   {
-    // defaults
     memset(&_prefs, 0, sizeof(_prefs));
     _prefs.airtime_factor = 1.0;
     strcpy(_prefs.node_name, "NONAME");
@@ -310,6 +328,7 @@ public:
     curr_recipient = NULL;
   }
 
+  /// Load validated identity, settings and contacts, then apply the saved radio profile.
   void begin(FILESYSTEM& fs) {
     _fs = &fs;
 
@@ -336,7 +355,7 @@ public:
       file.close();
       if (state != lora::State::Fault) {
         _prefs.node_name[sizeof(_prefs.node_name) - 1] = 0;
-        restore = path == paths[0] && state == lora::State::On && !lora::revoked(_fs);
+        restore = path == paths[0] && state == lora::State::On && !lora::revoked(_fs, "/node_prefs");
         damaged = false;
         break;
       }
@@ -347,6 +366,7 @@ public:
     _public = addChannel("Public", PUBLIC_GROUP_PSK);
   }
 
+  /// Classify a complete terminal preference record and its permission trailer.
   static lora::State readPrefs(File& file, NodePrefs& prefs, float& bw, uint8_t& spread, uint8_t& coding) {
     if (file.size() != sizeof(prefs) + sizeof(bw) + 2 + lora::TailSize ||
         file.read(reinterpret_cast<uint8_t*>(&prefs), sizeof(prefs)) != sizeof(prefs) ||
@@ -357,6 +377,7 @@ public:
     return state == lora::State::Unknown ? lora::State::Fault : state;
   }
 
+  /// Verify and commit terminal preferences with their current TX grant.
   bool savePrefs(bool confirm = false) {
     radio_driver.checkProfile(profile());
     return lora::save(_fs, "/node_prefs", "terminal", profile(), confirm || radio_driver.txGranted(),
@@ -372,6 +393,7 @@ public:
         });
   }
 
+  /// Print the terminal name, full public key and help hint.
   void showWelcome() {
     Serial.println("===== MeshCore Chat Terminal =====");
     Serial.println();
@@ -382,7 +404,7 @@ public:
     Serial.println();
   }
 
-  // ContactVisitor
+  /// Print one contact with its relative last-advert time.
   void onContactVisit(const ContactInfo& contact) override {
     Serial.printf("   %s - ", contact.name);
     char tmp[40];
@@ -391,6 +413,7 @@ public:
     Serial.println(tmp);
   }
 
+  /// Execute one local console command and print its result.
   void handleCommand(const char* command) {
     while (*command == ' ') command++;  // skip leading spaces
 
@@ -558,6 +581,7 @@ public:
     }
   }
 
+  /// Service mesh traffic, pending contact saves and the local console.
   void loop() {
     BaseChatMesh::loop();
     if (contactsPending && millisHasNowPassed(saveAt)) flushContacts();
@@ -571,6 +595,7 @@ StdRNG fast_rng;
 SimpleMeshTables tables;
 MyMesh the_mesh(radio_driver, fast_rng, rtc_clock, tables);
 
+/// Initialize the board, radio, identity store and terminal console.
 void setup() {
   Serial.begin(115200);
 
@@ -595,6 +620,7 @@ void setup() {
 
 }
 
+/// Service terminal traffic, the mesh clock and an optional watchdog.
 void loop() {
   the_mesh.loop();
   rtc_clock.tick();

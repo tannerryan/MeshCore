@@ -3,17 +3,17 @@
 #include <stdint.h>
 #include <stddef.h>
 
-// Mock SHA256 for native testing — deterministic but not cryptographic.
-// finalize() writes real (non-garbage) output so calculatePacketHash() produces
-// distinguishable results for packets with different payloads.
 #include <string.h>
 
+/// Deterministic noncryptographic hash double that distinguishes packet payloads.
 class SHA256 {
   uint8_t _state[32];
   size_t _len;
 public:
+  /// Initialize deterministic hash state for host tests.
   SHA256() : _len(0) { memset(_state, 0, sizeof(_state)); }
 
+  /// Feed bytes into the deterministic hash state.
   void update(const void* data, size_t len) {
     const uint8_t* bytes = static_cast<const uint8_t*>(data);
     for (size_t i = 0; i < len; i++) {
@@ -24,12 +24,15 @@ public:
     }
   }
 
+  /// Copy the deterministic hash output to the caller.
   void finalize(uint8_t* hash, size_t hashLen) {
     for (size_t i = 0; i < hashLen; i++) {
       hash[i] = _state[i % 32];
     }
   }
 
+  /// Accept the HMAC reset call in this host stub.
   void resetHMAC(const uint8_t* key, size_t keyLen) {}
+  /// Accept the HMAC finalization call in this host stub.
   void finalizeHMAC(const uint8_t* key, size_t keyLen, uint8_t* hash, size_t hashLen) {}
 };

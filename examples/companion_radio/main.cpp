@@ -7,7 +7,7 @@
 #include <ESPmDNS.h>
 #endif
 
-// Believe it or not, this std C function is busted on some platforms!
+/// Parse unsigned decimal input without relying on target C library conversion.
 static uint32_t _atoi(const char* sp) {
   uint32_t n = 0;
   while (*sp && *sp >= '0' && *sp <= '9') {
@@ -70,6 +70,7 @@ MultiSerialInterface interface_manager;
   #include <InternalFileSystem.h>
   DataStore store(InternalFS, rtc_clock);
 
+  /// Mount the separate M1 contact filesystem.
   static Adafruit_LittleFS& mountContactStorage() {
     static Adafruit_LittleFS contacts;
     if (!m1::mountSecondary(contacts)) m1::storageError();
@@ -87,6 +88,7 @@ MyMesh the_mesh(radio_driver, fast_rng, rtc_clock, tables, store);
 
 /* END GLOBAL OBJECTS */
 
+/// Initialize hardware, storage, radio and companion transports.
 void setup() {
   Serial.begin(115200);
   board.begin();
@@ -244,14 +246,15 @@ void setup() {
   board.onBootComplete();
 }
 
-// Work that must keep running even while the UI is blocked (e.g. by an e-ink refresh).
-// Called from loop() and from the display busy hook, so both always run the same set.
+/// Service transports, mesh and sensors during display refresh waits.
+/// Called from loop and the display busy hook.
 static void loopCore() {
   interface_manager.loop();
   the_mesh.loop();
   sensors.loop();
 }
 
+/// Advance device work, UI, clock, watchdog and idle sleep.
 void loop() {
   loopCore();
 #ifdef DISPLAY_CLASS

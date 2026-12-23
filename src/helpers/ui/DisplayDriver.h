@@ -5,58 +5,84 @@
 
 using ColorVal = uint16_t;
 
+/// Shared display palette used by screens and drivers.
 class UIColor {
 public:
   // color definitions (by element _type_)
   static ColorVal window_bkg, title_bkg, title_txt, primary_txt, secondary_txt, warning_txt, popup_bkg, popup_txt, corp_blue;
 };
 
+/// Drawing and power interface for a logical pixel display.
 class DisplayDriver {
   int _w, _h;
 protected:
+  /// Set the initial logical display dimensions in pixels.
   DisplayDriver(int w, int h) { _w = w; _h = h; }
+  /// Update the logical drawing width and height in pixels.
   void setLogicalSize(int w, int h) { _w = w; _h = h; }
 public:
-  //enum Color { DARK=0, LIGHT, RED, GREEN, BLUE, YELLOW, ORANGE }; // on b/w screen, colors will be !=0 synonym of light
-
+  /// Return the logical display width in pixels.
   int width() const { return _w; }
+  /// Return the logical display height in pixels.
   int height() const { return _h; }
 
+  /// Return whether the display panel is powered for drawing.
   virtual bool isOn() = 0;
-  virtual bool isEink() { return false; } // default to non-eink, override in eink drivers
-  virtual void forceFullRefresh() {} // next refresh will be full for eink
-  virtual void setBusyHook(void (*hook)()) {} // eink: hook is called repeatedly while waiting for panel refresh
+  /// Return whether this display uses an e-ink refresh policy.
+  virtual bool isEink() { return false; }
+  /// Request a full refresh on displays that support partial updates.
+  virtual void forceFullRefresh() {}
+  /// Register a callback used while waiting for a panel refresh.
+  virtual void setBusyHook(void (*hook)()) {}
+  /// Power on the display.
   virtual void turnOn() = 0;
+  /// Power on with a partial-refresh hint when supported.
   virtual void turnOn(int max_partial) { turnOn(); }
+  /// Power off the display.
   virtual void turnOff() = 0;
+  /// Power off and optionally blank the panel when supported.
   virtual void turnOff(bool blank) { turnOff(); }
+  /// Clear the active frame or panel.
   virtual void clear() = 0;
+  /// Begin drawing a frame with the selected background color.
   virtual void startFrame(ColorVal bkg = UIColor::window_bkg) = 0;
+  /// Choose the text scale for subsequent drawing.
   virtual void setTextSize(int sz) = 0;
+  /// Choose the drawing color for subsequent operations.
   virtual void setColor(ColorVal c) = 0;
+  /// Set the text origin in logical pixels.
   virtual void setCursor(int x, int y) = 0;
+  /// Draw the supplied text at the current cursor.
   virtual void print(const char* str) = 0;
-  virtual void printWordWrap(const char* str, int max_width) { print(str); }   // fallback to basic print() if no override
+  /// Draw text with wrapping where the driver supports it.
+  virtual void printWordWrap(const char* str, int max_width) { print(str); }
+  /// Draw a filled rectangle in logical pixels.
   virtual void fillRect(int x, int y, int w, int h) = 0;
+  /// Draw a rectangle outline in logical pixels.
   virtual void drawRect(int x, int y, int w, int h) = 0;
+  /// Draw a one-bit bitmap at the given logical coordinates.
   virtual void drawXbm(int x, int y, const uint8_t* bits, int w, int h) = 0;
+  /// Measure the rendered width of a text string in pixels.
   virtual uint16_t getTextWidth(const char* str) = 0;
-  virtual void drawTextCentered(int mid_x, int y, const char* str) {   // helper method (override to optimise)
+  /// Place text centered around the given horizontal coordinate.
+  virtual void drawTextCentered(int mid_x, int y, const char* str) {
     int w = getTextWidth(str);
     setCursor(mid_x - w/2, y);
     print(str);
   }
+  /// Place text with its right edge at the given coordinate.
   virtual void drawTextRightAlign(int x_anch, int y, const char* str) {
     int w = getTextWidth(str);
     setCursor(x_anch - w, y);
     print(str);
   }
+  /// Place text with its left edge at the given coordinate.
   virtual void drawTextLeftAlign(int x_anch, int y, const char* str) {
     setCursor(x_anch, y);
     print(str);
   }
   
-  // convert UTF-8 characters to displayable block characters for compatibility
+  /// Convert unsupported UTF-8 runs to displayable block characters within the buffer.
   virtual void translateUTF8ToBlocks(char* dest, const char* src, size_t dest_size) {
     size_t j = 0;
     for (size_t i = 0; src[i] != 0 && j < dest_size - 1; i++) {
@@ -72,7 +98,7 @@ public:
     dest[j] = 0;
   }
   
-  // draw text with ellipsis if it exceeds max_width
+  /// Truncate text to a maximum pixel width and append an ellipsis.
   virtual void drawTextEllipsized(int x, int y, int max_width, const char* str) {
     char temp_str[256];  // reasonable buffer size
     size_t len = strlen(str);
@@ -110,5 +136,6 @@ public:
     print(temp_str);
   }
   
+  /// Flush the completed frame to the panel.
   virtual void endFrame() = 0;
 };

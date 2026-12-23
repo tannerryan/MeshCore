@@ -16,6 +16,8 @@
   You should have received a copy of the GNU Lesser General Public
   License along with this library; if not, write to the Free Software
   Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+
+  MeshCore modified board initialization in 2026.
 */
 
 #include "variant.h"
@@ -37,9 +39,9 @@ const uint32_t g_ADigitalPinMap[] =
 };
 
 
+/// Configure both active-high LEDs as outputs and leave them off.
 void initVariant()
 {
-  // LED1 & LED2
   pinMode(PIN_LED1, OUTPUT);
   ledOff(PIN_LED1);
 

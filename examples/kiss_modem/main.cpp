@@ -34,17 +34,22 @@ static constexpr char ProfilePath[] = "/kiss_radio";
 static constexpr size_t RadioBytes = 11;
 static_assert(offsetof(RadioConfig, tx_power) + 1 == RadioBytes, "KISS profile layout");
 
+/// Convert saved KISS radio units to the common LoRa profile.
 static LoRaProfile profile(const RadioConfig& config) {
-  return {config.freq_hz / 1000000.0f, config.bw_hz / 1000.0f, config.sf, config.cr,
+  float width = 0;
+  LoRaProfile::bandwidthFromHz(config.bw_hz, width);
+  return {config.freq_hz / 1000000.0f, width, config.sf, config.cr,
           static_cast<int8_t>(config.tx_power)};
 }
 
+/// Write the KISS radio record with an attached TX permission.
 static bool savePermission(const RadioConfig& config, const LoRaProfile& p, bool enabled) {
   return lora::save(storage, ProfilePath, "kiss", p, enabled, [&](Stream& file) {
     return file.write(reinterpret_cast<const uint8_t*>(&config), RadioBytes) == RadioBytes;
   });
 }
 
+/// Apply or revoke local TX authorization and report a KISS error code.
 static uint8_t setPermission(const RadioConfig& config, bool enable) {
   const auto p = profile(config);
   if (!enable) {
@@ -59,13 +64,14 @@ static uint8_t setPermission(const RadioConfig& config, bool enable) {
     radio_driver.disableTx();
     return HW_ERR_STORAGE;
   }
-  if (!lora::clearRevocation(storage)) {
+  if (!lora::clearRevocation(storage, ProfilePath)) {
     radio_driver.disableTx();
     return HW_ERR_STORAGE;
   }
   return radio_driver.authorize(p) ? 0 : HW_ERR_INVALID_PARAM;
 }
 
+/// Load the saved profile and grant before binding KISS provisioning.
 static void loadRadio() {
   RadioConfig config{};
   File file = storage->open(ProfilePath);
@@ -81,7 +87,7 @@ static void loadRadio() {
       const auto p = profile(config);
       const auto state = lora::verify(file, lora::seed("kiss", p));
       if (state != lora::State::Unknown && p.valid()) {
-        storedGrant = state == lora::State::On && !lora::revoked(storage);
+        storedGrant = state == lora::State::On && !lora::revoked(storage, ProfilePath);
         radio_driver.configure(p, storedGrant);
       } else {
         config = {};
@@ -91,9 +97,10 @@ static void loadRadio() {
     }
     file.close();
   }
-  modem->setProvisioning(config, setPermission, storedGrant && !lora::revoked(storage));
+  modem->setProvisioning(config, setPermission, storedGrant && !lora::revoked(storage, ProfilePath));
 }
 
+/// Mount storage and load or create the local identity.
 void loadOrCreateIdentity() {
 #if defined(NRF52_PLATFORM)
   mountNrf52Filesystem(InternalFS);
@@ -113,24 +120,29 @@ void loadOrCreateIdentity() {
 
 }
 
+/// Apply KISS radio parameters to the driver.
 void onSetRadio(float freq, float bw, uint8_t sf, uint8_t cr) {
   radio_driver.setParams(freq, bw, sf, cr);
 }
 
+/// Apply requested transmit power to the driver.
 void onSetTxPower(uint8_t power) {
   radio_driver.setTxPower(power);
 }
 
+/// Read current radio RSSI in dBm.
 float onGetCurrentRssi() {
   return radio_driver.getCurrentRSSI();
 }
 
+/// Return received, transmitted and receive-error counters.
 void onGetStats(uint32_t* rx, uint32_t* tx, uint32_t* errors) {
   *rx = radio_driver.getPacketsRecv();
   *tx = radio_driver.getPacketsSent();
   *errors = radio_driver.getPacketsRecvErrors();
 }
 
+/// Deliver one pending raw RF frame to the KISS host.
 void pollRadioRx() {
   uint8_t rx_buf[256];
   int rx_len = radio_driver.recvRaw(rx_buf, sizeof(rx_buf));
@@ -141,14 +153,17 @@ void pollRadioRx() {
   }
 }
 
+/// Apply a boosted-gain request to the radio driver.
 bool onSetRxBoostedGain(bool enable) {
   return radio_driver.setRxBoostedGainMode(enable);
 }
 
+/// Read the radio driver boosted-gain setting.
 bool onGetRxBoostedGain() {
   return radio_driver.getRxBoostedGainMode();
 }
 
+/// Initialize board, radio, storage, identity and KISS transport.
 void setup() {
   Serial.begin(115200);
   board.begin();
@@ -180,7 +195,7 @@ void setup() {
 #if defined(ESP32) && defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
   Serial.setTxTimeoutMs(USB_TX_TIMEOUT_MS);
 #if defined(ARDUINO_USB_MODE) && ARDUINO_USB_MODE
-  // HWCDC only; TinyUSB's USBCDC TX buffer is fixed at build time
+  // HWCDC only. TinyUSB's USBCDC TX buffer is fixed at build time.
   Serial.setTxBufferSize(USB_TX_BUFFER_SIZE);
 #endif
 #endif
@@ -201,6 +216,7 @@ void setup() {
   board.onBootComplete();
 }
 
+/// Service KISS, radio reception, board housekeeping and calibration.
 void loop() {
   modem->loop();
 

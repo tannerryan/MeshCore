@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <helpers/StaticPoolPacketManager.h>
 
+/// Verify packet pool reuses slots without increasing capacity.
 TEST(PacketPool, ReusesSlotsWithoutIncreasingCapacity) {
   StaticPoolPacketManager pool(3);
   auto first = pool.allocNew();
@@ -28,6 +29,7 @@ TEST(PacketPool, ReusesSlotsWithoutIncreasingCapacity) {
   EXPECT_EQ(pool.getFreeCount(), 3);
 }
 
+/// Verify packet pool schedules across rollover with stable priority.
 TEST(PacketPool, SchedulesAcrossRolloverWithStablePriority) {
   StaticPoolPacketManager pool(4);
   auto equal_first = pool.allocNew();
@@ -40,13 +42,19 @@ TEST(PacketPool, SchedulesAcrossRolloverWithStablePriority) {
   pool.queueOutbound(later, 2, 2);
   EXPECT_EQ(pool.getOutboundTotal(), 4);
   EXPECT_EQ(pool.getOutboundCount(UINT32_MAX), 3);
-  EXPECT_EQ(pool.getNextOutbound(UINT32_MAX), equal_first);
-  EXPECT_EQ(pool.getNextOutbound(UINT32_MAX), equal_second);
-  EXPECT_EQ(pool.getNextOutbound(0), lowest);
+  uint8_t priority = 0;
+  EXPECT_EQ(pool.getNextOutbound(UINT32_MAX, &priority), equal_first);
+  EXPECT_EQ(priority, 4);
+  EXPECT_EQ(pool.getNextOutbound(UINT32_MAX, &priority), equal_second);
+  EXPECT_EQ(priority, 4);
+  EXPECT_EQ(pool.getNextOutbound(0, &priority), lowest);
+  EXPECT_EQ(priority, UINT8_MAX);
   EXPECT_EQ(pool.getNextOutbound(1), nullptr);
-  EXPECT_EQ(pool.getNextOutbound(2), later);
+  EXPECT_EQ(pool.getNextOutbound(2, &priority), later);
+  EXPECT_EQ(priority, 2);
 }
 
+/// Verify packet pool schedules inbound and supports outbound cancellation.
 TEST(PacketPool, SchedulesInboundAndSupportsOutboundCancellation) {
   StaticPoolPacketManager pool(2);
   auto inbound = pool.allocNew();
@@ -62,6 +70,7 @@ TEST(PacketPool, SchedulesInboundAndSupportsOutboundCancellation) {
   EXPECT_EQ(pool.getFreeCount(), 2);
 }
 
+/// Run this host test suite and return its result.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

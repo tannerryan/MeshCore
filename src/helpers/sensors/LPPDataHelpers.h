@@ -63,8 +63,10 @@
 #define LPP_ERROR_OVERFLOW 1
 #define LPP_ERROR_UNKOWN_TYPE 2
 
+/// Convert telemetry values between application units and Cayenne LPP byte fields.
 class LPPData {
 public:
+  /// Return the default payload width in bytes, using the minimum width for polylines.
   static uint8_t getDataSize(uint8_t type) {
     switch (type) {
       case LPP_GPS:
@@ -99,6 +101,7 @@ public:
     return 1;
   }
 
+  /// Return the scale used by the generic scalar writer, defaulting to one.
   static uint32_t getMultiplier(uint8_t type) {
     switch (type) {
       case LPP_CURRENT:
@@ -117,11 +120,13 @@ public:
     return 1;
   }
 
+  /// Check whether the generic writer uses signed encoding for this type.
   static bool isSigned(uint8_t type) {
     return type == LPP_ALTITUDE || type == LPP_TEMPERATURE || type == LPP_GYROMETER ||
         type == LPP_ANALOG_INPUT || type == LPP_ANALOG_OUTPUT || type == LPP_GPS || type == LPP_ACCELEROMETER;
   }
 
+  /// Decode a big-endian integer of one to four bytes and divide by the supplied scale.
   static float getFloat(const uint8_t * buffer, uint8_t size, uint32_t multiplier, bool is_signed) {
     uint32_t value = 0;
     for (uint8_t i = 0; i < size; i++) {
@@ -139,22 +144,19 @@ public:
     return sign * ((float) value / multiplier);
   }
 
+  /// Scale and truncate a value into a big-endian field, returning its byte count.
   static uint8_t putFloat(uint8_t * dest, float value, uint8_t size, uint32_t multiplier, bool is_signed) {
-    // check sign
     bool sign = value < 0;
     if (sign) value = -value;
 
-    // get value to store
     uint32_t v = value * multiplier;
 
-    // format an uint32_t as if it was an int32_t
     if (is_signed & sign) {
       uint32_t mask = (1 << (size * 8)) - 1;
       v = v & mask;
       if (sign) v = mask - v + 1;
     }
 
-    // add bytes (MSB first)
     for (uint8_t i=1; i<=size; i++) {
       dest[size - i] = (v & 0xFF);
       v >>= 8;
@@ -162,6 +164,7 @@ public:
     return size;
   }
 
+  /// Decode nine bytes into latitude and longitude in degrees and altitude in metres.
   static uint8_t readGPS(const uint8_t* _buf, float& lat, float& lon, float& alt) {
     lat = getFloat(&_buf[0], 3, 10000, true);
     lon = getFloat(&_buf[3], 3, 10000, true);
@@ -170,18 +173,22 @@ public:
   }
 };
 
+/// Read borrowed LPP data. Callers must ensure a complete value is available before each read.
 class LPPReader {
   const uint8_t* _buf;
   uint8_t _len;
   uint8_t _pos;
 
 public:
+  /// Start at the first byte of the supplied payload.
   LPPReader(const uint8_t buf[], uint8_t len) : _buf(buf), _len(len), _pos(0) { }
 
+  /// Rewind to the first channel header.
   void reset() {
     _pos = 0;
   }
 
+  /// Read the channel and type, returning false at channel zero or insufficient input.
   bool readHeader(uint8_t& channel, uint8_t& type) {
     if (_pos + 2 < _len) {
       channel = _buf[_pos++];
@@ -192,59 +199,72 @@ public:
     return false;  // end-of-buffer
   }
 
+  /// Consume nine bytes of coordinates in degrees and altitude in metres.
   bool readGPS(float& lat, float& lon, float& alt) {
     lat = LPPData::getFloat(&_buf[_pos], 3, 10000, true); _pos += 3;
     lon = LPPData::getFloat(&_buf[_pos], 3, 10000, true); _pos += 3;
     alt = LPPData::getFloat(&_buf[_pos], 3, 100, true); _pos += 3;
     return _pos <= _len;
   }
+  /// Decode two bytes of unsigned voltage in volts.
   bool readVoltage(float& voltage) {
     voltage = LPPData::getFloat(&_buf[_pos], 2, 100, false); _pos += 2;
     return _pos <= _len;
   }
+  /// Decode two bytes of signed current in amperes.
   bool readCurrent(float& amps) {
     amps = LPPData::getFloat(&_buf[_pos], 2, 1000, true); _pos += 2;
     return _pos <= _len;
   }
+  /// Decode two bytes of unsigned power in watts.
   bool readPower(float& watts) {
     watts = LPPData::getFloat(&_buf[_pos], 2, 1, false); _pos += 2;
     return _pos <= _len;
   }
+  /// Decode two bytes of signed temperature in degrees Celsius.
   bool readTemperature(float& degrees_c) {
     degrees_c = LPPData::getFloat(&_buf[_pos], 2, 10, true); _pos += 2;
     return _pos <= _len;
   }
+  /// Decode two bytes of barometric pressure in hectopascals.
   bool readPressure(float& pa) {
     pa = LPPData::getFloat(&_buf[_pos], 2, 10, false); _pos += 2;
     return _pos <= _len;
   }
+  /// Decode one byte of relative humidity in half-percent increments.
   bool readRelativeHumidity(float& pct) {
     pct = LPPData::getFloat(&_buf[_pos], 1, 2, false); _pos += 1;
     return _pos <= _len;
   }
+  /// Decode two bytes of signed altitude in metres.
   bool readAltitude(float& m) {
     m = LPPData::getFloat(&_buf[_pos], 2, 1, true); _pos += 2;
     return _pos <= _len;
   }
 
+  /// Advance by the default payload width for this type.
   void skipData(uint8_t type) {
     _pos += LPPData::getDataSize(type);
   }
 };
 
+/// Append LPP channel records to a caller-owned buffer.
 class LPPWriter {
   uint8_t* _buf;
   uint8_t _max_len;
   uint8_t _len;
 
+  /// Append a 16-bit value most significant byte first after a capacity check by the caller.
   void write(uint16_t value) {
     _buf[_len++] = (value >> 8) & 0xFF;  // MSB
     _buf[_len++] = value & 0xFF;         // LSB
   }
 
 public:
+  /// Start an empty payload with the supplied capacity in bytes.
   LPPWriter(uint8_t buf[], uint8_t max_len): _buf(buf), _max_len(max_len), _len(0) { }
 
+  /// Append a scalar channel if its header and value fit.
   bool writeData(uint8_t channel, uint8_t type, float v) {
     uint8_t sz = LPPData::getDataSize(type);
     bool s = LPPData::isSigned(type);
@@ -258,6 +278,7 @@ public:
     return false;
   }
 
+  /// Append a voltage in hundredths of a volt when space permits.
   bool writeVoltage(uint8_t channel, float voltage) {
     if (_len + 4 <= _max_len) {
       _buf[_len++] = channel;
@@ -269,12 +290,13 @@ public:
     return false;
   }
 
+  /// Append coordinates in degrees and altitude in metres as three signed 24-bit fields.
   bool writeGPS(uint8_t channel, float lat, float lon, float alt) {
     if (_len + 11 <= _max_len) {
       _buf[_len++] = channel;
       _buf[_len++] = LPP_GPS;
 
-      int32_t lati = lat * 10000;  // we lose some precision :-(
+      int32_t lati = lat * 10000;
       int32_t loni = lon * 10000;
       int32_t alti = alt * 100;
 
@@ -292,5 +314,6 @@ public:
     return false;
   }
 
+  /// Return the number of payload bytes written.
   uint8_t length() { return _len; }
 };

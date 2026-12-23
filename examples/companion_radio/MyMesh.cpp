@@ -1040,6 +1040,7 @@ void MyMesh::setBLEPin(uint32_t active_pin) {
   _active_ble_pin = active_pin;
 }
 
+/// Allowed frequency interval for client radio settings.
 struct FreqRange {
   uint32_t lower_freq, upper_freq;
 };
@@ -1136,7 +1137,7 @@ void MyMesh::handleCmdFrame(size_t len) {
     _iter_started = false; // stop any left-over ContactsIterator
     int i = 0;
     out_frame[i++] = RESP_CODE_SELF_INFO;
-    out_frame[i++] = ADV_TYPE_CHAT; // what this node Advert identifies as (maybe node's pronouns too?? :-)
+    out_frame[i++] = ADV_TYPE_CHAT;
     out_frame[i++] = _prefs.tx_power_dbm;
     out_frame[i++] = MAX_LORA_TX_POWER;
     memcpy(&out_frame[i], self_id.pub_key, PUB_KEY_SIZE);
@@ -1229,7 +1230,7 @@ void MyMesh::handleCmdFrame(size_t len) {
                         : ERR_CODE_UNSUPPORTED_CMD); // unknown recipient, or unsupported TXT_TYPE_*
     }
   } else if (cmd_frame[0] == CMD_SEND_CHANNEL_TXT_MSG && len >= 7) { // send GroupChannel text msg
-    // 7 = code, txt_type, channel_idx and the 4 byte timestamp; the text may be empty.
+    // Seven bytes cover code, type, channel and timestamp. Text may be empty.
     // Without this the text length below is computed as len - 7 and turns negative.
     int i = 1;
     uint8_t txt_type = cmd_frame[i++]; // should be TXT_TYPE_PLAIN
@@ -1325,7 +1326,7 @@ void MyMesh::handleCmdFrame(size_t len) {
     memcpy(&lat, &cmd_frame[1], 4);
     memcpy(&lon, &cmd_frame[5], 4);
     if (len >= 13) {
-      memcpy(&alt, &cmd_frame[9], 4); // for FUTURE support
+      memcpy(&alt, &cmd_frame[9], 4);
     }
     if (lat <= 90 * 1E6 && lat >= -90 * 1E6 && lon <= 180 * 1E6 && lon >= -180 * 1E6) {
       sensors.node_lat = ((double)lat) / 1000000.0;
@@ -1496,13 +1497,15 @@ void MyMesh::handleCmdFrame(size_t len) {
       repeat = cmd_frame[i++];   // FIRMWARE_VER_CODE  9+
     }
 
+    float width;
     if (repeat && !isValidClientRepeatFreq(freq)) {
       writeErrFrame(ERR_CODE_ILLEGAL_ARG);
-    } else if (LoRaProfile::validParams(freq / 1000.0f, bw / 1000.0f, sf, cr)) {
+    } else if (LoRaProfile::bandwidthFromHz(bw, width) &&
+               LoRaProfile::validParams(freq / 1000.0f, width, sf, cr)) {
       _prefs.sf = sf;
       _prefs.cr = cr;
       _prefs.freq = (float)freq / 1000.0;
-      _prefs.bw = (float)bw / 1000.0;
+      _prefs.bw = width;
       _prefs.setRepeatEn(repeat != 0);
       if (!savePrefsChecked()) {
         writeErrFrame(ERR_CODE_FILE_IO_ERROR);
@@ -1966,7 +1969,6 @@ void MyMesh::handleCmdFrame(size_t len) {
       writeErrFrame(ERR_CODE_ILLEGAL_ARG);
     }
   } else if (cmd_frame[0] == CMD_GET_ADVERT_PATH && len >= PUB_KEY_SIZE+2) {
-    // FUTURE use:  uint8_t reserved = cmd_frame[1];
     uint8_t *pub_key = &cmd_frame[2];
     AdvertPath* found = NULL;
     for (int i = 0; i < ADVERT_PATH_TABLE_SIZE; i++) {
@@ -2131,6 +2133,7 @@ void MyMesh::handleCmdFrame(size_t len) {
   }
 }
 
+/// Exclude transient contacts from durable snapshots.
 static bool save_filter(const ContactInfo& c) {
   return c.type != ADV_TYPE_NONE;   // don't save the transient/anon entries
 }
@@ -2785,7 +2788,6 @@ void MyMesh::loop() {
   }
 }
 
-// To check if there is pending work
 bool MyMesh::hasPendingWork() const {
   return _mgr->getOutboundTotal() > 0 || (dirty_contacts_expiry && !contactsFailed);
 }

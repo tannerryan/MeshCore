@@ -1,10 +1,14 @@
 # USB KISS modem
 
-Use `RAK_4631_kiss_modem` or `ThinkNode_M7_kiss_modem` with a binary KISS client at 115200 baud, 8N1, no flow control. The host sends and receives [raw radio packets](packet_format.md). The modem stores its identity in flash.
+Use `RAK_4631_kiss_modem` or `ThinkNode_M7_kiss_modem` with a binary KISS client
+at 115200 baud, 8N1, no flow control. The host sends and receives
+[raw radio packets](packet_format.md). The modem stores its identity in flash.
 
 ## Frame format
 
-Frame each packet with `C0` at both ends. The type byte holds port zero (high nibble) and command (low nibble). Limit type and data to 512 unescaped bytes. Escape `C0` as `DB DC` and `DB` as `DB DD`.
+Frame each packet with `C0` at both ends. The type byte holds port zero (high
+nibble) and command (low nibble). Limit type and data to 512 unescaped bytes.
+Escape `C0` as `DB DC` and `DB` as `DB DD`.
 
 | Type | Command | Data and default |
 | --- | --- | --- |
@@ -17,17 +21,27 @@ Frame each packet with `C0` at both ends. The type byte holds port zero (high ni
 | `06` | SetHardware | Subcommand byte followed by its data |
 | `FF` | Return | Ignored |
 
-In half duplex the modem waits for a clear channel. If a random byte is at most the persistence value, transmission follows TXDELAY. Otherwise the modem waits one slot and tries again.
+In half duplex the modem waits for a clear channel. If a random byte is at most
+the persistence value, transmission follows TXDELAY. Otherwise the modem waits
+one slot and tries again.
 
-Send one packet at a time. A second pending packet triggers TxBusy. Keep reading the two-slot output queue. Busy errors and completion events can be delayed until output space is available.
+Send one packet at a time. A second pending packet triggers TxBusy. Keep reading
+the two-slot output queue. Busy errors and completion events can be delayed
+until output space is available.
 
 ## Radio and transmission
 
-**Attach the antenna before power. A failed save can restore previous permission on restart.** [Keep the modem isolated until verified](radio_presets.md#stop-transmitting).
+**Attach the antenna before power.** If disabling reports a storage failure,
+an older TX grant may resume after restart. Keep the modem isolated until
+permission is checked.
 
-1. Read status with `22`. GetRadio and GetTxPower read zero on blank storage. Set both using SetHardware `09` and `0A`.
-2. Read back `0B` and `0C`. Verify frequency and bandwidth in **Hz**, spreading factor, coding rate and signed power in dBm against the [operating limits](radio_presets.md).
-3. Use subcommand `22` to confirm the profile and save permission. Check the reply before sending data. A saved grant resumes at boot.
+1. Read status with `22`. GetRadio and GetTxPower read zero on blank storage.
+   Set both using SetHardware `09` and `0A`.
+2. Read back `0B` and `0C`. Verify frequency and bandwidth in **Hz**, spreading
+   factor, coding rate and signed power in dBm against the
+   [operating limits](radio_presets.md).
+3. Use subcommand `22` to confirm the profile and save permission. Check the
+   reply before sending data. A saved grant resumes at boot.
 
 | Action | Complete request frame in hex |
 | --- | --- |
@@ -35,11 +49,17 @@ Send one packet at a time. A second pending packet triggers TxBusy. Keep reading
 | Confirm | `C0 06 22 63 6F 6E 66 69 72 6D C0` |
 | Disable | `C0 06 22 6F 66 66 C0` |
 
-Expect `C0 06 A2 01 C0` for on or `C0 06 A2 00 C0` for off. Disabled sends are discarded with unsuccessful TxDone. If the output queue is full, confirmation returns TxBusy without saving. Disable takes effect immediately and its result waits for space. A storage error leaves TX off locally and rejects a profile change. A fallback off record may have saved, but the host cannot infer that from the error. Retry disable and verify off after restart.
+Expect `C0 06 A2 01 C0` for on or `C0 06 A2 00 C0` for off. Disabled sends are
+discarded with unsuccessful TxDone. If the output queue is full, confirmation
+returns TxBusy without saving. Disable takes effect immediately and its result
+waits for space. A storage error leaves TX off locally and rejects a profile
+change. A fallback off record may have saved, but the host cannot infer that
+from the error. Retry disable and verify off after restart.
 
 ## SetHardware reference
 
-Subcommands are hex. Multibyte fields are little-endian. Parentheses give byte counts. A dash means no data.
+Subcommands are hex. Multibyte fields are little-endian. Parentheses give byte
+counts. A dash means no data.
 
 | Request | Operation | Request data | Reply | Reply data |
 | --- | --- | --- | --- | --- |
@@ -74,15 +94,26 @@ Subcommands are hex. Multibyte fields are little-endian. Parentheses give byte c
 | `20`, `21` | Set or get boosted RX gain | Enable (1) or empty | `A1` | Effective state (1) |
 | `22` | LoRaTx | ASCII `confirm`, `off` or empty | `A2` | TX allowed (1) |
 
-Key exchange uses X25519. Encryption uses AES-128 with zero padding and a two-byte truncated HMAC-SHA256. Protect the serial connection and keep keys out of logs.
+Key exchange uses X25519. Encryption uses AES-128 with zero padding and a
+two-byte truncated HMAC-SHA256. Protect the serial connection and keep keys out
+of logs.
 
 ## Hardware options
 
-- Query capabilities first. Bits 0 to 3 indicate AGC interval control, external RX gain, external TX gain and radio RX boost. Unsupported controls can differ by board.
-- For sensor data, bits 0 to 2 request battery, location and environment. Use `07` for all three.
-- The default AGC reset interval is 32 seconds. Values up to 1020 round down to a multiple of four. Zero disables resets. Resets wait for idle time and preserve RX boost.
-- External gain masks use bit 0 for RX and bit 1 for TX. Only selected bits change. Requests made during a transmission wait behind TxDone, with space for four pending operations. Unsupported bits reject the request.
-- Radio RX boost can return TxBusy while transmitting or when output is blocked. A gain change can interrupt reception. Check the returned state. AGC and gain settings revert to board defaults on reboot.
+- Query capabilities first. Bits 0 to 3 indicate AGC interval control, external
+  RX gain, external TX gain and radio RX boost. Unsupported controls can differ
+  by board.
+- For sensor data, bits 0 to 2 request battery, location and environment. Use
+  `07` for all three.
+- The default AGC reset interval is 32 seconds. Values up to 1020 round down to
+  a multiple of four. Zero disables resets. Resets wait for idle time and
+  preserve RX boost.
+- External gain masks use bit 0 for RX and bit 1 for TX. Only selected bits
+  change. Requests made during a transmission wait behind TxDone, with space for
+  four pending operations. Unsupported bits reject the request.
+- Radio RX boost can return TxBusy while transmitting or when output is blocked.
+  A gain change can interrupt reception. Check the returned state. AGC and gain
+  settings revert to board defaults on reboot.
 
 ## Events and errors
 
@@ -93,7 +124,8 @@ Key exchange uses X25519. Encryption uses AES-128 with zero padding and a two-by
 | `F8` | TxDone with one byte, 1 for success or 0 for failure |
 | `F9` | RxMeta with signed SNR multiplied by four and signed RSSI in dBm (1 each) |
 
-Signal reporting starts on. RxMeta follows received data when output space permits. TxDone reports local transmission only.
+Signal reporting starts on. RxMeta follows received data when output space
+permits. TxDone reports local transmission only.
 
 | Error | Meaning | Error | Meaning |
 | --- | --- | --- | --- |

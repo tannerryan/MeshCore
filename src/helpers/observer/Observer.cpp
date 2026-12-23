@@ -32,6 +32,7 @@ extern "C" int esp_crt_verify_callback(void* ctx, mbedtls_x509_crt* cert, int de
 
 // The pinned MQTT API does not expose the WebSocket handshake User-Agent.
 extern "C" esp_transport_handle_t __real_esp_transport_ws_init(esp_transport_handle_t parent);
+/// Set the project user agent on ESP WebSocket transports.
 extern "C" esp_transport_handle_t __wrap_esp_transport_ws_init(esp_transport_handle_t parent) {
   esp_transport_handle_t transport = __real_esp_transport_ws_init(parent);
   if (transport) esp_transport_ws_set_user_agent(transport, "tannerryan/MeshCore");
@@ -51,6 +52,7 @@ constexpr uint32_t EthernetRetryMs = 30000;
 constexpr uint32_t MinTlsHeap = 48000;
 constexpr uint64_t EarliestTime = 1704067200;
 
+/// Require both the ESP trust bundle result and certificate validity at current UTC.
 int verifyCertificate(void* ctx, mbedtls_x509_crt* cert, int depth, uint32_t* flags) {
   const int result = esp_crt_verify_callback(ctx, cert, depth, flags);
   if (result != 0) return result;
@@ -64,15 +66,19 @@ int verifyCertificate(void* ctx, mbedtls_x509_crt* cert, int depth, uint32_t* fl
   return MBEDTLS_ERR_X509_FATAL_ERROR;
 }
 
+/// Install the ESP trust bundle and the additional date verifier.
 esp_err_t attachVerifiedBundle(void* config) {
   const esp_err_t result = esp_crt_bundle_attach(config);
   if (result == ESP_OK) mbedtls_ssl_conf_verify(static_cast<mbedtls_ssl_config*>(config), verifyCertificate, nullptr);
   return result;
 }
 
+/// Currently selected broker uplink.
 enum Transport : uint8_t { NoLink, Ethernet, Wifi };
+/// One broker worker connection state.
 enum Connection : uint8_t { Idle, Connecting, Connected, Failed };
 
+/// Per-slot queue, worker, connection and diagnostic counters.
 struct Broker {
   QueueHandle_t queue = nullptr;
   TaskHandle_t task = nullptr;
@@ -89,6 +95,7 @@ struct Broker {
   std::atomic<int> error{0};
 };
 
+/// Consistent per-slot copy of shared and broker configuration.
 struct BrokerSettings {
   uint32_t captureRevision;
   BrokerConfig config;
@@ -102,6 +109,7 @@ struct BrokerSettings {
   uint8_t neighbors;
 };
 
+/// Consistent copy of optional Wi-Fi credentials and NTP host.
 struct LinkSettings {
   char ssid[sizeof(Config::wifiSsid)];
   char password[sizeof(Config::wifiPassword)];
@@ -141,6 +149,7 @@ portMUX_TYPE radioLock = portMUX_INITIALIZER_UNLOCKED;
 portMUX_TYPE settingsLock = portMUX_INITIALIZER_UNLOCKED;
 bool repeatEnabled;
 
+/// Copy slot settings under the configuration lock for a worker.
 void getBrokerSettings(size_t index, BrokerSettings& target) {
   portENTER_CRITICAL(&settingsLock);
   target.captureRevision = brokers[index].captureRevision.load();
@@ -156,6 +165,7 @@ void getBrokerSettings(size_t index, BrokerSettings& target) {
   portEXIT_CRITICAL(&settingsLock);
 }
 
+/// Copy network settings under the configuration lock for the link worker.
 void getLinkSettings(LinkSettings& target) {
   portENTER_CRITICAL(&settingsLock);
   memcpy(target.ssid, runtime.wifiSsid, sizeof(target.ssid));
@@ -164,14 +174,14 @@ void getLinkSettings(LinkSettings& target) {
   portEXIT_CRITICAL(&settingsLock);
 }
 
-// The pinned ESP-IDF uses a shared DNS resolver across both interfaces.
-// Keep the most recently offered resolver list for each DHCP link.
+/// Per-link DNS snapshot because the pinned ESP-IDF shares one resolver across interfaces.
 struct ResolverList {
   ip_addr_t servers[DNS_MAX_SERVERS];
   bool valid;
 };
 ResolverList ethernetDns{}, wifiDns{};
 
+/// Snapshot the shared DNS resolver for the current interface.
 esp_err_t recordResolver(void* arg) {
   auto& list = *static_cast<ResolverList*>(arg);
   list.valid = false;
@@ -183,6 +193,7 @@ esp_err_t recordResolver(void* arg) {
   return ESP_OK;
 }
 
+/// Restore the DNS resolver list for the selected interface.
 esp_err_t selectResolver(void* arg) {
   const auto& list = *static_cast<ResolverList*>(arg);
   if (list.valid) {
@@ -191,16 +202,19 @@ esp_err_t selectResolver(void* arg) {
   return ESP_OK;
 }
 
+/// Compare millisecond deadlines across a single tick rollover.
 bool reached(uint32_t now, uint32_t deadline) {
   return static_cast<int32_t>(now - deadline) >= 0;
 }
 
+/// Wake all broker workers after a link or clock change.
 void wakeBrokers() {
   for (Broker& broker : brokers) {
     xSemaphoreGive(broker.wake);
   }
 }
 
+/// Publish a link change and force broker reconnection.
 void setTransport(Transport next) {
   if (transport.exchange(next) != next) {
     ++routeGeneration;
@@ -208,17 +222,20 @@ void setTransport(Transport next) {
   }
 }
 
+/// Mark network UTC usable and wake brokers waiting for time.
 void timeSynchronized(struct timeval*) {
   clockReady.store(true);
   wakeBrokers();
 }
 
+/// Read the system UTC clock in Unix milliseconds.
 uint64_t wallClockMs() {
   timeval now{};
   gettimeofday(&now, nullptr);
   return static_cast<uint64_t>(now.tv_sec) * 1000 + now.tv_usec / 1000;
 }
 
+/// Record interface address and DNS changes, then wake the link worker.
 void linkEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
   switch (event) {
     case ARDUINO_EVENT_ETH_GOT_IP:
@@ -247,11 +264,13 @@ void linkEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
   xTaskNotifyGive(networkTask);
 }
 
+/// Clear the Ethernet address after an ESP lost-IP event.
 void ethLostAddress(void*, esp_event_base_t, int32_t, void*) {
   ethAddress.store(false);
   xTaskNotifyGive(networkTask);
 }
 
+/// Prefer Ethernet, bring up configured Wi-Fi only as fallback, and maintain NTP.
 void runNetwork(void*) {
   WiFi.onEvent(linkEvent);
   WiFi.persistent(false);
@@ -385,6 +404,7 @@ void runNetwork(void*) {
   }
 }
 
+/// Update broker state and count a failed attempt once per connection.
 void brokerEvent(void* arg, esp_event_base_t, int32_t eventId, void* data) {
   auto& broker = *static_cast<Broker*>(arg);
   const auto event = static_cast<esp_mqtt_event_handle_t>(data);
@@ -418,6 +438,7 @@ void brokerEvent(void* arg, esp_event_base_t, int32_t eventId, void* data) {
   xSemaphoreGive(broker.wake);
 }
 
+/// Build a bounded topic for the slot, preset and record type.
 bool makeTopic(const BrokerSettings& settings, const BrokerEndpoint& endpoint,
                const char* type, char (&topic)[TopicSize]) {
   const char* region = settings.config.region[0] ? settings.config.region : settings.region;
@@ -432,10 +453,12 @@ bool makeTopic(const BrokerSettings& settings, const BrokerEndpoint& endpoint,
   return true;
 }
 
+/// Use a per-slot origin override or the boot-time device name.
 const char* originFor(const BrokerSettings& settings) {
   return settings.origin[0] ? settings.origin : origin;
 }
 
+/// Map the ESP reset code to a short status string.
 const char* resetReason() {
   switch (esp_reset_reason()) {
     case ESP_RST_POWERON: return "poweron";
@@ -452,6 +475,7 @@ const char* resetReason() {
   }
 }
 
+/// Request a fresh loop-task snapshot for online status and serialize it.
 int makeStatus(const Broker& broker, const BrokerSettings& settings, bool online, char* json, size_t capacity) {
   if (online) {
     // Only the mesh task reads the dispatcher, radio driver and region table.
@@ -491,6 +515,7 @@ int makeStatus(const Broker& broker, const BrokerSettings& settings, bool online
                     online, repeating, status, json, capacity);
 }
 
+/// Create one MQTT client with TLS verification, authentication and offline will.
 esp_mqtt_client_handle_t connectBroker(Broker& broker, const BrokerSettings& settings,
                                        const BrokerEndpoint& endpoint, uint64_t& renewAt) {
   renewAt = 0;
@@ -553,6 +578,7 @@ esp_mqtt_client_handle_t connectBroker(Broker& broker, const BrokerSettings& set
   return client;
 }
 
+/// Queue one MQTT record if the bounded outbox has space.
 bool publish(esp_mqtt_client_handle_t client, const char* topic,
              const char* json, int length, int qos, bool retain) {
   if (length <= 0) return false;
@@ -563,6 +589,7 @@ bool publish(esp_mqtt_client_handle_t client, const char* topic,
   return esp_mqtt_client_enqueue(client, topic, json, length, qos, retain, true) >= 0;
 }
 
+/// Expire an old capture and enqueue selected packet and raw reports.
 void publishCapture(Broker& broker, esp_mqtt_client_handle_t client, const Capture& event,
                     const BrokerSettings& settings, const BrokerEndpoint& endpoint) {
   const uint64_t age = static_cast<uint64_t>(esp_timer_get_time() / 1000) - event.receivedAt;
@@ -588,6 +615,7 @@ void publishCapture(Broker& broker, esp_mqtt_client_handle_t client, const Captu
   if (published) ++broker.published;
 }
 
+/// Serialize a passive neighbor snapshot without growing the steady worker stack.
 bool publishNeighbors(esp_mqtt_client_handle_t client, const BrokerSettings& settings,
                       const BrokerEndpoint& endpoint, uint64_t now) {
   NeighborSnapshot snapshot;
@@ -608,6 +636,7 @@ bool publishNeighbors(esp_mqtt_client_handle_t client, const BrokerSettings& set
   return queued;
 }
 
+/// Manage one slot connection, backoff, publication and retirement.
 void runBroker(void* arg) {
   auto& broker = *static_cast<Broker*>(arg);
   const size_t index = &broker - brokers;
@@ -774,6 +803,7 @@ void runBroker(void* arg) {
 
 }
 
+/// Delete suspended workers and their queues after they signal retirement.
 static void retireBrokers() {
   if (!retiredSlots.load(std::memory_order_relaxed)) return;
   const uint32_t retired = retiredSlots.exchange(0);
@@ -825,6 +855,7 @@ void poll(const mesh::Dispatcher& mesh, uint16_t errors, RegionMap& regions, con
   }
 }
 
+/// Create workers only for configured slots and wake the network task.
 static void startConfiguredBrokers() {
   retireBrokers();
   activeSlots = 0;
@@ -868,6 +899,8 @@ static void startConfiguredBrokers() {
       broker.task = nullptr;
       broker.queue = nullptr;
     }
+    if (const QueueHandle_t queue = neighborQueue.exchange(nullptr)) vQueueDelete(queue);
+    captureNeighbors = false;
     running = false;
     activeSlots = 0;
     linkEnabled.store(false);
@@ -937,6 +970,7 @@ void capture(const uint8_t* raw, uint8_t length, float snr, float rssi, float sc
   }
 }
 
+/// Print one slot diagnostic without exposing broker credentials.
 static void printBroker(size_t index) {
   const Broker& broker = brokers[index];
   const BrokerConfig& config = runtime.brokers[index];

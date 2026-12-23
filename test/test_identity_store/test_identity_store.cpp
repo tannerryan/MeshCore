@@ -5,20 +5,26 @@
 #undef ESP32
 
 // Only identity serialization is required to exercise filesystem faults here.
+/// Initialize a synthetic public identity.
 mesh::Identity::Identity() : pub_key{} {}
+/// Initialize a synthetic key pair.
 mesh::LocalIdentity::LocalIdentity() : prv_key{} {}
+/// Validate the synthetic identity pair in this fixture.
 bool mesh::LocalIdentity::validKeyPair() const { return pub_key[0] != 0 && pub_key[0] != 0xff; }
 
+/// Read the synthetic identity from a fixture stream.
 bool mesh::LocalIdentity::readFrom(Stream& stream) {
   return stream.readBytes(pub_key, PUB_KEY_SIZE) == PUB_KEY_SIZE &&
          stream.readBytes(prv_key, PRV_KEY_SIZE) == PRV_KEY_SIZE;
 }
 
+/// Write the synthetic identity to a fixture stream.
 bool mesh::LocalIdentity::writeTo(Stream& stream) const {
   return stream.write(pub_key, PUB_KEY_SIZE) == PUB_KEY_SIZE &&
          stream.write(prv_key, PRV_KEY_SIZE) == PRV_KEY_SIZE;
 }
 
+/// Verify identity store preserves primary when staged write is short.
 TEST(IdentityStore, PreservesPrimaryWhenStagedWriteIsShort) {
   fs::FS fs;
   IdentityStore storage(fs, "");
@@ -38,6 +44,7 @@ TEST(IdentityStore, PreservesPrimaryWhenStagedWriteIsShort) {
   EXPECT_TRUE(original.matches(loaded));
 }
 
+/// Verify identity store preserves primary when backup write is short.
 TEST(IdentityStore, PreservesPrimaryWhenBackupWriteIsShort) {
   fs::FS fs;
   IdentityStore storage(fs, "");
@@ -56,6 +63,7 @@ TEST(IdentityStore, PreservesPrimaryWhenBackupWriteIsShort) {
   EXPECT_TRUE(original.matches(loaded));
 }
 
+/// Verify identity store recovers backup when promotion fails.
 TEST(IdentityStore, RecoversBackupWhenPromotionFails) {
   fs::FS fs;
   IdentityStore storage(fs, "/identity");
@@ -80,6 +88,7 @@ TEST(IdentityStore, RecoversBackupWhenPromotionFails) {
   EXPECT_FALSE(fs.exists("/identity/_main.id.bak"));
 }
 
+/// Verify identity store preserves primary when private key readback differs.
 TEST(IdentityStore, PreservesPrimaryWhenPrivateKeyReadbackDiffers) {
   fs::FS fs;
   IdentityStore storage(fs, "");
@@ -98,6 +107,7 @@ TEST(IdentityStore, PreservesPrimaryWhenPrivateKeyReadbackDiffers) {
   EXPECT_TRUE(original.matchesKeyPair(loaded));
 }
 
+/// Verify identity store preserves primary when backup readback differs.
 TEST(IdentityStore, PreservesPrimaryWhenBackupReadbackDiffers) {
   fs::FS fs;
   IdentityStore storage(fs, "");
@@ -116,6 +126,7 @@ TEST(IdentityStore, PreservesPrimaryWhenBackupReadbackDiffers) {
   EXPECT_TRUE(original.matchesKeyPair(loaded));
 }
 
+/// Verify identity store boot creates only on empty storage and reuses the saved identity.
 TEST(IdentityStore, BootCreatesOnlyOnEmptyStorageAndReusesTheSavedIdentity) {
   fs::FS fs;
   IdentityStore store(fs, "/identity");
@@ -147,6 +158,7 @@ TEST(IdentityStore, BootCreatesOnlyOnEmptyStorageAndReusesTheSavedIdentity) {
   EXPECT_FALSE(store.loadOrCreateMain(id, unexpected));
 }
 
+/// Verify identity store failed first save cannot start with a temporary identity.
 TEST(IdentityStore, FailedFirstSaveCannotStartWithATemporaryIdentity) {
   fs::FS fs;
   IdentityStore store(fs, "");
@@ -160,6 +172,7 @@ TEST(IdentityStore, FailedFirstSaveCannotStartWithATemporaryIdentity) {
   EXPECT_FALSE(store.load("_main", id));
 }
 
+/// Run this host test suite and return its result.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

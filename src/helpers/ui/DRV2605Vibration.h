@@ -5,12 +5,6 @@
 #include <Arduino.h>
 #include <Adafruit_DRV2605.h>
 
-/*
- * Vibration control class for boards where the motor is behind a
- * DRV2605 haptic driver on I2C (e.g. Seeed SenseCAP MeshTracker X1).
- * Same interface as GenericVibration.
- */
-
 #ifndef VIBRATION_TIMEOUT
 #define VIBRATION_TIMEOUT 5000 // cooldown between vibrations
 #endif
@@ -19,14 +13,22 @@
 #define DRV2605_EFFECT 16   // "1000 ms alert" from the DRV2605 effect library
 #endif
 
+/// Nonblocking I2C haptic feedback with a cooldown and quiet mode.
 class DRV2605Vibration {
 public:
-  void begin();       // power up and init the DRV2605
-  void trigger(bool force = false);   // trigger vibration; force skips the cooldown
-  void loop();        // no-op, the DRV2605 plays effects autonomously
+  /// Initialize the I2C haptic driver.
+  void begin();
+  /// Start one vibration effect when cooldown permits.
+  void trigger(bool force = false);
+  /// Leave effect completion to the haptic controller.
+  void loop();
+  /// Return false because controller effects are treated as instantaneous.
   bool isVibrating();
-  void stop();        // stop vibration immediately
+  /// Stop the current vibration effect immediately.
+  void stop();
+  /// Mute or unmute haptic feedback.
   void quiet(bool q) { _quiet = q; }
+  /// Return whether feedback is muted.
   bool isQuiet() const { return _quiet; }
 
 private:

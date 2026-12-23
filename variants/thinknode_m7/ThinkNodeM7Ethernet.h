@@ -10,11 +10,10 @@
 
 #include <Network.h>
 
-// Provided by ch390-startup.patch.
+/// Release the patched CH390 receive task after the Ethernet driver starts.
 void meshcore_start_ch390_rx(esp_eth_mac_t* mac);
 
-// One owner per firmware. The pinned CH390 wrapper loses handles on partial
-// startup, so keep the driver components until each has released its resources.
+/// Own one CH390 interface and retain partially released resources for cleanup on retry.
 class ThinkNodeM7Ethernet {
   bool ownsBus = false;
   esp_eth_mac_t* mac = nullptr;
@@ -22,10 +21,10 @@ class ThinkNodeM7Ethernet {
   esp_eth_handle_t driver = nullptr;
   esp_eth_netif_glue_handle_t glue = nullptr;
   esp_netif_t* netif = nullptr;
-  bool startAttempted = false;
-  bool ready = false;
+  bool startAttempted = false;  ///< Whether rollback needs to stop the driver before uninstalling it.
+  bool ready = false;  ///< Startup completed, independent of link and address status.
 
-  // Arduino only forwards IP events for interfaces it created.
+  /// Forward link and address events for the ESP-IDF interface to Arduino listeners.
   static void bridge(void*, esp_event_base_t base, int32_t id, void* data) {
     arduino_event_t event{};
     if (base == IP_EVENT) {
@@ -43,6 +42,7 @@ class ThinkNodeM7Ethernet {
     Network.postEvent(&event);
   }
 
+  /// Release driver resources in reverse order and stop at the first cleanup failure.
   bool rollback() {
     if (startAttempted) {
       const esp_err_t result = esp_eth_stop(driver);
@@ -64,6 +64,7 @@ class ThinkNodeM7Ethernet {
     return true;
   }
 
+  /// Attach the CH390 on SPI2, apply any static IPv4 settings and start reception.
   bool start() {
     // Arduino HSPI uses SPI3 on ESP32-S3. Keep SPI2 dedicated to Ethernet.
     spi_bus_config_t bus{};
@@ -116,9 +117,9 @@ class ThinkNodeM7Ethernet {
   }
 
 public:
+  /// Retry unfinished cleanup before startup. Success means the driver has started.
   bool begin() {
     if (ready) return true;
-    // A busy driver can refuse uninstall. Finish that cleanup before allocating.
     if (!rollback() || !Network.begin()) return false;
     static bool ethEvents = false, ipEvents = false;
     if (!ethEvents) ethEvents = esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, bridge, nullptr) == ESP_OK;
@@ -131,6 +132,7 @@ public:
   }
 };
 
+/// Start or reuse the single Ethernet interface shared by the firmware.
 inline bool beginThinkNodeM7Ethernet() {
   static ThinkNodeM7Ethernet ethernet;
   return ethernet.begin();

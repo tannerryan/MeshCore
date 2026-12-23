@@ -11,6 +11,7 @@ namespace {
 constexpr uint32_t ConfigVersion = 1;
 constexpr char Namespace[] = "mqtt-observer";
 
+/// TLS broker preset with signed-login and publication policy.
 struct Preset {
   const char* name;
   const char* uri;
@@ -64,6 +65,7 @@ constexpr Preset Presets[] = {
   {"meshsonar", "wss://mqtt.meshsonar.com:443/mqtt", "mqtt.meshsonar.com", 86400, true, false},
 };
 
+/// Explicit plaintext broker preset and its authentication policy.
 struct PlaintextPreset {
   const char* name;
   const char* uri;
@@ -80,6 +82,7 @@ constexpr PlaintextPreset PlaintextPresets[] = {
   {"mesh-chaun14", "mqtt://mqtt.mesh.chaun14.fr:1884", true, true, 60},
 };
 
+/// Find a TLS preset by exact name.
 const Preset* findPreset(const char* name) {
   for (const Preset& preset : Presets) {
     if (strcmp(name, preset.name) == 0) return &preset;
@@ -87,6 +90,7 @@ const Preset* findPreset(const char* name) {
   return nullptr;
 }
 
+/// Find an explicitly plaintext preset by exact name.
 const PlaintextPreset* findPlaintextPreset(const char* name) {
   for (const auto& preset : PlaintextPresets) {
     if (strcmp(name, preset.name) == 0) return &preset;
@@ -94,6 +98,7 @@ const PlaintextPreset* findPlaintextPreset(const char* name) {
   return nullptr;
 }
 
+/// Allow only topic-safe alphanumeric, underscore and hyphen characters.
 bool topicPart(const char* text) {
   for (; *text; ++text) {
     const unsigned char c = *text;
@@ -102,10 +107,12 @@ bool topicPart(const char* text) {
   return true;
 }
 
+/// Recognize MQTT or WebSocket URIs without TLS.
 bool isPlaintext(const char* uri) {
   return strncmp(uri, "mqtt://", 7) == 0 || strncmp(uri, "ws://", 5) == 0;
 }
 
+/// Reject malformed or credential-bearing broker URIs.
 bool brokerUri(const char* uri) {
   const char* host;
   if (strncmp(uri, "wss://", 6) == 0) {
@@ -125,11 +132,13 @@ bool brokerUri(const char* uri) {
 }
 
 template<size_t N>
+/// Require a NUL byte within a fixed stored field.
 bool terminated(const char (&text)[N]) {
   return memchr(text, 0, N) != nullptr;
 }
 
 template<size_t N>
+/// Copy a bounded printable setting after clearing the destination.
 bool assign(char (&dest)[N], const char* value) {
   const size_t len = strlen(value);
   if (len >= N) return false;
@@ -141,12 +150,14 @@ bool assign(char (&dest)[N], const char* value) {
   return true;
 }
 
+/// Validate and uppercase a bounded region identifier.
 bool setRegion(char (&dest)[13], const char* value) {
   if (!topicPart(value) || !assign(dest, value)) return false;
   for (char* p = dest; *p; ++p) *p = toupper(static_cast<unsigned char>(*p));
   return true;
 }
 
+/// Parse an on/off setting without changing it on failure.
 bool boolean(uint8_t& dest, const char* value) {
   if (strcmp(value, "on") == 0) dest = 1;
   else if (strcmp(value, "off") == 0) dest = 0;
@@ -154,6 +165,7 @@ bool boolean(uint8_t& dest, const char* value) {
   return true;
 }
 
+/// Parse auto/on/off neighbor selection.
 bool neighborMode(uint8_t& dest, const char* value) {
   if (strcmp(value, "auto") == 0) dest = NeighborsAuto;
   else if (strcmp(value, "on") == 0) dest = NeighborsOn;
@@ -162,6 +174,7 @@ bool neighborMode(uint8_t& dest, const char* value) {
   return true;
 }
 
+/// Parse an unsigned decimal within inclusive limits, returning zero on failure.
 unsigned parseInterval(const char* value, unsigned minimum, unsigned maximum) {
   if (!isdigit(static_cast<unsigned char>(*value))) return 0;
   char* end;
@@ -169,6 +182,7 @@ unsigned parseInterval(const char* value, unsigned minimum, unsigned maximum) {
   return !*end && interval >= minimum && interval <= maximum ? interval : 0;
 }
 
+/// Parse a comma-separated packet type mask or all/none.
 bool setFilter(uint16_t& dest, const char* value) {
   if (strcmp(value, "all") == 0 || !*value) {
     dest = 0xffff;
@@ -312,6 +326,7 @@ bool expandTopic(const char* pattern, const char* region, const char* device, co
   return used != 0;
 }
 
+/// Validate every stored field and selected broker before using the NVS record.
 static bool valid(const Config& config) {
   if (config.version != ConfigVersion || !terminated(config.region) ||
       !terminated(config.wifiSsid) || !terminated(config.wifiPassword) ||

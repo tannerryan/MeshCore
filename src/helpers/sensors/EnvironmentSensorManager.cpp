@@ -8,10 +8,6 @@
 #define TELEM_WIRE &Wire  // Use default I2C bus for Environment Sensors
 #endif
 
-// ============================================================
-// Sensor library includes and static driver instances
-// ============================================================
-
 #if ENV_INCLUDE_BME680_BSEC
 #ifndef TELEM_BME680_ADDRESS
 #define TELEM_BME680_ADDRESS 0x76
@@ -163,32 +159,12 @@ static Adafruit_VL53L0X VL53L0X;
 static RAK12035_SoilMoisture RAK12035;
 #endif
 
-// ============================================================
-// I2C bus scanner
-// Probes every valid address and records which ones ACK.
-// This runs before any sensor library is touched, so a missing
-// or misbehaving device cannot stall or crash the boot sequence.
-// ============================================================
-
-// ============================================================
-// Per-sensor init and query functions
-//
-// init(wire, address) — called only when the address was seen
-//   on the bus. Returns 0 on failure, or the number of
-//   telemetry channels the sensor will consume (1 for all
-//   single-output sensors; INA3221 returns one per enabled
-//   hardware channel; MLX90614 and RAK12035+calibration
-//   return 2).
-//
-// query(channel, sub_channel, lpp) — called once per active
-//   sensor entry during querySensors(). sub_channel is always
-//   0 for single-output sensors.
-// ============================================================
-
 #if ENV_INCLUDE_AHTX0
+/// Probe the AHT10 or AHT20 and reserve one telemetry channel on success.
 static uint8_t init_ahtx0(TwoWire* wire, uint8_t addr) {
   return AHTX0.begin(wire, 0, addr) ? 1 : 0;
 }
+/// Append temperature and humidity from one AHT measurement.
 static void query_ahtx0(uint8_t ch, uint8_t, CayenneLPP& lpp) {
   sensors_event_t humidity, temp;
   AHTX0.getEvent(&humidity, &temp);
@@ -198,10 +174,11 @@ static void query_ahtx0(uint8_t ch, uint8_t, CayenneLPP& lpp) {
 #endif
 
 #ifdef ENV_INCLUDE_BME680
+/// Open the BME680 at the detected address on its configured bus.
 static uint8_t init_bme680(TwoWire*, uint8_t addr) {
-  // Wire was set in the static constructor; begin() takes address only.
   return BME680.begin(addr) ? 1 : 0;
 }
+/// Append the BME680 measurements and derived altitude after a successful reading.
 static void query_bme680(uint8_t ch, uint8_t, CayenneLPP& lpp) {
   if (BME680.performReading()) {
     lpp.addTemperature(ch, BME680.temperature);
@@ -215,6 +192,7 @@ static void query_bme680(uint8_t ch, uint8_t, CayenneLPP& lpp) {
 #endif
 
 #if ENV_INCLUDE_BME280
+/// Configure the detected BME280 for one forced sample per query.
 static uint8_t init_bme280(TwoWire* wire, uint8_t addr) {
   if (!BME280.begin(addr, wire)) return 0;
   BME280.setSampling(Adafruit_BME280::MODE_FORCED,
@@ -225,6 +203,7 @@ static uint8_t init_bme280(TwoWire* wire, uint8_t addr) {
                      Adafruit_BME280::STANDBY_MS_1000);
   return 1;
 }
+/// Append temperature, humidity, pressure and altitude from a forced BME280 reading.
 static void query_bme280(uint8_t ch, uint8_t, CayenneLPP& lpp) {
   if (BME280.takeForcedMeasurement()) {
     lpp.addTemperature(ch, BME280.readTemperature());
@@ -236,10 +215,11 @@ static void query_bme280(uint8_t ch, uint8_t, CayenneLPP& lpp) {
 #endif
 
 #if ENV_INCLUDE_BMP280
+/// Open the BMP280 at the detected address on its configured bus.
 static uint8_t init_bmp280(TwoWire*, uint8_t addr) {
-  // BMP280 static instance was constructed with TELEM_WIRE; begin() uses it.
   return BMP280.begin(addr) ? 1 : 0;
 }
+/// Append BMP280 temperature, pressure in hectopascals and estimated altitude.
 static void query_bmp280(uint8_t ch, uint8_t, CayenneLPP& lpp) {
   lpp.addTemperature(ch, BMP280.readTemperature());
   lpp.addBarometricPressure(ch, BMP280.readPressure() / 100);
@@ -248,10 +228,11 @@ static void query_bmp280(uint8_t ch, uint8_t, CayenneLPP& lpp) {
 #endif
 
 #if ENV_INCLUDE_SHTC3
+/// Probe the fixed-address SHTC3 on the selected bus.
 static uint8_t init_shtc3(TwoWire* wire, uint8_t) {
-  // Adafruit_SHTC3::begin() does not accept an address (fixed at 0x70).
   return SHTC3.begin(wire) ? 1 : 0;
 }
+/// Append temperature and humidity from one SHTC3 event.
 static void query_shtc3(uint8_t ch, uint8_t, CayenneLPP& lpp) {
   sensors_event_t humidity, temp;
   SHTC3.getEvent(&humidity, &temp);
@@ -261,13 +242,13 @@ static void query_shtc3(uint8_t ch, uint8_t, CayenneLPP& lpp) {
 #endif
 
 #if ENV_INCLUDE_SHT4X
+/// Verify the SHT4x by reading its serial number over I2C.
 static uint8_t init_sht4x(TwoWire* wire, uint8_t addr) {
-  // SensirionI2cSht4x::begin() does not probe the hardware; use serialNumber()
-  // as the actual presence check since it performs a real I2C transaction.
   SHT4X.begin(*wire, addr);
   uint32_t serial = 0;
   return (SHT4X.serialNumber(serial) == 0) ? 1 : 0;
 }
+/// Append temperature and humidity after a successful low-precision SHT4x sample.
 static void query_sht4x(uint8_t ch, uint8_t, CayenneLPP& lpp) {
   float temperature, humidity;
   if (SHT4X.measureLowestPrecision(temperature, humidity) == 0) {
@@ -278,10 +259,11 @@ static void query_sht4x(uint8_t ch, uint8_t, CayenneLPP& lpp) {
 #endif
 
 #if ENV_INCLUDE_LPS22HB
+/// Start the LPS22HB on the bus selected at construction.
 static uint8_t init_lps22hb(TwoWire*, uint8_t) {
-  // LPS22HBClass is constructed with the wire reference; begin() uses it.
   return LPS22HB.begin() ? 1 : 0;
 }
+/// Append LPS22HB temperature and pressure converted to hectopascals.
 static void query_lps22hb(uint8_t ch, uint8_t, CayenneLPP& lpp) {
   lpp.addTemperature(ch, LPS22HB.readTemperature());
   lpp.addBarometricPressure(ch, LPS22HB.readPressure() * 10); // convert kPa to hPa
@@ -289,6 +271,7 @@ static void query_lps22hb(uint8_t ch, uint8_t, CayenneLPP& lpp) {
 #endif
 
 #if ENV_INCLUDE_INA3221
+/// Configure the INA3221 shunts and request at least one channel if detected.
 static uint8_t init_ina3221(TwoWire* wire, uint8_t addr) {
   if (!INA3221.begin(addr, wire)) return 0;
   for (int i = 0; i < TELEM_INA3221_NUM_CHANNELS; i++) {
@@ -301,6 +284,7 @@ static uint8_t init_ina3221(TwoWire* wire, uint8_t addr) {
   }
   return enabled > 0 ? enabled : 1;
 }
+/// Report voltage, current and calculated power for the selected enabled input.
 static void query_ina3221(uint8_t ch, uint8_t sub_ch, CayenneLPP& lpp) {
   // sub_ch is the index of the nth enabled hardware channel.
   uint8_t seen = 0;
@@ -324,6 +308,7 @@ static void query_ina3221(uint8_t ch, uint8_t sub_ch, CayenneLPP& lpp) {
 static Adafruit_INA219 INA219_ALT((TELEM_INA219_ADDRESS == 0x40) ? 0x41 : 0x40);
 static Adafruit_INA219* active_ina219 = &INA219;
 
+/// Select the matching INA219 address after checking for other TI power monitors.
 static uint8_t init_ina219(TwoWire* wire, uint8_t addr) {
   // INA226, INA260 and INA3221 report TI's manufacturer ID at register 0xfe.
   wire->beginTransmission(addr);
@@ -336,6 +321,7 @@ static uint8_t init_ina219(TwoWire* wire, uint8_t addr) {
   active_ina219 = (addr == TELEM_INA219_ADDRESS) ? &INA219 : &INA219_ALT;
   return active_ina219->begin(wire) ? 1 : 0;
 }
+/// Append INA219 bus voltage, current in amperes and power in watts.
 static void query_ina219(uint8_t ch, uint8_t, CayenneLPP& lpp) {
   lpp.addVoltage(ch, active_ina219->getBusVoltage_V());
   lpp.addCurrent(ch, active_ina219->getCurrent_mA() / 1000.0f);
@@ -344,9 +330,11 @@ static void query_ina219(uint8_t ch, uint8_t, CayenneLPP& lpp) {
 #endif
 
 #if ENV_INCLUDE_INA260
+/// Probe the INA260 and request one channel if present.
 static uint8_t init_ina260(TwoWire* wire, uint8_t addr) {
   return INA260.begin(addr, wire) ? 1 : 0;
 }
+/// Convert INA260 readings from milliunits to volts, amperes and watts.
 static void query_ina260(uint8_t ch, uint8_t, CayenneLPP& lpp) {
   lpp.addVoltage(ch, INA260.readBusVoltage() / 1000.0f);
   lpp.addCurrent(ch, INA260.readCurrent() / 1000.0f);
@@ -355,12 +343,13 @@ static void query_ina260(uint8_t ch, uint8_t, CayenneLPP& lpp) {
 #endif
 
 #if ENV_INCLUDE_INA226
+/// Start the INA226 and configure its current range and shunt resistance.
 static uint8_t init_ina226(TwoWire*, uint8_t) {
-  // INA226 static instance was constructed with address and wire.
   if (!INA226.begin()) return 0;
   INA226.setMaxCurrentShunt(TELEM_INA226_MAX_AMP, TELEM_INA226_SHUNT_VALUE);
   return 1;
 }
+/// Append INA226 bus voltage, current in amperes and power in watts.
 static void query_ina226(uint8_t ch, uint8_t, CayenneLPP& lpp) {
   lpp.addVoltage(ch, INA226.getBusVoltage());
   lpp.addCurrent(ch, INA226.getCurrent_mA() / 1000.0f);
@@ -369,9 +358,11 @@ static void query_ina226(uint8_t ch, uint8_t, CayenneLPP& lpp) {
 #endif
 
 #if ENV_INCLUDE_MLX90614
+/// Reserve separate object and ambient temperature channels for a detected MLX90614.
 static uint8_t init_mlx90614(TwoWire* wire, uint8_t addr) {
   return MLX90614.begin(addr, wire) ? 2 : 0;  // 2 channels: object temp, ambient temp
 }
+/// Report object temperature on the first output and ambient temperature on the second.
 static void query_mlx90614(uint8_t ch, uint8_t sub_ch, CayenneLPP& lpp) {
   if (sub_ch == 0)
     lpp.addTemperature(ch, MLX90614.readObjectTempC());
@@ -381,9 +372,11 @@ static void query_mlx90614(uint8_t ch, uint8_t sub_ch, CayenneLPP& lpp) {
 #endif
 
 #if ENV_INCLUDE_VL53L0X
+/// Open the VL53L0X range sensor at the detected address.
 static uint8_t init_vl53l0x(TwoWire* wire, uint8_t addr) {
   return VL53L0X.begin(addr, false, wire) ? 1 : 0;
 }
+/// Report the measured distance in metres, using zero for range status 4.
 static void query_vl53l0x(uint8_t ch, uint8_t, CayenneLPP& lpp) {
   VL53L0X_RangingMeasurementData_t measure;
   VL53L0X.rangingTest(&measure, false);
@@ -392,9 +385,11 @@ static void query_vl53l0x(uint8_t ch, uint8_t, CayenneLPP& lpp) {
 #endif
 
 #ifdef ENV_INCLUDE_BMP085
+/// Initialize the BMP085 in ultra-low-power mode.
 static uint8_t init_bmp085(TwoWire* wire, uint8_t) {
   return BMP085.begin(0, wire) ? 1 : 0;  // mode 0 = ULTRALOWPOWER
 }
+/// Report BMP085 temperature, pressure in hectopascals and estimated altitude.
 static void query_bmp085(uint8_t ch, uint8_t, CayenneLPP& lpp) {
   lpp.addTemperature(ch, BMP085.readTemperature());
   lpp.addBarometricPressure(ch, BMP085.readPressure() / 100);
@@ -403,6 +398,7 @@ static void query_bmp085(uint8_t ch, uint8_t, CayenneLPP& lpp) {
 #endif
 
 #if ENV_INCLUDE_RAK12035
+/// Initialize the soil probe and reserve an optional calibration channel.
 static uint8_t init_rak12035(TwoWire* wire, uint8_t addr) {
   // RAK12035 requires setup() before begin().
   RAK12035.setup(*wire);
@@ -413,6 +409,7 @@ static uint8_t init_rak12035(TwoWire* wire, uint8_t addr) {
   return 1;
 #endif
 }
+/// Report soil conditions or publish and update the calibration limits.
 static void query_rak12035(uint8_t ch, uint8_t sub_ch, CayenneLPP& lpp) {
   if (sub_ch == 0) {
     lpp.addTemperature(ch, RAK12035.get_sensor_temperature());
@@ -433,6 +430,7 @@ static void query_rak12035(uint8_t ch, uint8_t sub_ch, CayenneLPP& lpp) {
 #endif
 
 #if ENV_INCLUDE_BME680_BSEC
+/// Apply a complete state file and report whether the sensor library accepted it.
 static bool bsec_read_state(File file) {
   if (!file) return false;
   uint8_t state[BSEC_MAX_STATE_BLOB_SIZE];
@@ -443,12 +441,14 @@ static bool bsec_read_state(File file) {
   return bsec_iaq.bsecStatus == BSEC_OK;
 }
 
+/// Try the backup if the primary state file is missing or rejected.
 static void bsec_load_state() {
   if (!bsec_read_state(InternalFS.open(BSEC_STATE_FILE, FILE_O_READ))) {
     bsec_read_state(file_snapshot::openBackup(&InternalFS, BSEC_STATE_FILE));
   }
 }
 
+/// Save the current state as a snapshot and verify its length.
 static bool bsec_save_state() {
   uint8_t state[BSEC_MAX_STATE_BLOB_SIZE]{};
   bsec_iaq.getState(state);
@@ -458,6 +458,7 @@ static bool bsec_save_state() {
                             [](File& file) { return file.size() == BSEC_MAX_STATE_BLOB_SIZE; });
 }
 
+/// Subscribe to low-power measurements and restore saved state when available.
 static uint8_t init_bme680_bsec(TwoWire* wire, uint8_t addr) {
   bsec_iaq.begin(addr, *wire);
   if (bsec_iaq.bme68xStatus != BME68X_OK || bsec_iaq.bsecStatus != BSEC_OK) return 0;
@@ -481,6 +482,7 @@ static uint8_t init_bme680_bsec(TwoWire* wire, uint8_t addr) {
   return 1;
 }
 
+/// Append cached weather and air quality readings once a sample is ready.
 static void query_bme680_bsec(uint8_t ch, uint8_t, CayenneLPP& lpp) {
   if (!bsec_data_ready) return;
   lpp.addTemperature(ch, bsec_temperature);
@@ -492,31 +494,20 @@ static void query_bme680_bsec(uint8_t ch, uint8_t, CayenneLPP& lpp) {
 }
 #endif
 
-// ============================================================
-// Sensor descriptor table
-//
-// Each entry maps an I2C address to a sensor's init and query
-// functions. Only entries whose ENV_INCLUDE_* guard is defined
-// are compiled in. The sentinel at the end keeps the array
-// non-empty regardless of which sensors are enabled.
-//
-// Bosch BMP/BME SDO selects 0x76 or 0x77; probe both.
-//
-// Ordering here determines channel assignment at runtime:
-// the first detected+initialized sensor gets channel 2, the
-// next gets channel 3, and so on.
-// ============================================================
-
+/// Associate an I2C address with a driver and its telemetry callbacks.
 struct SensorDef {
   uint8_t     address;
   const char* name;
+  /// Initialize a detected sensor and return its output count, or zero on failure.
   uint8_t   (*init)(TwoWire* wire, uint8_t address);
+  /// Append readings for a single output on the assigned telemetry channel.
   void      (*query)(uint8_t channel, uint8_t sub_channel, CayenneLPP& telemetry);
 };
 
 #define TELEM_BOSCH_ALT_ADDR(addr) ((uint8_t)((addr) == 0x76 ? 0x77 : 0x76))
 #define TELEM_INA219_ALT_ADDR(addr) ((uint8_t)((addr) == 0x40 ? 0x41 : 0x40))
 
+// Table order selects driver priority and channel order. The final sentinel is excluded.
 static const SensorDef SENSOR_TABLE[] = {
 #if ENV_INCLUDE_AHTX0
   { TELEM_AHTX_ADDRESS,    "AHT10/AHT20", init_ahtx0,    query_ahtx0    },
@@ -571,17 +562,13 @@ static const SensorDef SENSOR_TABLE[] = {
 #if ENV_INCLUDE_RAK12035
   { TELEM_RAK12035_ADDRESS,"RAK12035",     init_rak12035, query_rak12035 },
 #endif
-  { 0, nullptr, nullptr, nullptr }  // sentinel — keeps the array non-empty
+  { 0, nullptr, nullptr, nullptr }  // Sentinel keeps the array nonempty.
 };
 
 #undef TELEM_BOSCH_ALT_ADDR
 #undef TELEM_INA219_ALT_ADDR
 
 static const size_t SENSOR_TABLE_SIZE = (sizeof(SENSOR_TABLE) / sizeof(SENSOR_TABLE[0])) - 1;
-
-// ============================================================
-// Probe supported addresses before running sensor drivers.
-// ============================================================
 
 bool EnvironmentSensorManager::begin() {
   #if ENV_INCLUDE_GPS
@@ -601,7 +588,7 @@ bool EnvironmentSensorManager::begin() {
 
   if (SENSOR_TABLE_SIZE == 0) return true;
 
-  // A shared address is probed once, in driver preference order.
+  /// Cache probe results and prevent a second driver from claiming an occupied address.
   enum AddressState : uint8_t { Unprobed, Detected, Unavailable };
   AddressState addresses[128]{};
   auto* wire = TELEM_WIRE;
@@ -637,12 +624,6 @@ bool EnvironmentSensorManager::begin() {
 
   return true;
 }
-
-// ============================================================
-// querySensors() — GPS stays on channel 1; each active sensor
-// gets the next available channel in the order it was
-// initialized.
-// ============================================================
 
 bool EnvironmentSensorManager::querySensors(uint8_t requester_permissions, CayenneLPP& telemetry) {
   next_available_channel = TELEM_CHANNEL_SELF + 1;

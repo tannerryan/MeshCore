@@ -5,6 +5,7 @@
 namespace {
 constexpr uint32_t RetryMs = 30000;
 
+/// Emit CH390 state and acquired address for local diagnostics.
 void onWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
   switch(event){
     case ARDUINO_EVENT_ETH_START:

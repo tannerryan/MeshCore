@@ -3,17 +3,26 @@
 #include <Arduino.h>
 #include <NonBlockingRtttl.h>
 
+/// Nonblocking buzzer playback controlled by the UI loop.
 class genericBuzzer
 {
     public:
-        void begin();  // set up buzzer port
-        void play(const char *melody); // Generic play function
-        void loop();  // loop driven-nonblocking
-        void startup();  // play startup sound
-        void shutdown();  // play shutdown sound
-        bool isPlaying();  // returns true if a sound is still playing else false
-        void quiet(bool buzzer_state);  // enables or disables the buzzer
-        bool isQuiet();  // get buzzer state on/off
+        /// Configure the buzzer output pin.
+        void begin();
+        /// Start nonblocking playback of an RTTTL melody.
+        void play(const char *melody);
+        /// Advance nonblocking melody playback.
+        void loop();
+        /// Play the configured startup melody when sound is enabled.
+        void startup();
+        /// Play the configured shutdown melody when sound is enabled.
+        void shutdown();
+        /// Return whether a melody is still playing.
+        bool isPlaying();
+        /// Mute or unmute buzzer playback.
+        void quiet(bool buzzer_state);
+        /// Return whether feedback is muted.
+        bool isQuiet();
 
     private:
 

@@ -110,7 +110,6 @@ void Dispatcher::loop() {
     if (_radio->isSendComplete()) {
       long t = _ms->getMillis() - outbound_start;
       total_air_time += t;
-      //Serial.print("  airtime="); Serial.println(t);
 
       updateTxBudget();
 
@@ -161,9 +160,11 @@ void Dispatcher::loop() {
     next_agc_reset_time = futureMillis(getAGCResetInterval());
   }
 
-  if (getAGCResetInterval() > 0 && millisHasNowPassed(next_agc_reset_time)) {
+  const int agcInterval = getAGCResetInterval();
+  if (agcInterval <= 0) next_agc_reset_time = 0;
+  else if (!next_agc_reset_time || millisHasNowPassed(next_agc_reset_time)) {
     _radio->resetAGC();
-    next_agc_reset_time = futureMillis(getAGCResetInterval());
+    next_agc_reset_time = futureMillis(agcInterval);
   }
 
   // check inbound (delayed) queue
@@ -330,7 +331,8 @@ void Dispatcher::checkSend() {
   }
   cad_busy = false;  // reset busy state
 
-  outbound = _mgr->getNextOutbound(_ms->getMillis());
+  uint8_t outbound_priority = 0;
+  outbound = _mgr->getNextOutbound(_ms->getMillis(), &outbound_priority);
   if (outbound) {
     int len = 0;
     uint8_t raw[MAX_TRANS_UNIT];
@@ -355,6 +357,11 @@ void Dispatcher::checkSend() {
       outbound_start = _ms->getMillis();
       bool success = _radio->startSendRaw(raw, len);
       if (!success) {
+        if (_radio->txAllowed() && _radio->hasPendingReceive()) {
+          _mgr->queueOutbound(outbound, outbound_priority, futureMillis(getCADFailRetryDelay()));
+          outbound = NULL;
+          return;
+        }
         MESH_DEBUG_PRINTLN("%s Dispatcher::loop(): ERROR: send start failed!", getLogDateTime());
 
         logTxFail(outbound, outbound->getRawLength());

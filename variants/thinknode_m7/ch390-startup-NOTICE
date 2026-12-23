@@ -1,0 +1,10 @@
+MeshCore CH390 startup patch
+
+The patch in ch390-startup.patch modifies ESP32-CH390 at commit
+47b401f1de546118b03c18b5689dedec45871f2d. MeshCore changed reset
+retries, RX startup and teardown on 2026-12-20.
+
+SPDX-License-Identifier: LGPL-3.0-or-later
+
+The original ESP32-CH390 LICENSE and NOTICE accompany the patched source in
+the recipient notices archive.

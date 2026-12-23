@@ -32,19 +32,19 @@ namespace mesh {
 #define PAYLOAD_TYPE_RAW_CUSTOM   0x0F    // custom packet as raw bytes, for applications with custom encryption, payloads, etc
 
 #define PAYLOAD_VER_1       0x00   // 1-byte src/dest hashes, 2-byte MAC
-#define PAYLOAD_VER_2       0x01   // FUTURE (eg. 2-byte hashes, 4-byte MAC ??)
-#define PAYLOAD_VER_3       0x02   // FUTURE
-#define PAYLOAD_VER_4       0x03   // FUTURE
+#define PAYLOAD_VER_2       0x01   // Reserved protocol version.
+#define PAYLOAD_VER_3       0x02   // Reserved protocol version.
+#define PAYLOAD_VER_4       0x03   // Reserved protocol version.
 
-/**
- * \brief  The fundamental transmission unit.
-*/
+/// A mesh packet with a bounded path and payload in wire-format fields.
 class Packet {
+  /// Decode a host or RF frame. Failed decoding does not promise unchanged fields.
   bool decode(const uint8_t src[], size_t len, bool from_radio);
 
 public:
   static constexpr uint8_t MAX_PATH_HASH_COUNT = 63;
 
+  /// Initialize an empty header, path and payload.
   Packet();
 
   uint8_t header;
@@ -53,70 +53,68 @@ public:
   uint8_t path[MAX_PATH_SIZE];
   uint8_t payload[MAX_PACKET_PAYLOAD];
   int8_t _snr;
-  bool _localOnly = false;  // RX metadata, never serialized
+  bool _localOnly = false;  ///< Receive metadata that is never serialized.
 
-  /**
-   * \brief calculate the hash of payload + type
-   * \param  dest_hash   destination to store the hash (must be MAX_HASH_SIZE bytes)
-   */
+  /// Hash the payload type and bytes into a MAX_HASH_SIZE-byte buffer.
+  /// TRACE packets also include path_len in this hash.
   void calculatePacketHash(uint8_t* dest_hash) const;
 
-  /**
-   * \returns  one of ROUTE_ values
-   */
+  /// Return one of the ROUTE_TYPE values encoded in header.
   uint8_t getRouteType() const { return header & PH_ROUTE_MASK; }
 
+  /// Return whether this packet uses flood routing.
   bool isRouteFlood() const { return getRouteType() == ROUTE_TYPE_FLOOD || getRouteType() == ROUTE_TYPE_TRANSPORT_FLOOD; }
+  /// Return whether this packet carries a direct route.
   bool isRouteDirect() const { return getRouteType() == ROUTE_TYPE_DIRECT || getRouteType() == ROUTE_TYPE_TRANSPORT_DIRECT; }
 
+  /// Return whether two transport codes precede the path on the wire.
   bool hasTransportCodes() const { return getRouteType() == ROUTE_TYPE_TRANSPORT_FLOOD || getRouteType() == ROUTE_TYPE_TRANSPORT_DIRECT; }
 
-  /**
-   * \returns  one of PAYLOAD_TYPE_ values
-   */
+  /// Return one of the PAYLOAD_TYPE values encoded in header.
   uint8_t getPayloadType() const { return (header >> PH_TYPE_SHIFT) & PH_TYPE_MASK; }
 
-  /**
-   * \returns  one of PAYLOAD_VER_ values
-   */
+  /// Return one of the PAYLOAD_VER values encoded in header.
   uint8_t getPayloadVer() const { return (header >> PH_VER_SHIFT) & PH_VER_MASK; }
 
+  /// Return encoded bytes per hop, including the reserved fourth mode.
   uint8_t getPathHashSize() const { return (path_len >> 6) + 1; }
+  /// Return the six-bit hop count encoded in path_len.
   uint8_t getPathHashCount() const { return path_len & MAX_PATH_HASH_COUNT; }
+  /// Return encoded path bytes. Validate path_len before using the value.
   uint8_t getPathByteLen() const { return getPathByteLen(path_len); }
+  /// Compute encoded path bytes from the packed path length.
   static uint8_t getPathByteLen(uint8_t path_len) { return (path_len & MAX_PATH_HASH_COUNT) * ((path_len >> 6) + 1); }
+  /// Replace the six-bit hop count, retaining the encoded hash width.
   void setPathHashCount(uint8_t n) { path_len = (path_len & ~MAX_PATH_HASH_COUNT) | (n & MAX_PATH_HASH_COUNT); }
+  /// Pack bytes per hop (1 to 3) and the six-bit hop count. The caller validates inputs.
   void setPathHashSizeAndCount(uint8_t sz, uint8_t n) { path_len = ((sz - 1) << 6) | (n & MAX_PATH_HASH_COUNT); }
 
-  static uint8_t copyPath(uint8_t* dest, const uint8_t* src, uint8_t path_len);  // returns path_len
-  static size_t writePath(uint8_t* dest, const uint8_t* src, uint8_t path_len);  // returns byte length written
+  /// Copy a path and return the original packed length. This does not report copy failure.
+  static uint8_t copyPath(uint8_t* dest, const uint8_t* src, uint8_t path_len);
+  /// Copy path bytes and return the byte count, or zero if the path exceeds MAX_PATH_SIZE.
+  static size_t writePath(uint8_t* dest, const uint8_t* src, uint8_t path_len);
+  /// Reject the reserved width and paths longer than MAX_PATH_SIZE bytes.
   static bool isValidPathLen(uint8_t path_len);
 
+  /// Mark this in-memory packet so forwarding code will not retransmit it.
   void markDoNotRetransmit() { header = 0xFF; }
+  /// Return whether this packet has the in-memory no-retransmit marker.
   bool isMarkedDoNotRetransmit() const { return header == 0xFF; }
 
+  /// Return received signal-to-noise ratio in dB.
   float getSNR() const { return ((float)_snr) / 4.0f; }
 
-  /**
-   * \returns  the encoded/wire format length of this packet
-   */
+  /// Return the encoded frame length in bytes for current fields.
   int getRawLength() const;
 
-  /**
-   * \brief  save entire packet as a blob
-   * \param dest  (OUT) destination buffer (assumed to hold getRawLength() bytes)
-   * \returns  the packet length, or zero if the packet cannot be encoded
-   */
+  /// Write to a caller-owned buffer of at least getRawLength() bytes.
+  /// Return written bytes, or zero for invalid fields or a null buffer.
   uint8_t writeTo(uint8_t dest[]) const;
 
-  /**
-   * \brief  restore this packet from a blob (as created using writeTo())
-   * \param  src  (IN) buffer containing blob
-   * \param  len  the packet length (as returned by writeTo())
-   */
+  /// Decode a host blob. Reject an empty payload or invalid framing.
   bool readFrom(const uint8_t src[], size_t len);
 
-  // RF framing permits empty payloads and requires a supported payload version.
+  /// Decode RF framing. Permit an empty payload and require a supported version.
   bool readFromRadio(const uint8_t src[], size_t len);
 };
 

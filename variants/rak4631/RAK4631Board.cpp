@@ -20,11 +20,7 @@ void RAK4631Board::shutdownPeripherals() {
 }
 
 #ifdef ETHERNET_ENABLED
-// Drive WB_IO2 HIGH as early as possible using direct register access.
-// WB_IO2 (P1.02, Arduino pin 34) controls the WisBlock slot power switch.
-// With POE through RAK13800, this must be enabled before the framework
-// initializes or the board will brownout from insufficient power delivery.
-// Priority 102 runs just after SystemInit.
+/// Assert WB_IO2 before Arduino setup to power the RAK13800 slot during PoE startup.
 static void __attribute__((constructor(102))) rak4631_early_poe_power() {
   nrf_gpio_cfg_output(NRF_GPIO_PIN_MAP(1, 2));  // WB_IO2 = P1.02
   nrf_gpio_pin_set(NRF_GPIO_PIN_MAP(1, 2));
@@ -32,8 +28,6 @@ static void __attribute__((constructor(102))) rak4631_early_poe_power() {
 #endif
 
 #ifdef NRF52_POWER_MANAGEMENT
-// Static configuration for power management
-// Values set in variant.h defines
 const PowerMgtConfig power_config = {
   .lpcomp_ain_channel = PWRMGT_LPCOMP_AIN,
   .lpcomp_refsel = PWRMGT_LPCOMP_REFSEL,
@@ -41,7 +35,6 @@ const PowerMgtConfig power_config = {
 };
 
 void RAK4631Board::initiateShutdown(uint8_t reason) {
-  // Disable LoRa module power before shutdown
   digitalWrite(SX126X_POWER_EN, LOW);
 
   if (reason == SHUTDOWN_REASON_LOW_VOLTAGE ||
@@ -73,10 +66,9 @@ void RAK4631Board::begin() {
 
   pinMode(SX126X_POWER_EN, OUTPUT);
 #ifdef NRF52_POWER_MANAGEMENT
-  // Boot voltage protection check (may not return if voltage too low)
-  // We need to call this after we configure SX126X_POWER_EN as output but before we pull high
+  // Leave the RF switch disabled if the battery check enters System OFF.
   checkBootVoltage(&power_config);
 #endif
   digitalWrite(SX126X_POWER_EN, HIGH);
-  delay(10);   // give sx1262 some time to power up
+  delay(10);  // Allow the RF switch supply to settle.
 }

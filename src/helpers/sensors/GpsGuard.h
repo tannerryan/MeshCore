@@ -1,20 +1,5 @@
 #pragma once
 
-// GPS anti-spoofing guard (opt-in with GPS_GUARD).
-//
-// A location provider asks the guard before it stores a fix as its last fix and before it
-// writes GPS time to the clock:
-//  - acceptFix(): plausibility checks (satellites, HDOP, optional build-time region, distance
-//    from a reference position, jump speed) and N consecutive consistent fixes;
-//  - acceptTime(): GPS time only while a trusted fix is current, not before this firmware
-//    was built, and once the clock is valid only small corrections (clock drift after the
-//    first accepted sync), so a spoofer cannot walk the clock away.
-// A trusted fix that keeps disagreeing with the clock by the same offset raises an alert;
-// the operator can then accept that GPS time (acceptAlertedTime()).
-//
-// epochFromFields() is always available, with or without GPS_GUARD: the location providers use it
-// to turn the receiver's date and time into an epoch.
-
 #include <Arduino.h>
 #include <MeshCore.h>
 #include <RTClib.h>
@@ -59,6 +44,7 @@
   #define GPS_GUARD_TRUSTED_MS      5000    // a trusted fix is "current" for this long
 #endif
 
+/// Check fix consistency and limit GPS clock corrections when the guard is enabled.
 class GpsGuard {
   bool     _enabled = true;               // off: every fix and GPS time passes, as without GPS_GUARD
   double   _ref_lat = 0, _ref_lon = 0;    // 0,0 = no reference position
@@ -81,6 +67,7 @@ class GpsGuard {
   unsigned long _time_disagree_since_ms = 0;
   bool     _time_alert = false;
 
+  /// Return the great-circle distance in metres between two positions in degrees.
   static double distanceM(double lat1, double lon1, double lat2, double lon2) {
     const double R = 6371000.0, D2R = 0.017453292519943295;
     double dlat = (lat2 - lat1) * D2R, dlon = (lon2 - lon1) * D2R;
@@ -89,10 +76,12 @@ class GpsGuard {
     return 2 * R * atan2(sqrt(a), sqrt(1 - a));
   }
 
+  /// Check whether a trusted fix falls within the configured freshness interval.
   bool trustedFixIsCurrent() const {
     return _have_trusted && (uint32_t)(millis() - _last_trusted_ms) <= GPS_GUARD_TRUSTED_MS;
   }
 
+  /// Raise an alert when a rejected clock offset stays consistent for long enough.
   void trackTimeDisagreement(long offset) {
     const unsigned long now = millis();
     if (!_time_disagree || labs(offset - _time_disagree_offset) > GPS_GUARD_ALERT_TOLERANCE) {
@@ -109,13 +98,11 @@ class GpsGuard {
   }
 
 public:
-  // UTC date and time fields as reported by a receiver -> Unix epoch, or 0 if any field is out of
-  // range. Receivers (and their libraries) hand these over unchecked: MicroNMEA turns any two
-  // characters into a value 0..255, and both RTClib's DateTime and SparkFun's getUnixEpoch() index
-  // their days-per-month tables with the month without a range check.
+  /// Convert UTC fields from 2020 through 2099 to Unix seconds, or return zero on invalid input.
   static uint32_t epochFromFields(uint16_t year, uint8_t month, uint8_t day,
                                   uint8_t hour, uint8_t minute, uint8_t second) {
     static const uint8_t days_in_month[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    // Validate the month before either date table is indexed.
     if (year < 2020 || year > 2099 || month < 1 || month > 12) return 0;
     uint8_t mdays = days_in_month[month - 1];
     if (month == 2 && year % 4 == 0) mdays = 29;   // 2020..2099: every fourth year is a leap year
@@ -123,24 +110,32 @@ public:
     return DateTime(year, month, day, hour, minute, second).unixtime();
   }
 
-  // Plausible GPS time window: not before this firmware was built, at most 10 years after.
+  /// Return the earliest allowed Unix time, one day before the build timestamp.
   static uint32_t minEpoch() {
     static const uint32_t min_epoch = DateTime(__DATE__, __TIME__).unixtime() - 86400;
     return min_epoch;
   }
+  /// Return the latest allowed Unix time, 3650 days after the lower bound.
   static uint32_t maxEpoch() { return minEpoch() + 10UL * 365 * 86400; }
 
+  /// Set the reference in degrees. A zero latitude and longitude disable the reference.
   void setReference(double lat, double lon) { _ref_lat = lat; _ref_lon = lon; }
+  /// Return the reference latitude in degrees.
   double getRefLat() const { return _ref_lat; }
+  /// Return the reference longitude in degrees.
   double getRefLon() const { return _ref_lon; }
+  /// Set the fence radius in metres. Zero disables the distance check.
   void setFence(uint32_t metres) { _fence_m = metres; }
+  /// Return the configured fence radius in metres.
   uint32_t getFence() const { return _fence_m; }
+  /// Report whether a trusted fix has been recorded, regardless of its age.
   bool hasTrustedFix() const { return _have_trusted; }
+  /// Report whether position and time checks are active.
   bool isEnabled() const { return _enabled; }
+  /// Enable or bypass checks, clearing trust and alerts on a state change.
   void setEnabled(bool enabled) {
     if (enabled == _enabled) return;
     _enabled = enabled;
-    // start over: a re-enabled guard needs fresh stable fixes, and no alert survives
     _have_trusted = false;
     _stable_count = 0;
     _time_accepted = false;
@@ -149,10 +144,10 @@ public:
     strcpy(_fix_status, "no fix");
     strcpy(_time_status, "-");
   }
+  /// Report a sustained disagreement between the receiver and local clock.
   bool isTimeAlert() const { return _time_alert; }
 
-  // Fix as reported by the receiver: lat/lon in micro-degrees, HDOP in tenths (255 = unknown),
-  // gps_time = UTC epoch of the fix. Returns true if the fix can be stored as trusted.
+  /// Check position in microdegrees, satellite count, HDOP in tenths and stability across GPS seconds.
   bool acceptFix(long lat_e6, long lon_e6, long sats, uint8_t hdop10, uint32_t gps_time) {
     const double lat = lat_e6 / 1000000.0;
     const double lon = lon_e6 / 1000000.0;
@@ -224,14 +219,13 @@ public:
     return true;
   }
 
-  // No usable fix right now (e.g. receiver lost the fix): restart the consistency count.
+  /// Restart the stability count after losing a fix and record the visible satellite count.
   void noFix(long sats) {
     _stable_count = 0;
     snprintf(_fix_status, sizeof(_fix_status), "no fix %ldsat", sats);
   }
 
-  // GPS time is only written to the clock while a trusted fix is current, it is not
-  // older than this firmware, and (once the clock is plausible) it only nudges the clock.
+  /// Check trusted fix age, Unix time range and clock drift before accepting a time update.
   bool acceptTime(uint32_t gps_time, uint32_t clock_time) {
     if (!_enabled) return true;
     const char* why = NULL;
@@ -246,8 +240,7 @@ public:
       step = (long)gps_time - (long)clock_time;
       long limit = GPS_GUARD_TIME_MAX_STEP;
       if (_time_accepted) {
-        // After the first accepted sync only allow corrections the size of real clock
-        // drift, so a spoofer cannot walk the clock away in many small steps.
+        // Limit subsequent corrections to the fixed allowance plus elapsed clock drift.
         uint32_t elapsed_s = (uint32_t)(millis() - _last_time_accept_ms) / 1000;
         limit = GPS_GUARD_TIME_DRIFT_BASE + (long)((uint64_t)elapsed_s * GPS_GUARD_TIME_DRIFT_PPM / 1000000UL);
         if (limit > GPS_GUARD_TIME_MAX_STEP) limit = GPS_GUARD_TIME_MAX_STEP;
@@ -265,9 +258,7 @@ public:
       return false;
     }
     snprintf(_time_status, sizeof(_time_status), "ok %+lds", (long)gps_time - (long)clock_time);
-    // Every accepted sync anchors the drift budget (fail closed: no walking the clock in
-    // repeated MAX_STEP jumps). A wrongly anchored time is recovered with a manual clock
-    // set, which resets the anchor (clockSetManually()).
+    // Each accepted sync starts a new drift interval.
     _time_disagree = false;
     _time_alert = false;
     _time_accepted = true;
@@ -275,15 +266,14 @@ public:
     return true;
   }
 
-  // The clock was set by hand: drop the drift anchor and any alert.
+  /// Clear the drift reference and any alert after a manual clock change.
   void clockSetManually() {
     _time_accepted = false;
     _time_disagree = false;
     _time_alert = false;
   }
 
-  // Operator confirms that the alerted GPS time is right. offset = current GPS minus clock.
-  // Returns true if the caller may write the GPS time to the clock now.
+  /// Accept an operator-confirmed correction if the trusted fix, offset and Unix time still qualify.
   bool acceptAlertedTime(long offset, uint32_t gps_time) {
     if (!_time_alert || !trustedFixIsCurrent()) return false;
     if (labs(offset - _time_disagree_offset) > GPS_GUARD_ALERT_TOLERANCE) return false;  // not the alerted offset
@@ -296,8 +286,7 @@ public:
     return true;
   }
 
-  // e.g. "ok 7sat time ok +1s", "ok 7sat time wait", "rej region time rej nofix",
-  // "ok 9sat time rej step 3600s ALERT gps-clk +3600s 75m"
+  /// Write fix and clock status with any sustained offset and its duration.
   void formatStatus(char* out, size_t out_size) const {
     if (!_enabled) {
       snprintf(out, out_size, "off");

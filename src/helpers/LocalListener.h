@@ -1,14 +1,16 @@
 #pragma once
 #include "FileSnapshot.h"
 
+/// Persist a target-bound local opt-in marker for an unauthenticated listener.
 class LocalListener {
   const char* path;
   const char* target;
 
 public:
+  /// Borrow the path and target strings for this listener's lifetime.
   LocalListener(const char* path, const char* target) : path(path), target(target) {}
 
-  /** Require a matching target and no pending or backup file. Uncertain state disables listening. */
+  /// Require a matching target and no pending or backup file. Uncertain state is off.
   bool enabled(FILESYSTEM* fs) const {
     char tmp[64], bak[64], value[32];
     if (!file_snapshot::suffixPath(tmp, path, ".tmp") || !file_snapshot::missing(fs, tmp) ||
@@ -21,7 +23,7 @@ public:
     return ok;
   }
 
-  /** On failure keep the listener closed and recheck durable state before enabling it. */
+  /// Remove the old marker first. The caller keeps the listener closed on failure.
   bool set(FILESYSTEM* fs, bool on) const {
     char tmp[64];
     if (!file_snapshot::suffixPath(tmp, path, ".tmp") || !file_snapshot::remove(fs, path) ||

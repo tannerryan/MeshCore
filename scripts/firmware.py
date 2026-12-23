@@ -50,7 +50,6 @@ NOTICE_FILE = re.compile(r"^(licen[cs]es?|copying|notices?|copyrights?)([ ._-].*
 # SDK component versions and notices come from the pinned board packages.
 NRF_CRYPTO = "libraries/Adafruit_nRFCrypto/src"
 M7_SDK = "framework-arduinoespressif32-esp32s3-libs"
-NIMBLE_NOTICES = ("LICENSE", "NOTICE", "tinycrypt-LICENSE", "BSD")
 CH390_PATCH = "variants/thinknode_m7/ch390-startup.patch"
 EMBEDDED = {
     "rak4631": {
@@ -88,6 +87,10 @@ LINK_PREFIX = {
     "lwIP": "lwip_", "cJSON": "cJSON_", "http-parser": "http_parser_",
     "ESP32-CH390": "esp_eth_mac_new_ch390", "Arduino_LPS22HB": "_ZN12LPS22HBClass",
     "MicroNMEA": "_ZN9MicroNMEA", "RAK13800-W5100S": "_ZN10W5100Class",
+    "NimBLE": "ble_hs_conn_addrs", "TLSF": "tlsf_", "SPIFFS": "SPIFFS_",
+    "wpa_supplicant": "aes_unwrap", "CayenneLPP": "_ZN10CayenneLPP",
+    "Adafruit TinyUSB Library": "tu_fifo_",
+    "Adafruit Bluefruit nRF52 Libraries": "_ZN13BLEConnection",
 }
 
 
@@ -264,6 +267,17 @@ def embedded_components(archive, framework, board):
             {"name": "meshcore:notice", "value": member},
             {"name": "meshcore:notice-sha256", "value": hashlib.sha256(archive.read(member)).hexdigest()},
         ]
+        if name == "ARM CryptoCell CC310":
+            license_path = framework / NRF_CRYPTO / "nrf_cc310/license.txt"
+            license_text = license_path.read_bytes()
+            if b"ARM Object Code and Header Files License" not in license_text:
+                raise ValueError("Missing ARM CryptoCell object-code license")
+            license_member = f"{prefix}/license.txt"
+            archive.writestr(stable_zipinfo(license_member), license_text)
+            properties.extend((
+                {"name": "meshcore:license-notice", "value": license_member},
+                {"name": "meshcore:license-notice-sha256", "value": hashlib.sha256(license_text).hexdigest()},
+            ))
         if binary:
             properties.extend([
                 {"name": "meshcore:sdk-archive", "value": binary},
@@ -317,10 +331,54 @@ def write_inventory(directory, stem, board, paths, log, version, target, git_sha
         archive.writestr(stable_zipinfo(f"MeshCore/{MESHCORE_MIT}"), Path(MESHCORE_MIT).read_bytes())
         if board == "rak4631":
             add_header_notices(archive, Path("variants/rak4631"), "MeshCore/variants/rak4631")
+            add_header_notices(archive, Path("src/helpers/sensors"),
+                               "MeshCore/src/helpers/sensors")
+            for name in ("boards/nrf52840_s140_v6-NOTICE",
+                         "boards/nrf52840_s140_v6.ld",
+                         "boards/nrf52840_s140_v6_extrafs.ld",
+                         "bin/uf2conv/LICENSE.txt",
+                         "src/helpers/sensors/RAK12035-Ingo-LICENSE.txt",
+                         "src/helpers/sensors/RAK12035-RAKwireless-LICENSE.txt"):
+                archive.writestr(stable_zipinfo(f"MeshCore/{name}"), Path(name).read_bytes())
+            add_header_notices(
+                archive, framework / "libraries/Adafruit_TinyUSB_Arduino/src/common/tusb_fifo.c",
+                "framework/TinyUSB")
+            add_header_notices(
+                archive, framework / "libraries/Bluefruit52Lib/src/BLEConnection.cpp",
+                "framework/Bluefruit52Lib")
+            components.extend((
+                {"type": "library", "name": "RAK12035 soil driver",
+                 "licenses": [{"license": {"id": "MIT"}}],
+                 "externalReferences": [
+                     {"type": "vcs", "url": "https://github.com/Apollon77/I2CSoilMoistureSensor"},
+                     {"type": "vcs", "url": "https://github.com/RAKWireless/RAK12035_SoilMoisture"},
+                 ]},
+                {"type": "application", "name": "Microsoft UF2 converter",
+                 "version": "154992f860ab052304fe7758bcad644d7e7c9cd6",
+                 "licenses": [{"license": {"id": "MIT"}}],
+                 "externalReferences": [{"type": "vcs",
+                                         "url": "https://github.com/microsoft/uf2/tree/154992f860ab052304fe7758bcad644d7e7c9cd6"}]},
+            ))
+            tinyusb = component(framework / "libraries/Adafruit_TinyUSB_Arduino", "library")
+            tinyusb["licenses"] = [{"license": {"id": "MIT"}}]
+            tinyusb.setdefault("properties", []).append(
+                {"name": "meshcore:packaged-in", "value": framework.name})
+            components.append(tinyusb)
+            for name in ("Newlib", "Libgloss"):
+                components.append({
+                    "type": "library", "name": name, "version": "4.4.0",
+                    "licenses": [{"license": {"name": f"{name} composite license"}}],
+                    "externalReferences": [{"type": "vcs",
+                                            "url": "https://sourceware.org/git/newlib-cygwin.git"}],
+                    "properties": [{"name": "meshcore:packaged-in",
+                                    "value": "toolchain-gccarmnoneeabi"},
+                                   {"name": "meshcore:linked", "value": "true"}],
+                })
         for path, kind, resolved_version in sources:
             part = component(path, kind, resolved_version)
             if part["name"] in ("Crypto", "Adafruit BMP085 Library", "Adafruit BMP280 Library",
-                                "Adafruit_VL53L0X", "RAK13800-W5100S", "Arduino_LPS22HB", "nrf52"):
+                                "Adafruit_VL53L0X", "RAK13800-W5100S", "Arduino_LPS22HB", "nrf52",
+                                "CayenneLPP"):
                 add_header_notices(archive, path, f"{kind}/{part['name']}")
             if part["name"] == "Arduino_LPS22HB":
                 part["licenses"] = [{"license": {"id": "LGPL-2.1-or-later"}}]
@@ -335,6 +393,8 @@ def write_inventory(directory, stem, board, paths, log, version, target, git_sha
                 })
             if part["name"] == "ESP32-CH390" and part["name"] in linked:
                 archive.writestr(stable_zipinfo(f"MeshCore/{CH390_PATCH}"), Path(CH390_PATCH).read_bytes())
+                archive.writestr(stable_zipinfo("MeshCore/variants/thinknode_m7/ch390-startup-NOTICE"),
+                                 Path("variants/thinknode_m7/ch390-startup-NOTICE").read_bytes())
                 patched = build_path / "ch390/esp_eth_mac_ch390_arduino.cpp"
                 part.setdefault("properties", []).extend([
                     {"name": "meshcore:patch", "value": CH390_PATCH},
@@ -354,12 +414,29 @@ def write_inventory(directory, stem, board, paths, log, version, target, git_sha
                     "properties": [{"name": "meshcore:linked", "value": str(bsec).lower()}],
                 }]
         if board == "thinknode_m7":
-            if target.endswith("_ble"):
-                for name in NIMBLE_NOTICES:
-                    archive.writestr(stable_zipinfo(f"library/NimBLE/{name}"), Path(f"licenses/nimble-{name}").read_bytes())
+            if "NimBLE" in linked:
                 components.append({
                     "type": "library", "name": "NimBLE", "version": "685675c0128deafdd201c9eb82e61d227364646c",
                     "externalReferences": [{"type": "vcs", "url": "https://github.com/espressif/esp-nimble/tree/685675c0128deafdd201c9eb82e61d227364646c"}],
+                    "properties": [{"name": "meshcore:packaged-in", "value": M7_SDK}],
+                })
+            for name, sdk_version, license_id, source in (
+                    ("TLSF",
+                     "2867f6883a12920b1969ff9624c0ab0e4185c2ce", "BSD-3-Clause",
+                     "https://github.com/espressif/tlsf/tree/2867f6883a12920b1969ff9624c0ab0e4185c2ce"),
+                    ("SPIFFS",
+                     "ad902cadceb39d0825a97e25ecb5867641f606ba", "MIT",
+                     "https://github.com/pellepl/spiffs/tree/ad902cadceb39d0825a97e25ecb5867641f606ba"),
+                    ("wpa_supplicant",
+                     "5.5.5", "BSD-3-Clause",
+                     "https://github.com/espressif/esp-idf/tree/v5.5.5/components/wpa_supplicant"),
+            ):
+                if name not in linked:
+                    continue
+                components.append({
+                    "type": "library", "name": name, "version": sdk_version,
+                    "licenses": [{"license": {"id": license_id}}],
+                    "externalReferences": [{"type": "vcs", "url": source}],
                     "properties": [{"name": "meshcore:packaged-in", "value": M7_SDK}],
                 })
             framework = installed_package(core, M7_SDK, versions[M7_SDK])
@@ -559,7 +636,7 @@ def check_identifier(application, firmware_version):
 
 
 def build(paths, board, target):
-    commit, version, firmware_version = build_versions(os.environ.get("FIRMWARE_VERSION", "1.0.0"))
+    commit, version, firmware_version = build_versions(os.environ.get("FIRMWARE_VERSION", "v1.0.0"))
     source_dirty = Path("platformio.local.ini").exists() or bool(captured("git", "status", "--porcelain"))
     if "_companion_radio_" in target and len(firmware_version) > 19:
         print("Warning: companion device info can show only the first 19 characters of the firmware identifier",
@@ -635,21 +712,62 @@ def validate_inventory(directory, stem, target, version, commit):
         board = "rak4631" if target.startswith(BOARDS["rak4631"]) else "thinknode_m7"
         if board == "rak4631":
             required.update(("framework/framework-arduinoadafruitnrf52/LICENSE",
+                             "library/ARM CryptoCell CC310/license.txt",
                              "library/Arduino_LPS22HB/LICENSE.txt", "library/Arduino_LPS22HB/SOURCE-NOTICES.txt",
-                             "library/MicroNMEA/LICENSE", "MeshCore/variants/rak4631/SOURCE-NOTICES.txt"))
+                             "library/MicroNMEA/LICENSE", "MeshCore/variants/rak4631/SOURCE-NOTICES.txt",
+                             "MeshCore/boards/nrf52840_s140_v6-NOTICE",
+                             "MeshCore/boards/nrf52840_s140_v6.ld",
+                             "MeshCore/boards/nrf52840_s140_v6_extrafs.ld",
+                             "MeshCore/bin/uf2conv/LICENSE.txt",
+                             "MeshCore/src/helpers/sensors/RAK12035-Ingo-LICENSE.txt",
+                             "MeshCore/src/helpers/sensors/RAK12035-RAKwireless-LICENSE.txt",
+                             "MeshCore/src/helpers/sensors/SOURCE-NOTICES.txt",
+                             "framework/TinyUSB/SOURCE-NOTICES.txt",
+                             "framework/Bluefruit52Lib/SOURCE-NOTICES.txt"))
+            if not {"RAK12035 soil driver", "Microsoft UF2 converter",
+                    "Adafruit TinyUSB Library", "Adafruit Bluefruit nRF52 Libraries",
+                    "Newlib", "Libgloss"} <= set(parts):
+                raise ValueError("Missing vendored M1 components")
+            if any(parts[name].get("version") != "4.4.0" for name in ("Newlib", "Libgloss")):
+                raise ValueError("Unexpected M1 runtime version")
             if target.endswith("_ethernet") or "RAK13800-W5100S" in parts:
                 required.update(("library/RAK13800-W5100S/LICENSE", "library/RAK13800-W5100S/SOURCE-NOTICES.txt"))
         else:
-            if target.endswith("_ble"):
-                required.update(f"library/NimBLE/{name}" for name in NIMBLE_NOTICES)
+            role = target.removeprefix(BOARDS[board])
+            if role.startswith("companion_radio_"):
                 if "NimBLE" not in parts:
                     raise ValueError("Missing NimBLE inventory")
+            if not {"TLSF", "SPIFFS"} <= set(parts):
+                raise ValueError("Missing M7 filesystem or allocator inventory")
+            if role in ("companion_radio_ble", "companion_radio_wifi", "observer",
+                        "repeater", "room_server"):
+                if "wpa_supplicant" not in parts:
+                    raise ValueError("Missing WPA inventory")
             required.update(("framework/framework-arduinoespressif32/LICENSE.md", "framework/ESP-IDF/LICENSE"))
             if target.removeprefix(BOARDS[board]) in ("companion_radio_ble", "companion_radio_ethernet",
                                                       "observer", "repeater", "room_server") or "ESP32-CH390" in parts:
                 required.update(("library/ESP32-CH390/LICENSE", "library/ESP32-CH390/NOTICE",
-                                 f"MeshCore/{CH390_PATCH}"))
+                                 f"MeshCore/{CH390_PATCH}",
+                                 "MeshCore/variants/thinknode_m7/ch390-startup-NOTICE"))
         required.update(f"library/{name}/SOURCE-NOTICES.txt" for name in EMBEDDED[board])
+        required.add("library/CayenneLPP/SOURCE-NOTICES.txt")
+        if "CayenneLPP" not in parts:
+            raise ValueError("Missing CayenneLPP inventory")
+        expected_linked = {"CayenneLPP"}
+        if board == "rak4631":
+            expected_linked.update(("Adafruit TinyUSB Library",
+                                    "Adafruit Bluefruit nRF52 Libraries"))
+        if board == "thinknode_m7":
+            expected_linked.update(("TLSF", "SPIFFS"))
+            if role.startswith("companion_radio_"):
+                expected_linked.add("NimBLE")
+            if role in ("companion_radio_ble", "companion_radio_wifi", "observer",
+                        "repeater", "room_server"):
+                expected_linked.add("wpa_supplicant")
+        for name in expected_linked:
+            properties = {entry["name"]: entry["value"] for entry in parts[name].get("properties", [])}
+            if properties.get("meshcore:linked") != "true":
+                raise ValueError(f"Missing linked inventory for {name}")
         if (len(set(names)) != len(names) or archive.testzip() is not None or
                 any(name not in names or not archive.getinfo(name).file_size for name in required)):
             raise ValueError(f"Invalid or incomplete license notices for {target}")
@@ -667,6 +785,15 @@ def validate_inventory(directory, stem, target, version, commit):
                     (binary and (props.get("meshcore:sdk-archive") != binary or
                                  not re.fullmatch("[0-9a-f]{64}", props.get("meshcore:sdk-archive-sha256", ""))))):
                 raise ValueError(f"Invalid {name} inventory or license notices for {target}")
+        if board == "rak4631":
+            part = parts["ARM CryptoCell CC310"]
+            props = {p["name"]: p["value"] for p in part.get("properties", [])}
+            member = "library/ARM CryptoCell CC310/license.txt"
+            license_text = archive.read(member)
+            if (props.get("meshcore:license-notice") != member or
+                    props.get("meshcore:license-notice-sha256") != hashlib.sha256(license_text).hexdigest() or
+                    b"ARM Object Code and Header Files License" not in license_text):
+                raise ValueError("Invalid ARM CryptoCell object-code license notice")
 
 
 def verify_release(targets, tag, directory, metadata_only=False):
@@ -710,6 +837,20 @@ def verify_release(targets, tag, directory, metadata_only=False):
     print(f"Verified artifacts for {len(targets)} targets")
 
 
+def verify_clean_source(directory):
+    """Reject local source changes while ignoring downloaded release assets."""
+    try:
+        assets = directory.resolve().relative_to(Path.cwd().resolve())
+    except ValueError:
+        assets = None
+    paths = ["."]
+    if assets and assets != Path("."):
+        paths.append(f":(exclude){assets.as_posix()}/**")
+    dirty = captured("git", "status", "--porcelain", "--untracked-files=all", "--", *paths)
+    if dirty or Path("platformio.local.ini").exists():
+        raise ValueError("Release verification requires a clean source checkout")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
@@ -734,6 +875,7 @@ def main():
     if args.command == "list":
         print(json.dumps(list(targets)) if args.json else "\n".join(targets))
     elif args.command == "verify-release":
+        verify_clean_source(args.directory)
         verify_release(targets, args.tag, args.directory, args.metadata_only)
     else:
         selected = getattr(args, "targets", list(targets))

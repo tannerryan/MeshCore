@@ -33,6 +33,7 @@ bool StrHelper::isBlank(const char* str) {
 #include <api/itoa.h>
 #endif
 
+/// Expose the float representation for exponent and mantissa extraction.
 union int32_Float_t
 {
   int32_t Long;
@@ -53,7 +54,7 @@ union int32_Float_t
 //precision 0-9
 #define PRECISION 7
  
-//_ftoa function 
+/// Write decimal text with up to seven fractional digits or set a range error in status.
 static void _ftoa(float f, char *p, int *status) 
 {
   uint32_t mantissa;  // Shifting out the integer bits intentionally wraps.
@@ -98,7 +99,6 @@ static void _ftoa(float f, char *p, int *status)
   } 
   else 
   {
-    //if (exp2 < 0)
     frac_part = (mantissa&0xFFFFFF)>>-(exp2 + 1);
   }
  
@@ -121,7 +121,6 @@ static void _ftoa(float f, char *p, int *status)
  
     for (m=0; m<PRECISION; m++) 
     {
-      //frac_part *= 10;
       frac_part = (frac_part<<3) + (frac_part<<1); 
       *p++ = (frac_part>>24) + '0';
       frac_part &= 0xFFFFFF;

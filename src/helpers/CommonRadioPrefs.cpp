@@ -12,6 +12,7 @@ namespace {
 // which nRF52 builds use, the compiler may assume it never occurs and fold any
 // test on the parsed value away. So the text is checked before it is parsed:
 // after optional white space and sign, a number starts with a digit or a '.'.
+/// Reject nonnumeric spellings before floating-point parsing and range checks.
 bool looksLikeANumber(const char* s) {
   while (isspace((unsigned char)*s)) s++;
   if (*s == '+' || *s == '-') s++;
@@ -135,8 +136,8 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
   }
   if (strncmp(command, "set radio.rxgain ", 17) == 0) {
     bool enabled = memcmp(&command[17], "on", 2) == 0;
-    setRxGain(enabled);
     if (radio_driver.setRxBoostedGainMode(enabled)) {
+      setRxGain(enabled);
       strcpy(reply, "OK");
     } else {
       strcpy(reply, "Error: unsupported");

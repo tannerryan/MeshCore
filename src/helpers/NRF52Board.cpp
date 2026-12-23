@@ -11,11 +11,13 @@
 
 static BLEDfu bledfu;
 
+/// Log a connection to the firmware update service when debugging is enabled.
 static void connect_callback(uint16_t conn_handle) {
   (void)conn_handle;
   MESH_DEBUG_PRINTLN("BLE client connected");
 }
 
+/// Log a firmware update client disconnect when debugging is enabled.
 static void disconnect_callback(uint16_t conn_handle, uint8_t reason) {
   (void)conn_handle;
   (void)reason;
@@ -27,7 +29,6 @@ void NRF52Board::begin() {
   startup_reason = BD_STARTUP_NORMAL;
 
   #ifdef USE_CC310_HW_CRYPTO
-    // CC310 TRNG is higher quality and environment-independent vs radio RSSI noise.
     nRFCrypto.begin();
   #endif
 }
@@ -35,13 +36,10 @@ void NRF52Board::begin() {
 #ifdef NRF52_POWER_MANAGEMENT
 #include "nrf.h"
 
-// Power Management global variables
 uint32_t g_nrf52_reset_reason = 0;     // Reset/Startup reason
 uint8_t g_nrf52_shutdown_reason = 0;   // Shutdown reason
 
-// Early constructor - runs before SystemInit() clears the registers
-// Priority 101 ensures this runs before SystemInit (102) and before
-// any C++ static constructors (default 65535)
+/// Capture RESETREAS and GPREGRET2 early for later power diagnostics.
 static void __attribute__((constructor(101))) nrf52_early_reset_capture() {
   g_nrf52_reset_reason = NRF_POWER->RESETREAS;
   g_nrf52_shutdown_reason = NRF_POWER->GPREGRET2;
@@ -111,7 +109,6 @@ const char* NRF52Board::getShutdownReasonString(uint8_t reason) {
 bool NRF52Board::checkBootVoltage(const PowerMgtConfig* config) {
   pwrmgtInit();
 
-  // Read boot voltage
   boot_voltage_mv = getBattMilliVolts();
   
   if (config->voltage_bootlock == 0) return true;  // Protection disabled
@@ -168,7 +165,7 @@ void NRF52Board::enterSystemOff(uint8_t reason) {
   }
 
   if (!sd_enabled) {
-    // SoftDevice not available; write directly to POWER->SYSTEMOFF
+    // Write POWER->SYSTEMOFF directly when SoftDevice is unavailable.
     NRF_POWER->SYSTEMOFF = POWER_SYSTEMOFF_SYSTEMOFF_Enter;
   }
 
@@ -277,8 +274,6 @@ void NRF52Board::sleep(uint32_t secs) {
   NVIC_ClearPendingIRQ(FPU_IRQn);
   #endif
 
-  // On nRF52, we use event-driven sleep instead of timed sleep
-  // The 'secs' parameter is ignored - we wake on any interrupt
   uint8_t sd_enabled = 0;
   sd_softdevice_is_enabled(&sd_enabled);
 
@@ -294,7 +289,6 @@ void NRF52Board::sleep(uint32_t secs) {
   }
 }
 
-// Temperature from NRF52 MCU
 float NRF52Board::getMCUTemperature() {
   uint8_t sd_enabled = 0;
   sd_softdevice_is_enabled(&sd_enabled);
@@ -410,27 +404,20 @@ bool NRF52Board::getBootloaderVersion(char* out, size_t max_len) {
 }
 
 bool NRF52Board::startOTAUpdate(const char *id, char reply[]) {
-  // Config the peripheral connection with maximum bandwidth
-  // more SRAM required by SoftDevice
-  // Note: All config***() function must be called before begin()
+  // Choose the SoftDevice connection resources before initializing Bluefruit.
   Bluefruit.configPrphBandwidth(BANDWIDTH_MAX);
   Bluefruit.configPrphConn(92, BLE_GAP_EVENT_LENGTH_MIN, 16, 16);
 
   if (!Bluefruit.begin(1, 0)) return false;
 
-  // Set max power. Accepted values are: -40, -30, -20, -16, -12, -8, -4, 0, 4
   Bluefruit.setTxPower(4);
-  // Set the BLE device name
   Bluefruit.setName(ota_name);
 
   Bluefruit.Periph.setConnectCallback(connect_callback);
   Bluefruit.Periph.setDisconnectCallback(disconnect_callback);
 
-  // To be consistent OTA DFU should be added first if it exists
   bledfu.begin();
 
-  // Set up and start advertising
-  // Advertising packet
   Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
   Bluefruit.Advertising.addTxPower();
   Bluefruit.Advertising.addName();

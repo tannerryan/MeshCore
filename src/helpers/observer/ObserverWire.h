@@ -9,6 +9,7 @@ namespace mesh { class LocalIdentity; }
 
 namespace observer {
 
+/// Copied RF frame and completed radio profile with a monotonic receive time in milliseconds.
 struct Capture {
   uint64_t receivedAt;
   float snr;
@@ -20,6 +21,7 @@ struct Capture {
   LoRaProfile profile;
 };
 
+/// Snapshot values for one online status record. Time and counters use seconds.
 struct NodeStatus {
   uint32_t uptime;
   uint32_t received;
@@ -43,12 +45,14 @@ struct NodeStatus {
 
 constexpr size_t NeighborLimit = 20;
 
+/// Verified passive repeater advert with monotonic last-heard time in milliseconds.
 struct Neighbor {
   uint64_t heardAt;
   uint8_t key[PUB_KEY_SIZE];
   float snr;
 };
 
+/// Bounded passive neighbor list and the local scope descriptions.
 struct NeighborSnapshot {
   Neighbor entries[NeighborLimit];
   uint8_t count;
@@ -70,15 +74,18 @@ bool authToken(const mesh::LocalIdentity& identity, const char* audience,
                const char* owner, const char* email, uint64_t issuedAt,
                uint32_t lifetime, char (&token)[TokenSize], const char* client = ClientVersion);
 
-/** JSON writers take milliseconds and capacity including NUL. Return bytes excluding NUL or zero on failure. */
+/** JSON writers take milliseconds and capacity including NUL. Returns bytes excluding NUL or zero on failure. */
 int packetJson(const Capture& capture, const char* name, const char* key,
                uint64_t timestampMs, bool rawOnly, char* json, size_t capacity);
 
+/// Serialize online or offline status with UTC milliseconds and a bounded output.
 int statusJson(const char* name, const char* key,
                const char* radio, uint64_t timestampMs, bool online, bool repeating,
                const NodeStatus& status, char* json, size_t capacity);
 
+/// Accept a verified, received repeater advert from another identity and fill neighbor.
 bool readNeighbor(const Capture& capture, const uint8_t* localKey, Neighbor& neighbor);
+/// Move a known neighbor to the front or insert it, marking overflow when full.
 void recordNeighbor(NeighborSnapshot& snapshot, const Neighbor& neighbor);
 /** Use Unix milliseconds for the report and monotonic milliseconds for neighbor ages. */
 int neighborsJson(const NeighborSnapshot& snapshot, const char* name, const char* key,

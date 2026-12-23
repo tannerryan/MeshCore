@@ -5,7 +5,7 @@
 #include <SparkFun_u-blox_GNSS_Arduino_Library.h>
 #include "GpsGuard.h"   // epochFromFields()
 
-// Driver for the RAK12500 (u-blox, I2C). Serial NMEA modules are handled by NmeaGpsDriver.
+/// Control and read a WisBlock RAK12500 receiver through the u-blox I2C interface.
 class RakI2cGpsDriver : public GpsDriver {
     TwoWire& _wire;
     SFE_UBLOX_GNSS _gnss;
@@ -14,6 +14,7 @@ class RakI2cGpsDriver : public GpsDriver {
     bool _started = false;
     bool _pvtSeen = false;   // a NAV-PVT has been received since boot
 
+    /// Probe one power pin and configure UBX output if the module responds.
     bool probeRak12500(uint8_t powerPin) {
 #if defined(ETHERNET_ENABLED) && defined(RAK_BOARD)
         if (powerPin == WB_IO2) return false;
@@ -44,10 +45,7 @@ class RakI2cGpsDriver : public GpsDriver {
 
 #ifndef RAK_3401
         if (powerPin == WB_IO2) {
-            // WB_IO2 switches the 3V3_S slot rail, which also powers a serial GPS and the other
-            // slot modules. Left as an input, the rail follows whatever the base board pulls it
-            // to: some keep it on, others switch it off, and the serial GPS loses power (#3830).
-            // Keep it driven HIGH, as before the probe; a GPS power pin re-claims it later.
+            // Keep 3V3_S asserted after a failed probe so the serial GPS retains power.
             digitalWrite(powerPin, HIGH);
         } else {
             pinMode(powerPin, INPUT);
@@ -57,8 +55,10 @@ class RakI2cGpsDriver : public GpsDriver {
     }
 
 public:
+    /// Use the supplied I2C bus for detection and subsequent receiver reads.
     RakI2cGpsDriver(TwoWire& wire = Wire) : _wire(wire) {}
 
+    /// Enable a receiver previously found by detect().
     void begin() override {
         if (!_detected) return;
 #ifndef RAK_3401
@@ -68,8 +68,10 @@ public:
         _started = true;
     }
 
+    /// Leave the receiver running because this driver has no separate reset line.
     void reset() override {}
 
+    /// Stop polling and deassert the detected power pin where supported.
     void stop() override {
         if (_detected) {
 #ifndef RAK_3401
@@ -80,11 +82,12 @@ public:
         _started = false;
     }
 
+    /// Report whether the detected module is started.
     bool isActive() const override {
         return _started;
     }
 
-    // Probes the I2C module on the possible power pins; the module is left powered.
+    /// Probe candidate pins in order, leaving a detected module powered. The timeout is unused.
     bool detect(uint32_t) override {
         if (_detected) return true;
 
@@ -95,8 +98,10 @@ public:
         return _detected;
     }
 
+    /// Report whether any earlier probe found the receiver.
     bool isDetected() const { return _detected; }
 
+    /// Check the fix flag only after receiving a NAV-PVT record.
     bool hasFix() {
         if (!_started) return false;
         // The library allocates its NAV-PVT record without clearing it: until the first reply has
@@ -107,12 +112,15 @@ public:
         }
         return _gnss.getGnssFixOk(8);
     }
+    /// Convert receiver latitude to signed microdegrees.
     long getLatitude() { return _gnss.getLatitude(2) / 10; }
+    /// Convert receiver longitude to signed microdegrees.
     long getLongitude() { return _gnss.getLongitude(2) / 10; }
+    /// Return receiver altitude in millimetres.
     long getAltitude() { return _gnss.getAltitude(2); }
+    /// Return the satellite count from the navigation solution.
     long getSatellites() { return _gnss.getSIV(2); }
-    // Not getUnixEpoch(): it indexes its day tables with the module's year and month unchecked.
-    // 0 (no time; RakLocationProvider then leaves the clock alone) for a date or time out of range.
+    /// Validate the date and time fields before conversion to Unix seconds, returning zero on error.
     long getTimestamp() {
         return GpsGuard::epochFromFields(_gnss.getYear(2), _gnss.getMonth(2), _gnss.getDay(2),
                                          _gnss.getHour(2), _gnss.getMinute(2), _gnss.getSecond(2));

@@ -7,7 +7,7 @@ constexpr char Checkpoint[] = "/contacts3";
 constexpr uint16_t JournalLimit = 8192;
 constexpr uint16_t Deleted = UINT16_MAX;
 
-// The reserved byte selects the journal that belongs to this checkpoint.
+/// Packed contact snapshot entry whose generation selects its journal.
 struct __attribute__((packed)) Record {
   uint8_t key[PUB_KEY_SIZE];
   char name[32];
@@ -19,6 +19,7 @@ struct __attribute__((packed)) Record {
   uint32_t modified;
   int32_t lat, lon;
 
+  /// Copy a contact into the packed journal record for a generation.
   void encode(const ContactInfo& c, uint8_t generation) {
     memcpy(key, c.id.pub_key, sizeof(key));
     memcpy(name, c.name, sizeof(name));
@@ -34,6 +35,7 @@ struct __attribute__((packed)) Record {
     lon = c.gps_lon;
   }
 
+  /// Restore a packed contact into its original slot.
   bool restore(DataStoreHost* host, uint16_t slot) const {
     ContactInfo c;
     memcpy(c.id.pub_key, key, sizeof(key));
@@ -54,15 +56,18 @@ struct __attribute__((packed)) Record {
 };
 static_assert(sizeof(Record) == 152, "contacts3 record size");
 
+/// Journal change for one contact slot or deletion.
 struct Entry {
   uint16_t slot;
   Record record;
 };
 
+/// Return the journal filename for the given generation.
 const char* journal(uint8_t epoch) {
   return epoch ? "/contacts3.j1" : "/contacts3.j0";
 }
 
+/// Check whether the M1 storage layer reports a fault.
 bool healthy() {
 #ifdef NRF52_PLATFORM
   return m1::healthy();
@@ -71,21 +76,25 @@ bool healthy() {
 #endif
 }
 
+/// Read one complete fixed-size item from a file.
 template<typename T>
 bool readItem(File& file, T& item) {
   return file.read((uint8_t*)&item, sizeof(item)) == sizeof(item);
 }
 
+/// Append an item and update its running checksum.
 template<typename T>
 bool append(File& file, const T& item, uint32_t& crc) {
   crc = lora::checksum(crc, &item, sizeof(item));
   return file.write((const uint8_t*)&item, sizeof(item)) == sizeof(item);
 }
 
+/// Calculate the encoded bytes for a contact change batch.
 size_t batchSize(uint8_t count) {
   return 2 + count * sizeof(Entry) + sizeof(uint32_t);
 }
 
+/// Read exact bytes, update the checksum and check storage health.
 bool verify(File& file, size_t bytes, uint32_t& crc) {
   uint8_t buffer[128];
   while (bytes) {

@@ -2,18 +2,21 @@
 
 #include <helpers/UTF8Helpers.h>
 
+/// Verify UTF-8 helpers keeps complete name within limit.
 TEST(UTF8Helpers, KeepsCompleteNameWithinLimit) {
   const char* name = "Example RPT 🔋🇵🇱";
 
   EXPECT_EQ(24u, mesh::validUtf8PrefixLength(name, 24));
 }
 
+/// Verify UTF-8 helpers stops before code point crossing limit.
 TEST(UTF8Helpers, StopsBeforeCodePointCrossingLimit) {
   const char* name = "Example RPT 🔋🇵🇱";
 
   EXPECT_EQ(20u, mesh::validUtf8PrefixLength(name, 23));
 }
 
+/// Verify UTF-8 helpers rejects malformed and truncated sequences.
 TEST(UTF8Helpers, RejectsMalformedAndTruncatedSequences) {
   const char overlong[] = {'A', static_cast<char>(0xC0), static_cast<char>(0xAF), 0};
   const char surrogate[] = {'A', static_cast<char>(0xED), static_cast<char>(0xA0), static_cast<char>(0x80), 0};
@@ -26,12 +29,14 @@ TEST(UTF8Helpers, RejectsMalformedAndTruncatedSequences) {
   EXPECT_EQ(1u, mesh::validUtf8PrefixLength(truncated, sizeof(truncated)));
 }
 
+/// Verify UTF-8 helpers rejects unexpected continuation byte.
 TEST(UTF8Helpers, RejectsUnexpectedContinuationByte) {
   const char invalid[] = {'A', static_cast<char>(0x80), 'B', 0};
 
   EXPECT_EQ(1u, mesh::validUtf8PrefixLength(invalid, sizeof(invalid)));
 }
 
+/// Run this host test suite and return its result.
 int main(int argc, char **argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

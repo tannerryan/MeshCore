@@ -5,10 +5,12 @@
 
 namespace mesh {
 
+/// Returns whether a byte continues a UTF-8 sequence.
 inline bool isUtf8Continuation(uint8_t byte) {
   return (byte & 0xC0) == 0x80;
 }
 
+/// Returns the longest complete UTF-8 prefix within max_bytes.
 inline size_t validUtf8PrefixLength(const char* text, size_t max_bytes) {
   if (text == nullptr) return 0;
 
@@ -53,6 +55,7 @@ inline size_t validUtf8PrefixLength(const char* text, size_t max_bytes) {
   return offset;
 }
 
+/// Accepts valid UTF-8 text with optional zero padding and attempt byte.
 inline bool isValidUtf8TextAndPadding(const uint8_t* data, size_t len) {
   size_t offset = 0;
   bool seen_null = false;

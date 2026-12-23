@@ -13,15 +13,19 @@ int PacketQueue::countBefore(uint32_t now) const {
   return n;
 }
 
-mesh::Packet* PacketQueue::get(uint32_t now) {
+mesh::Packet* PacketQueue::get(uint32_t now, uint8_t* priority) {
   int best_idx = -1;
   for (int j = 0; j < _num; j++) {
     if (static_cast<int32_t>(now - _entries[j].scheduled_for) < 0) continue;
-    if (_entries[j].priority == 0) return removeByIdx(j);
+    if (_entries[j].priority == 0) {
+      if (priority) *priority = 0;
+      return removeByIdx(j);
+    }
     if (best_idx < 0 || _entries[j].priority < _entries[best_idx].priority) {
       best_idx = j;
     }
   }
+  if (best_idx >= 0 && priority) *priority = _entries[best_idx].priority;
   return removeByIdx(best_idx);
 }
 
@@ -95,8 +99,8 @@ void StaticPoolPacketManager::queueOutbound(mesh::Packet* packet, uint8_t priori
   }
 }
 
-mesh::Packet* StaticPoolPacketManager::getNextOutbound(uint32_t now) {
-  return send_queue.get(now);
+mesh::Packet* StaticPoolPacketManager::getNextOutbound(uint32_t now, uint8_t* priority) {
+  return send_queue.get(now, priority);
 }
 
 int  StaticPoolPacketManager::getOutboundCount(uint32_t now) const {

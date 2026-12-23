@@ -1,0 +1,3 @@
+The nrf52840_s140_v6.ld script is copied from the pinned Adafruit nRF52
+Arduino board support package at d541301665b40959682252911e57b11df3ee651a.
+The original package is licensed under LGPL-2.1-or-later.

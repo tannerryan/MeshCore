@@ -95,7 +95,7 @@ int Utils::encrypt(const uint8_t* shared_secret, uint8_t* dest, const uint8_t* s
     SaSi_AesBlock(&ctx, (uint8_t*)src, 16, dp);
     dp += 16; src += 16; src_len -= 16;
   }
-  if (src_len > 0) {  // remaining partial block — zero-pad to 16 bytes
+  if (src_len > 0) {  // Pad the remaining partial block to 16 bytes.
     uint8_t tmp[16] = {};
     memcpy(tmp, src, src_len);
     SaSi_AesBlock(&ctx, tmp, 16, dp);
@@ -195,6 +195,7 @@ void Utils::printHex(Stream& s, const uint8_t* src, size_t len) {
   }
 }
 
+/// Convert one hex digit. Invalid characters map to zero.
 static uint8_t hexVal(char c) {
   if (c >= 'A' && c <= 'F') return c - 'A' + 10;
   if (c >= 'a' && c <= 'f') return c - 'a' + 10;

@@ -1,14 +1,19 @@
 # Companion protocol
 
-See the [JavaScript](https://github.com/meshcore-dev/meshcore.js) and [Python](https://github.com/meshcore-dev/meshcore_py) clients.
+See the [JavaScript](https://github.com/meshcore-dev/meshcore.js) and
+[Python](https://github.com/meshcore-dev/meshcore_py) clients.
 
-Frames hold up to 176 bytes including the opcode at offset zero. Parentheses give byte counts. Use UTF-8, Unix seconds and little-endian integers except in CayenneLPP.
+Frames hold up to 176 bytes including the opcode at offset zero. Parentheses
+give byte counts. Use UTF-8, Unix seconds and little-endian integers except in
+CayenneLPP.
 
 ## Bluetooth
 
 1. Pair with the radio and discover the UART service.
-2. Subscribe to TX notifications. Write one command per RX write, using a response where supported.
-3. Treat each notification as one frame. A full frame needs an ATT MTU of at least 179.
+2. Subscribe to TX notifications. Write one command per RX write, using a
+   response where supported.
+3. Treat each notification as one frame. A full frame needs an ATT MTU of at
+   least 179.
 
 | Attribute | UUID |
 | --- | --- |
@@ -18,15 +23,23 @@ Frames hold up to 176 bytes including the opcode at offset zero. Parentheses giv
 
 ## USB and TCP framing
 
-Use USB at 115200 baud or TCP port 5000 after [USB opt-in](companion_cli.md) on a trusted isolated network. USB discards the entire declared payload above 176 bytes. Prefix each frame with direction (1) and length (2). The client sends `0x3C` and the radio sends `0x3E`. Length excludes these three bytes. Buffer partial reads and split joined frames.
+Use USB at 115200 baud or TCP port 5000 after [USB opt-in](companion_cli.md) on
+a trusted isolated network. USB discards the entire declared payload above 176
+bytes. Prefix each frame with direction (1) and length (2). The client sends
+`0x3C` and the radio sends `0x3E`. Length excludes these three bytes. Buffer
+partial reads and split joined frames.
 
 ## Start a session
 
-1. Send `0x16` and the client's protocol version (1). Read the `0x0D` device reply.
-2. Send `0x01`, seven reserved zero bytes and an optional application name. Read the `0x05` self information.
-3. Check the time, fetch contacts and read channel slots. Drain queued messages after connection and on a `0x83` notification.
+1. Send `0x16` and the client's protocol version (1). Read the `0x0D` device
+   reply.
+2. Send `0x01`, seven reserved zero bytes and an optional application name. Read
+   the `0x05` self information.
+3. Check the time, fetch contacts and read channel slots. Drain queued messages
+   after connection and on a `0x83` notification.
 
-Validate lengths, match replies by opcode and process notifications separately. Serialize ambiguous requests. Restart the session after disconnect.
+Validate lengths, match replies by opcode and process notifications separately.
+Serialize ambiguous requests. Restart the session after disconnect.
 
 ### Device reply (0x0D)
 
@@ -73,19 +86,36 @@ Validate lengths, match replies by opcode and process notifications separately. 
 | `0x3A` | Auto-add mask (1), optional hop limit (1) | OK |
 | `0x3B` | None | `0x19`, mask (1), hop limit (1) |
 
-Profile changes revoke [TX permission](radio_presets.md#enable-transmission). OK means the settings were saved. The radio can finish applying them after a pending packet. Check `get storage` for `radio applied`. Immediate driver rejection returns error 4 and leaves TX off. Repeat defaults off and requires 433000, 869495 or 918000 kHz.
+Profile changes revoke [TX permission](radio_presets.md#enable-transmission). OK
+means the settings were saved. The radio can finish applying them after a
+pending packet. Check `get storage` for `radio applied`. Immediate driver
+rejection returns error 4 and leaves TX off. Repeat defaults off and requires
+433000, 869495 or 918000 kHz.
 
-Mode `0` means Auto Add All (default). Mode `1` with mask `0` means Off. Mask bits 1 to 4 select chat, repeater, room and sensor respectively. Bit 0 permits overwriting the oldest non-favorite. The hop limit applies in both modes. Zero means unlimited (default), 1 means direct and values 2 to 64 allow up to the value minus one hops. Both setters save immediately.
+Mode `0` means Auto Add All (default). Mode `1` with mask `0` means Off. Mask
+bits 1 to 4 select chat, repeater, room and sensor respectively. Bit 0 permits
+overwriting the oldest non-favorite. The hop limit applies in both modes. Zero
+means unlimited (default), 1 means direct and values 2 to 64 allow up to the
+value minus one hops. Both setters save immediately.
 
-Contact edits return OK when applied in RAM. Check `get storage` for `contacts saved` before restarting. A deletion during sync can reduce the number of records sent. Read through the end frame. Incremental sync includes the cursor second. Merge by full public key and retain the end cursor even when records repeat. Last-heard times update in RAM and ride with the next scheduled contact save. They never schedule a save alone.
+Contact edits return OK when applied in RAM. Check `get storage` for
+`contacts saved` before restarting. A deletion during sync can reduce the number
+of records sent. Read through the end frame. Incremental sync includes the
+cursor second. Merge by full public key and retain the end cursor even when
+records repeat. Last-heard times update in RAM and ride with the next scheduled
+contact save. They never schedule a save alone.
 
 ## Console commands
 
-Send `0x42` and at least two bytes of [command text](companion_cli.md) without a terminator. The reply begins with `0x1D` followed by text. An optional two-character tag followed by a vertical bar is echoed in the reply.
+Send `0x42` and at least two bytes of [command text](companion_cli.md) without a
+terminator. The reply begins with `0x1D` followed by text. An optional
+two-character tag followed by a vertical bar is echoed in the reply.
 
-**If both off saves fail, an old permission may return after restart.** [Check the text reply](radio_presets.md#stop-transmitting).
+**If both off saves fail, an old permission may return after restart.**
+[Check the text reply](radio_presets.md#stop-transmitting).
 
-On USB companions, check `get radio`, `get tx` and `get lora.tx` before confirmation. Append the ASCII text to each prefix.
+On USB companions, check `get radio`, `get tx` and `get lora.tx` before
+confirmation. Append the ASCII text to each prefix.
 
 | USB prefix in hex | ASCII command |
 | --- | --- |
@@ -93,15 +123,22 @@ On USB companions, check `get radio`, `get tx` and `get lora.tx` before confirma
 | `3C 10 00 42` | `lora tx confirm` |
 | `3C 0C 00 42` | `lora tx off` |
 
-Bluetooth and TCP cannot change permission. Other companion builds use the separate USB text console.
+Bluetooth and TCP cannot change permission. Other companion builds use the
+separate USB text console.
 
 ## Channels
 
-1. Read slots from zero through the reported count minus one. Slot 0 starts with Public and can be overwritten.
-2. Choose an empty slot for a new channel. Write a name of up to 31 UTF-8 bytes padded with zeros to 32 bytes and a 16-byte key. A 32-byte key is rejected.
-3. To clear a slot, write an empty name and all-zero key. Protect channel replies and [QR codes](qr_codes.md) because they contain the key.
+1. Read slots from zero through the reported count minus one. Slot 0 starts with
+   Public and can be overwritten.
+2. Choose an empty slot for a new channel. Write a name of up to 31 UTF-8 bytes
+   padded with zeros to 32 bytes and a 16-byte key. A 32-byte key is rejected.
+3. To clear a slot, write an empty name and all-zero key. Protect channel
+   replies and [QR codes](qr_codes.md) because they contain the key.
 
-Public uses `8b3387e9c5cdea6ac9e5edbaa115cd72`. Hashtag channels use the first 16 bytes of SHA-256 of the name including the leading `#`. Anyone who guesses the name can join. For a private channel, use a random 16-byte key shared only with participants.
+Public uses `8b3387e9c5cdea6ac9e5edbaa115cd72`. Hashtag channels use the first
+16 bytes of SHA-256 of the name including the leading `#`. Anyone who guesses
+the name can join. For a private channel, use a random 16-byte key shared only
+with participants.
 
 ## Send a message
 
@@ -109,17 +146,26 @@ Public uses `8b3387e9c5cdea6ac9e5edbaa115cd72`. Hashtag channels use the first 1
 | --- | --- | --- |
 | `0x02` | Text type (1), attempt (1), timestamp (4), recipient key prefix (6), text | `0x06` |
 | `0x03` | Zero (1), channel index (1), timestamp (4), text | OK |
-| `0x3E` | Channel index (1), encoded path length (1), path, [application type](number_allocations.md) (2), data | OK |
+| `0x3E` | Channel index (1), encoded path length (1), path, [application type](payloads.md#group-data-types) (2), data | OK |
 
-Direct sends accept [text types](payloads.md#direct-text) 0, 1 and 3. The `0x06` reply gives route (1, zero direct or one flood), expected ACK (4) and suggested timeout in milliseconds (4). Match a later `0x82` notification by ACK (4), followed by round-trip milliseconds (4). CLI messages expect no ACK.
+Direct sends accept [text types](payloads.md#direct-text) 0, 1 and 3. The `0x06`
+reply gives route (1, zero direct or one flood), expected ACK (4) and suggested
+timeout in milliseconds (4). Match a later `0x82` notification by ACK (4),
+followed by round-trip milliseconds (4). CLI messages expect no ACK.
 
-Channel text includes the name and `: ` separator on air. The combined limit is 160 bytes. Excess text is truncated. A successful command alone cannot establish delivery.
+Channel text includes the name and `: ` separator on air. The combined limit is
+160 bytes. Excess text is truncated. A successful command alone cannot establish
+delivery.
 
-For datagrams, use `0xFF` to flood without path bytes or supply an [encoded path](packet_format.md#routes-and-paths). Limit payloads to 165 bytes within the frame limit.
+For datagrams, use `0xFF` to flood without path bytes or supply an
+[encoded path](packet_format.md#routes-and-paths). Limit payloads to 165 bytes
+within the frame limit.
 
 ## Receive messages
 
-Send `0x0A` once per message until the reply opcode is `0x0A`. For replies `0x10`, `0x11` and `0x1B`, read signed SNR (1) and skip two reserved bytes after the opcode. Divide SNR by four for dB. Then read the fields below.
+Send `0x0A` once per message until the reply opcode is `0x0A`. For replies
+`0x10`, `0x11` and `0x1B`, read signed SNR (1) and skip two reserved bytes after
+the opcode. Divide SNR by four for dB. Then read the fields below.
 
 | Reply | Fields |
 | --- | --- |
@@ -127,11 +173,13 @@ Send `0x0A` once per message until the reply opcode is `0x0A`. For replies `0x10
 | `0x08` or `0x11` | Channel index (1), path length (1), text type (1), timestamp (4), text |
 | `0x1B` | Channel index (1), path length (1), application type (2), data length (1), data |
 
-Path length `0xFF` means direct. Other values describe floods. No path bytes follow. Notifications include adverts (`0x80`) and RF logs (`0x88`).
+Path length `0xFF` means direct. Other values describe floods. No path bytes
+follow. Notifications include adverts (`0x80`) and RF logs (`0x88`).
 
 ## Command results
 
-Replies start with `0x00` for OK or `0x01` for errors followed by an optional code.
+Replies start with `0x00` for OK or `0x01` for errors followed by an optional
+code.
 
 | Code | Meaning |
 | --- | --- |

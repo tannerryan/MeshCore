@@ -2,45 +2,27 @@
 
 #include <Mesh.h>
 
+/// Connect the mesh packet stream to a secondary transport.
 class AbstractBridge {
 public:
+  /// Allow destruction through the bridge interface.
   virtual ~AbstractBridge() {}
 
-  /**
-   * @brief Initializes the bridge.
-   */
+  /// Initialize the transport and start forwarding packets.
   virtual void begin() = 0;
 
-  /**
-   * @brief Stops the bridge.
-   */
+  /// Stop forwarding and release the transport.
   virtual void end() = 0;
 
-  /**
-   * @brief Gets the current state of the bridge.
-   *
-   * @return true if the bridge is initialized and running, false otherwise.
-   */
+  /// Report whether the bridge is initialized and running.
   virtual bool isRunning() const = 0;
 
-  /**
-   * @brief A method to be called on every main loop iteration.
-   *        Used for tasks like checking for incoming data.
-   */
+  /// Poll the transport for incoming data on each main loop iteration.
   virtual void loop() = 0;
 
-  /**
-   * @brief A callback that is triggered when the mesh transmits a packet.
-   *        The bridge can use this to forward the packet.
-   *
-   * @param packet The packet that was transmitted.
-   */
+  /// Forward a packet selected by the mesh to the bridge transport.
   virtual void sendPacket(mesh::Packet* packet) = 0;
 
-  /**
-   * @brief Processes a received packet from the bridge's medium.
-   *
-   * @param packet The packet that was received.
-   */
+  /// Handle a packet received from the bridge transport.
   virtual void onPacketReceived(mesh::Packet* packet) = 0;
 };

@@ -29,6 +29,7 @@ static constexpr unsigned long FirstSleepMs = 120000;
 static bool firstSleepDelayElapsed;
 #endif
 
+/// Initialize hardware and storage, load the identity and start the selected repeater or observer services.
 void setup() {
   Serial.begin(115200);
   delay(1000);
@@ -114,6 +115,7 @@ void setup() {
   board.onBootComplete();
 }
 
+/// Service commands, mesh traffic and peripherals, then request sleep when idle and enabled.
 void loop() {
   if (commandReader.read(Serial, command, true)) {
 #ifdef WITH_MQTT_OBSERVER

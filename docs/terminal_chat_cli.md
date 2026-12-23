@@ -1,11 +1,21 @@
 # Atlavox M1 terminal chat
 
-**Keep a copy of each contact card.** The terminal holds 100 contacts. It batches changes for five seconds and retries a failed save after five minutes. [Recovery space](installation.md#m1-update) must be available for large lists.
+**Keep a copy of each contact card.** The terminal holds 100 contacts. It
+saves changes after five seconds and retries failed saves after five minutes.
 
-1. Install `RAK_4631_terminal_chat`. Open the [USB Serial Console](installation.md#connect-after-flashing) and enter `help`. If the web console holds back a reply, enter `ver` or use a 115200 baud terminal.
-2. Check `clock` and advance it with `time <epoch-seconds>` if needed. Set your name with `set name <name>`. It starts as `NONAME` on blank storage. No recipient is selected.
-3. Check `get radio`, `get tx` and `get lora.tx`. Follow the [radio setup steps](radio_presets.md#enable-transmission). Power cycle after changing the radio profile or power. This console has no reboot command.
-4. Exchange contact cards or use `advert` to announce yourself locally. Run `list`, select a contact with `to <name-prefix>`, then use `send <text>`. Check for an acknowledgment.
+1. Install `RAK_4631_terminal_chat`. Open the
+   [USB Serial Console](installation.md#connect-after-flashing) and enter
+   `help`. If the web console holds back a reply, enter `ver` or use a 115200
+   baud terminal.
+2. Check `clock` and advance it with `time <epoch-seconds>` if needed. Set your
+   name with `set name <name>`. It starts as `NONAME` on blank storage. No
+   recipient is selected.
+3. Check `get radio`, `get tx` and `get lora.tx`. Follow the
+   [radio setup steps](radio_presets.md#enable-transmission). Power cycle after
+   changing the radio profile or power. This console has no reboot command.
+4. Exchange contact cards or use `advert` to announce yourself locally. Run
+   `list`, select a contact with `to <name-prefix>`, then use `send <text>`.
+   Check for an acknowledgment.
 
 | Command | Effect |
 | --- | --- |

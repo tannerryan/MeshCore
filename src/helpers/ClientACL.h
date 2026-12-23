@@ -12,6 +12,7 @@
 
 #define OUT_PATH_UNKNOWN  0xFF
 
+/// One bounded ACL entry with persistent routing and transient session state.
 struct ClientInfo {
   mesh::Identity id;
   uint8_t permissions;
@@ -23,6 +24,7 @@ struct ClientInfo {
   uint32_t last_activity;    // by OUR clock    (transient)
   bool shared_login;         // logged in with a guest or read-only password, never saved (transient)
   union  {
+    /// Room cursor and retry state. Only sync_since is serialized.
     struct {
       uint32_t sync_since;  // sync messages SINCE this timestamp (by OUR clock)
       uint32_t pending_ack;
@@ -33,6 +35,7 @@ struct ClientInfo {
       uint8_t lastPostFlags;
       uint32_t lastPostHash;
     } room;
+    /// Sensor subscription and last transmitted values.
     struct {
       uint32_t expiry_timestamp;  // epoch seconds
       uint32_t push_tag;
@@ -43,6 +46,7 @@ struct ClientInfo {
     } sensor;
   } extra;
   
+  /// Test the role bits without granting other permission flags.
   bool isAdmin() const { return (permissions & PERM_ACL_ROLE_MASK) == PERM_ACL_ADMIN; }
 };
 
@@ -50,24 +54,40 @@ struct ClientInfo {
   #define MAX_CLIENTS           32
 #endif
 
+/// Own a fixed client table and borrow its mounted filesystem after load.
 class ClientACL {
   FILESYSTEM* _fs;
   ClientInfo clients[MAX_CLIENTS];
   int num_clients;
 
 public:
+  /// Start with no clients or attached filesystem.
   ClientACL() { 
     memset(clients, 0, sizeof(clients));
     num_clients = 0;
   }
+  /** Load validated primary or backup entries and derive shared secrets.
+   * Enter local storage recovery on an unreadable or invalid committed store.
+   */
   void load(FILESYSTEM* _fs, const mesh::LocalIdentity& self_id);
+  /// Commit saved entries with an optional filter. Transient logins are omitted.
   bool save(FILESYSTEM* _fs, bool (*filter)(ClientInfo*)=NULL);
+  /// Remove both committed copies, then clear RAM only after successful removal.
   bool clear();
 
+  /// Borrow the first prefix match, or return nullptr. Supply key_len from 1 to PUB_KEY_SIZE bytes.
   ClientInfo* getClient(const uint8_t* pubkey, int key_len);
-  ClientInfo* putClient(const mesh::Identity& id, uint8_t init_perms, bool shared_login=false);  // returns NULL if table is full and all entries are admins (or saved, if shared_login)
+  /** Return an existing or new entry, evicting nonadmins when full.
+   * Shared logins never evict saved entries. The returned pointer belongs to this table.
+   */
+  ClientInfo* putClient(const mesh::Identity& id, uint8_t init_perms, bool shared_login=false);
+  /** Add or update a full-key role, or remove a matching prefix for guest.
+   * Changes remain in RAM until save succeeds.
+   */
   bool applyPermissions(const mesh::LocalIdentity& self_id, const uint8_t* pubkey, int key_len, uint8_t perms);
 
+  /// Number of active array positions, including transient entries.
   int getNumClients() const { return num_clients; }
+  /// Borrow an entry by an index below getNumClients().
   ClientInfo* getClientByIdx(int idx) { return &clients[idx]; }
 };

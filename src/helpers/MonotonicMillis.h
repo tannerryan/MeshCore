@@ -6,7 +6,7 @@
 #include <esp_timer.h>
 #endif
 
-/** Milliseconds since boot, independent of wall time and statistics polling. */
+/// Returns milliseconds since boot, independent of wall time and polling.
 inline uint64_t arduinoUptimeMillis() {
 #if defined(NRF52_PLATFORM)
   static_assert(sizeof(TickType_t) == sizeof(uint32_t) && configTICK_RATE_HZ == 1024,
@@ -22,6 +22,7 @@ inline uint64_t arduinoUptimeMillis() {
 #endif
 }
 
+/// Returns the low 32 bits of monotonic milliseconds since boot.
 inline uint32_t arduinoMonotonicMillis() {
 #if defined(NRF52_PLATFORM)
   return static_cast<uint32_t>(arduinoUptimeMillis());

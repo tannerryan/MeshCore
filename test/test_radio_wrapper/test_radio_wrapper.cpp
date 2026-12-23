@@ -3,18 +3,43 @@
 #define LORA_SF 8
 #include "Dispatcher.cpp"
 #include "helpers/radiolib/RadioLibWrappers.cpp"
+#include "helpers/StaticPoolPacketManager.h"
 
 namespace {
+/// Inert board double for radio wrapper tests.
 class FakeBoard : public mesh::MainBoard {
+public:
+  PhysicalLayer* radio = nullptr;
+  bool completeRxOnBeforeTransmit = false;
+  unsigned beforeTransmit = 0;
+  unsigned afterTransmit = 0;
+  /// Inject a completed receive during board transmit preparation.
+  void onBeforeTransmit() override {
+    ++beforeTransmit;
+    if (completeRxOnBeforeTransmit && radio) {
+      completeRxOnBeforeTransmit = false;
+      radio->completeRx(false);
+    }
+  }
+  /// Count cleanup after a cancelled or finished transmit attempt.
+  void onAfterTransmit() override { ++afterTransmit; }
+
+private:
+  /// Return the fixture battery voltage in millivolts.
   uint16_t getBattMilliVolts() override { return 0; }
+  /// Return the synthetic board manufacturer.
   const char* getManufacturerName() const override { return "test"; }
+  /// Return the fixture startup reason.
   uint8_t getStartupReason() const override { return BD_STARTUP_NORMAL; }
+  /// Ignore reboot requests in this board double.
   void reboot() override {}
 };
 
+/// Configurable radio wrapper that counts probes and parameter changes.
 class FakeWrapper : public RadioLibWrapper {
 public:
   using RadioLibWrapper::RadioLibWrapper;
+  /// Report whether the fixture requires a local completion callback.
   bool localCompletionOnly() const { return rxLocalOnly; }
   unsigned activityProbes = 0;
   unsigned rssiProbes = 0;
@@ -24,19 +49,77 @@ public:
   bool reject = false;
   bool receiving = false;
   bool hasCRC = true;
+  bool completeRxOnPacketEstimate = false;
+  /// Inject a simulated radio header error.
   void headerError() { recoverHeaderError(); }
 
+  /// Return the configured in-progress packet state.
   bool isReceivingPacket() override { ++activityProbes; return receiving; }
+  /// Report the configured CRC result.
   bool lastRxHadCRC() override { return hasCRC; }
+  /// Apply requested radio parameters in the fixture.
   bool applyParams(float freq, float, uint8_t sf, uint8_t) override {
     ++paramChanges;
     frequency = freq;
     _radio->airtimePerByteUs = sf * 1000;
     return !reject;
   }
+  /// Return the current fixture RSSI value.
   float getCurrentRSSI() override { ++rssiProbes; return rssi; }
+  /// Complete a frame between the dispatcher's busy check and transmit start.
+  uint32_t getEstAirtimeFor(int len) override {
+    const auto estimate = RadioLibWrapper::getEstAirtimeFor(len);
+    if (completeRxOnPacketEstimate && len != MAX_TRANS_UNIT) {
+      completeRxOnPacketEstimate = false;
+      _radio->completeRx(false);
+    }
+    return estimate;
+  }
 };
 
+/// Clock used by the radio and dispatcher integration fixture.
+class RadioClock : public mesh::MillisecondClock {
+public:
+  /// Return the same synthetic uptime read by the radio wrapper.
+  unsigned long getMillis() override { return g_mock_millis; }
+};
+
+/// Exercise the production dispatcher path for relay and reply scheduling.
+class RadioDispatcher : public mesh::Dispatcher {
+public:
+  /// Bind the wrapper, clock and packet pool.
+  RadioDispatcher(FakeWrapper& radio, RadioClock& clock, mesh::PacketManager& pool)
+      : mesh::Dispatcher(radio, clock, pool) {}
+  unsigned received = 0;
+  unsigned replies = 0;
+  unsigned completedSends = 0;
+  unsigned failedSends = 0;
+  bool permittedInHandler = false;
+
+  /// Queue a reply and relay when the incoming frame retains permission.
+  mesh::DispatcherAction onRecvPacket(mesh::Packet* pkt) override {
+    ++received;
+    permittedInHandler = _radio->txAllowed();
+    if (!permittedInHandler) return ACTION_RELEASE;
+    auto* reply = obtainNewPacket();
+    if (reply) {
+      reply->header = ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_ACK << PH_TYPE_SHIFT);
+      reply->payload_len = 1;
+      reply->payload[0] = 0xAC;
+      sendPacket(reply, 0);
+      ++replies;
+    }
+    return pkt->isRouteFlood() ? ACTION_RETRANSMIT(0) : ACTION_RELEASE;
+  }
+  /// Process the synthetic flood without a receive holdoff.
+  int calcRxDelay(float, uint32_t) const override { return 0; }
+  /// Count fully completed driver sends.
+  void logTx(mesh::Packet*, int) override { ++completedSends; }
+  /// Count send timeouts without treating them as completed frames.
+  void logTxFail(mesh::Packet*, int) override { ++failedSends; }
+};
+
+/// Fixture for radio wrapper cases.
 class RadioWrapperTest : public ::testing::Test {
 protected:
   PhysicalLayer radio;
@@ -44,12 +127,16 @@ protected:
   FakeWrapper wrapper{radio, board};
   uint8_t raw[8]{};
 
+  /// Reset fixture state before each test case.
   void SetUp() override {
     g_mock_millis = UINT32_MAX - 5;
+    g_mock_irq_high = false;
+    board.radio = &radio;
     wrapper.begin();
   }
 };
 
+/// Verify radio wrapper rejects raw sends until the applied profile is confirmed.
 TEST_F(RadioWrapperTest, RejectsRawSendsUntilTheAppliedProfileIsConfirmed) {
   for (auto p : {LoRaProfile{450, 125, 9, 6, 3}, LoRaProfile{800, 62.5f, 7, 5, 6}}) {
     wrapper.configure(p, false);
@@ -61,7 +148,7 @@ TEST_F(RadioWrapperTest, RejectsRawSendsUntilTheAppliedProfileIsConfirmed) {
     ASSERT_TRUE(wrapper.startSendRaw(raw, sizeof(raw)));
     wrapper.setTxPower(p.power + 1);
     EXPECT_FALSE(wrapper.txAllowed());
-    radio.onPacket();
+    radio.completeTx();
     ASSERT_TRUE(wrapper.isSendComplete());
     wrapper.onSendFinished();
     EXPECT_FALSE(wrapper.authorize(p));
@@ -73,6 +160,7 @@ TEST_F(RadioWrapperTest, RejectsRawSendsUntilTheAppliedProfileIsConfirmed) {
   EXPECT_FALSE(wrapper.txAllowed());
 }
 
+/// Verify radio wrapper calibration completes on the loop after64 idle samples.
 TEST_F(RadioWrapperTest, CalibrationCompletesOnTheLoopAfter64IdleSamples) {
   wrapper.recvRaw(raw, sizeof(raw));
   for (int i = 0; i < 64; ++i) wrapper.loop();
@@ -82,6 +170,7 @@ TEST_F(RadioWrapperTest, CalibrationCompletesOnTheLoopAfter64IdleSamples) {
   EXPECT_EQ(wrapper.getNoiseFloor(), -110);
 }
 
+/// Verify radio wrapper calibration continues across rejected samples and retune.
 TEST_F(RadioWrapperTest, CalibrationContinuesAcrossRejectedSamplesAndRetune) {
   wrapper.recvRaw(raw, sizeof(raw));
   for (int i = 0; i < 65; ++i) wrapper.loop();
@@ -104,6 +193,7 @@ TEST_F(RadioWrapperTest, CalibrationContinuesAcrossRejectedSamplesAndRetune) {
   EXPECT_EQ(wrapper.getNoiseFloor(), -108);
 }
 
+/// Verify radio wrapper calibration defers to pending receive irq.
 TEST_F(RadioWrapperTest, CalibrationDefersToPendingReceiveIrq) {
   radio.packetLength = 4;
   radio.completeOnRxStart = true;
@@ -115,6 +205,7 @@ TEST_F(RadioWrapperTest, CalibrationDefersToPendingReceiveIrq) {
   EXPECT_EQ(wrapper.getPacketsRecv(), 1U);
 }
 
+/// Verify radio wrapper receive restart paces failures and recovers across clock wrap.
 TEST_F(RadioWrapperTest, ReceiveRestartPacesFailuresAndRecoversAcrossClockWrap) {
   radio.rxError = -10;
   wrapper.recvRaw(raw, sizeof(raw));
@@ -134,6 +225,7 @@ TEST_F(RadioWrapperTest, ReceiveRestartPacesFailuresAndRecoversAcrossClockWrap) 
   EXPECT_TRUE(wrapper.isInRecvMode());
 }
 
+/// Verify radio wrapper completion during transmit start is preserved.
 TEST_F(RadioWrapperTest, CompletionDuringTransmitStartIsPreserved) {
   wrapper.configure({800, 125, 8, 5, 4}, true);
   radio.completeOnTxStart = true;
@@ -146,13 +238,14 @@ TEST_F(RadioWrapperTest, CompletionDuringTransmitStartIsPreserved) {
   EXPECT_TRUE(wrapper.isInRecvMode());
 }
 
+/// Verify radio wrapper retune preserves completed receive and applies latest request.
 TEST_F(RadioWrapperTest, RetunePreservesCompletedReceiveAndAppliesLatestRequest) {
   radio.packetLength = 4;
   ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
   for (bool inStandby : {false, true}) {
     const unsigned changes = wrapper.paramChanges;
     radio.completeInStandby = inStandby;
-    if (!inStandby) radio.onPacket();
+    if (!inStandby) radio.completeRx();
     wrapper.setParams(915, 125, 8, 5);
     wrapper.setParams(800.125f, 62.5f, 7, 5);
     EXPECT_EQ(wrapper.paramChanges, changes);
@@ -164,6 +257,7 @@ TEST_F(RadioWrapperTest, RetunePreservesCompletedReceiveAndAppliesLatestRequest)
   }
 }
 
+/// Verify radio wrapper retune waits for transmission and applies latest request.
 TEST_F(RadioWrapperTest, RetuneWaitsForTransmissionAndAppliesLatestRequest) {
   wrapper.configure({800, 125, 7, 5, 4}, true);
   wrapper.paramChanges = 0;
@@ -175,7 +269,7 @@ TEST_F(RadioWrapperTest, RetuneWaitsForTransmissionAndAppliesLatestRequest) {
   EXPECT_EQ(wrapper.paramChanges, 0U);
   EXPECT_EQ(wrapper.getEstAirtimeFor(MAX_TRANS_UNIT), MAX_TRANS_UNIT);
   EXPECT_EQ(radio.airtimeCalls, 1U);
-  radio.onPacket();
+  radio.completeTx();
   ASSERT_TRUE(wrapper.isSendComplete());
   wrapper.onSendFinished();
   EXPECT_EQ(wrapper.paramChanges, 1U);
@@ -186,6 +280,7 @@ TEST_F(RadioWrapperTest, RetuneWaitsForTransmissionAndAppliesLatestRequest) {
   EXPECT_TRUE(wrapper.isInRecvMode());
 }
 
+/// Verify radio wrapper maximum airtime cache preserves per length estimates and CAD.
 TEST_F(RadioWrapperTest, MaximumAirtimeCachePreservesPerLengthEstimatesAndCad) {
   wrapper.recvRaw(raw, sizeof(raw));
   wrapper.setCADEnabled(true);
@@ -202,21 +297,22 @@ TEST_F(RadioWrapperTest, MaximumAirtimeCachePreservesPerLengthEstimatesAndCad) {
   EXPECT_EQ(radio.airtimeCalls, 5U);
 }
 
+/// Verify radio wrapper completion before activation is local and keeps its airtime.
 TEST_F(RadioWrapperTest, CompletionBeforeActivationIsLocalAndKeepsItsAirtime) {
   LoRaProfile p{800, 125, 7, 5, 4};
   wrapper.configure(p, false);
   wrapper.recvRaw(raw, sizeof(raw));
   radio.packetLength = 4;
-  radio.onPacket();
+  radio.completeRx();
   ASSERT_TRUE(wrapper.authorize(p));
   ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
   EXPECT_TRUE(wrapper.localCompletionOnly());
   EXPECT_TRUE(wrapper.txGranted());
 
-  radio.onPacket();
+  radio.completeRx();
   ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
   EXPECT_FALSE(wrapper.localCompletionOnly());
-  radio.onPacket();
+  radio.completeRx();
   wrapper.setParams(800, 125, 10, 5);
   ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
   EXPECT_TRUE(wrapper.localCompletionOnly());
@@ -224,6 +320,7 @@ TEST_F(RadioWrapperTest, CompletionBeforeActivationIsLocalAndKeepsItsAirtime) {
   EXPECT_EQ(wrapper.getEstAirtimeFor(4), 40U);
 }
 
+/// Verify radio wrapper maximum airtime cache retries after radio lib error.
 TEST_F(RadioWrapperTest, MaximumAirtimeCacheRetriesAfterRadioLibError) {
   radio.airtimeError = -20;
   EXPECT_EQ(wrapper.getEstAirtimeFor(MAX_TRANS_UNIT), 0U);
@@ -232,17 +329,19 @@ TEST_F(RadioWrapperTest, MaximumAirtimeCacheRetriesAfterRadioLibError) {
   EXPECT_EQ(radio.airtimeCalls, 2U);
 }
 
+/// Verify radio wrapper receive requires CRC.
 TEST_F(RadioWrapperTest, ReceiveRequiresCrc) {
   wrapper.recvRaw(raw, sizeof(raw));
   radio.packetLength = 4;
   wrapper.hasCRC = false;
-  radio.onPacket();
+  radio.completeRx();
 
   EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
   EXPECT_EQ(wrapper.getPacketsRecvErrors(), 1U);
   EXPECT_TRUE(wrapper.isInRecvMode());
 }
 
+/// Verify radio wrapper many failed rearms recover without transmit.
 TEST_F(RadioWrapperTest, ManyFailedRearmsRecoverWithoutTransmit) {
   wrapper.configure({800, 125, 8, 5, 4}, false);
   g_mock_millis = UINT32_MAX - 15000;
@@ -257,13 +356,14 @@ TEST_F(RadioWrapperTest, ManyFailedRearmsRecoverWithoutTransmit) {
   wrapper.recvRaw(raw, sizeof(raw));
   EXPECT_TRUE(wrapper.isInRecvMode());
   radio.packetLength = 4;
-  radio.onPacket();
+  radio.completeRx();
   EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
   EXPECT_EQ(radio.txStarts, 0U);
   EXPECT_EQ(wrapper.getFailedRecoveries(), 300U);
   EXPECT_EQ(wrapper.getRecoveries(), 1U);
 }
-TEST_F(RadioWrapperTest, LostCompletionIrqHasNoIndependentPacketDelivery) {
+/// Recover a missed completion edge from the asserted DIO pin without sending.
+TEST_F(RadioWrapperTest, LostCompletionIrqRecoversFromAssertedPin) {
   wrapper.configure({800, 125, 8, 5, 4}, false);
   wrapper.recvRaw(raw, sizeof(raw));
   radio.packetLength = 4;
@@ -275,21 +375,318 @@ TEST_F(RadioWrapperTest, LostCompletionIrqHasNoIndependentPacketDelivery) {
   EXPECT_EQ(radio.rxStarts, 1U);
   EXPECT_EQ(wrapper.getPacketsRecv(), 0U);
   EXPECT_EQ(radio.txStarts, 0U);
-  radio.onPacket();
+  radio.completeRx(false);
   EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_EQ(wrapper.getPacketsRecv(), 1U);
+  EXPECT_TRUE(wrapper.localCompletionOnly());
+  EXPECT_EQ(radio.txStarts, 0U);
 }
+/// Keep relay eligibility when an authorized receive callback is lost.
+TEST_F(RadioWrapperTest, LostCallbackRetainsAuthorizedRelayAndReplyEligibility) {
+  LoRaProfile p{800, 125, 8, 5, 4};
+  wrapper.configure(p, true);
+  wrapper.recvRaw(raw, sizeof(raw));
+  radio.packetLength = 4;
+  radio.completeRx(false);
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_FALSE(wrapper.localCompletionOnly());
+  EXPECT_TRUE(wrapper.txAllowed());
+  EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
+  EXPECT_EQ(wrapper.getPacketsRecv(), 1U);
+}
+
+/// Recover repeated missed callbacks and reject one delayed callback after rearming.
+TEST_F(RadioWrapperTest, PersistentLossAndLateCallbackDoNotDuplicateFrames) {
+  LoRaProfile p{800, 125, 8, 5, 4};
+  wrapper.configure(p, true);
+  wrapper.recvRaw(raw, sizeof(raw));
+  radio.packetLength = 4;
+  for (unsigned i = 0; i < 20; ++i) {
+    radio.completeRx(false);
+    ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+    EXPECT_FALSE(wrapper.localCompletionOnly());
+    EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
+  }
+  radio.onPacket();  // A callback delayed beyond the previous read.
+  EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
+  EXPECT_EQ(wrapper.getPacketsRecv(), 20U);
+  radio.completeRx();
+  EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_EQ(wrapper.getPacketsRecv(), 21U);
+  EXPECT_FALSE(wrapper.localCompletionOnly());
+}
+
+/// Keep an unreported completion through a same-profile retune and gain reset.
+TEST_F(RadioWrapperTest, RetuneAndGainResetPreserveMissedCompletion) {
+  LoRaProfile p{800, 125, 8, 5, 4};
+  wrapper.configure(p, true);
+  wrapper.recvRaw(raw, sizeof(raw));
+  radio.packetLength = 4;
+  radio.completeRx(false);
+  const auto sleeps = radio.sleeps;
+  wrapper.resetAGC();
+  wrapper.setParams(p.freq, p.bw, p.sf, p.cr);
+  EXPECT_EQ(radio.sleeps, sleeps);
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_FALSE(wrapper.localCompletionOnly());
+  EXPECT_TRUE(wrapper.txAllowed());
+
+  radio.completeRx(false);
+  wrapper.setParams(p.freq, p.bw, 10, p.cr);
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_TRUE(wrapper.localCompletionOnly());
+  EXPECT_EQ(wrapper.receivedAirtime(4), 32U);
+  EXPECT_EQ(wrapper.getEstAirtimeFor(4), 40U);
+}
+
+/// A header recovery must read an already completed frame before rearming.
+TEST_F(RadioWrapperTest, HeaderRecoveryPreservesMissedCompletion) {
+  wrapper.configure({800, 125, 8, 5, 4}, true);
+  wrapper.recvRaw(raw, sizeof(raw));
+  radio.packetLength = 4;
+  radio.completeRx(false);
+  wrapper.headerError();
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_FALSE(wrapper.localCompletionOnly());
+  EXPECT_EQ(wrapper.getPacketsRecvErrors(), 0U);
+}
+
+/// Keep an ambiguous pre-authorization frame local and recover on the next arm.
+TEST_F(RadioWrapperTest, MissedCallbackBeforeAuthorizationCannotGainPermission) {
+  LoRaProfile p{800, 125, 8, 5, 4};
+  wrapper.configure(p, false);
+  wrapper.recvRaw(raw, sizeof(raw));
+  radio.packetLength = 4;
+  radio.completeRx(false);
+  ASSERT_TRUE(wrapper.authorize(p));
+  radio.onPacket();  // The completion callback arrives after authorization.
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_TRUE(wrapper.localCompletionOnly());
+  radio.completeRx(false);
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_FALSE(wrapper.localCompletionOnly());
+  wrapper.disableTx();
+  radio.completeRx(false);
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_TRUE(wrapper.localCompletionOnly());
+}
+
+/// A new callback after authorization still permits the first received reply.
+TEST_F(RadioWrapperTest, CallbackAfterAuthorizationKeepsFirstReplyEligible) {
+  LoRaProfile p{800, 125, 8, 5, 4};
+  wrapper.configure(p, false);
+  wrapper.recvRaw(raw, sizeof(raw));
+  ASSERT_TRUE(wrapper.authorize(p));
+  radio.packetLength = 4;
+  radio.completeRx();
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_FALSE(wrapper.localCompletionOnly());
+}
+
+/// A missed completion must make the channel busy before a queued send begins.
+TEST_F(RadioWrapperTest, MissedCompletionBlocksAnOverlappingSend) {
+  wrapper.configure({800, 125, 8, 5, 4}, true);
+  wrapper.recvRaw(raw, sizeof(raw));
+  radio.packetLength = 4;
+  radio.completeRx(false);
+  EXPECT_TRUE(wrapper.isReceiving());
+  EXPECT_FALSE(wrapper.startSendRaw(raw, sizeof(raw)));
+  EXPECT_EQ(radio.txStarts, 0U);
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_FALSE(wrapper.localCompletionOnly());
+}
+
+/// A frame arriving after the busy check must survive the final send guard.
+TEST_F(RadioWrapperTest, CompletionAfterBusyCheckSurvivesSendAttempt) {
+  wrapper.configure({800, 125, 8, 5, 4}, true);
+  wrapper.recvRaw(raw, sizeof(raw));
+  EXPECT_FALSE(wrapper.isReceiving());
+  radio.packetLength = 4;
+  radio.completeRx(false);
+  EXPECT_FALSE(wrapper.startSendRaw(raw, sizeof(raw)));
+  EXPECT_EQ(radio.txStarts, 0U);
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_FALSE(wrapper.localCompletionOnly());
+}
+
+/// A frame completing during TX indicator setup must not be overwritten.
+TEST_F(RadioWrapperTest, CompletionDuringBoardTransmitHookSurvives) {
+  wrapper.configure({800, 125, 8, 5, 4}, true);
+  wrapper.recvRaw(raw, sizeof(raw));
+  radio.packetLength = 4;
+  board.completeRxOnBeforeTransmit = true;
+  EXPECT_FALSE(wrapper.startSendRaw(raw, sizeof(raw)));
+  EXPECT_EQ(board.beforeTransmit, 1U);
+  EXPECT_EQ(board.afterTransmit, 1U);
+  EXPECT_EQ(radio.txStarts, 0U);
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_FALSE(wrapper.localCompletionOnly());
+}
+
+/// Finish a send from TX_DONE after its callback is lost, and count it once.
+TEST_F(RadioWrapperTest, MissedTransmitCallbackFinishesOnce) {
+  wrapper.configure({800, 125, 8, 5, 4}, true);
+  ASSERT_TRUE(wrapper.startSendRaw(raw, sizeof(raw)));
+  radio.completeTx(false);
+  ASSERT_TRUE(wrapper.isSendComplete());
+  EXPECT_FALSE(wrapper.isSendComplete());
+  wrapper.onSendFinished();
+  EXPECT_EQ(wrapper.getPacketsSent(), 1U);
+  wrapper.recvRaw(raw, sizeof(raw));
+  EXPECT_TRUE(wrapper.isInRecvMode());
+}
+
+/// A failed transmit start returns to receive mode without a completion callback.
+TEST_F(RadioWrapperTest, FailedTransmitStartReturnsToReception) {
+  wrapper.configure({800, 125, 8, 5, 4}, true);
+  radio.txError = -10;
+  EXPECT_FALSE(wrapper.startSendRaw(raw, sizeof(raw)));
+  EXPECT_FALSE(wrapper.isSendComplete());
+  wrapper.recvRaw(raw, sizeof(raw));
+  EXPECT_TRUE(wrapper.isInRecvMode());
+  radio.packetLength = 4;
+  radio.completeRx(false);
+  EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_FALSE(wrapper.localCompletionOnly());
+}
+
+/// Run a recovered flood through dispatcher reply, relay and completion paths.
+TEST(RadioWrapper, RecoveredFloodUsesNormalDispatcherHandling) {
+  g_mock_millis = 1000;
+  g_mock_irq_high = false;
+  PhysicalLayer radio;
+  FakeBoard board;
+  FakeWrapper wrapper(radio, board);
+  RadioClock clock;
+  StaticPoolPacketManager pool(4);
+  RadioDispatcher dispatcher(wrapper, clock, pool);
+  dispatcher.begin();
+  wrapper.configure({800, 125, 8, 5, 4}, true);
+  wrapper.recvRaw(radio.packetData, sizeof(radio.packetData));
+  const uint8_t frame[] = {ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT), 0, 42};
+  memcpy(radio.packetData, frame, sizeof(frame));
+  radio.packetLength = sizeof(frame);
+  radio.completeRx(false);
+  dispatcher.loop();
+  EXPECT_EQ(dispatcher.received, 1U);
+  EXPECT_TRUE(dispatcher.permittedInHandler);
+  EXPECT_EQ(dispatcher.replies, 1U);
+  EXPECT_EQ(pool.getOutboundTotal() + radio.txStarts, 2U);
+  for (int i = 0; i < 4; ++i) {
+    if (radio.txDone == false && radio.txStarts > dispatcher.completedSends) radio.completeTx(false);
+    ++g_mock_millis;
+    dispatcher.loop();
+  }
+  EXPECT_EQ(radio.txStarts, 2U);
+  EXPECT_EQ(dispatcher.completedSends, 2U);
+  EXPECT_EQ(pool.getOutboundTotal(), 0);
+}
+
+/// Preserve both the received frame and a queued send when completion is late.
+TEST(RadioWrapper, CompletionDuringSendSelectionRetainsQueuedWork) {
+  g_mock_millis = 1000;
+  g_mock_irq_high = false;
+  PhysicalLayer radio;
+  FakeBoard board;
+  FakeWrapper wrapper(radio, board);
+  RadioClock clock;
+  StaticPoolPacketManager pool(5);
+  RadioDispatcher dispatcher(wrapper, clock, pool);
+  dispatcher.begin();
+  wrapper.configure({800, 125, 8, 5, 4}, true);
+  wrapper.recvRaw(radio.packetData, sizeof(radio.packetData));
+
+  auto* queued = dispatcher.obtainNewPacket();
+  ASSERT_NE(queued, nullptr);
+  queued->header = ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT);
+  queued->payload_len = 1;
+  queued->payload[0] = 7;
+  dispatcher.sendPacket(queued, 7);
+  const uint8_t frame[] = {ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT), 0, 42};
+  memcpy(radio.packetData, frame, sizeof(frame));
+  radio.packetLength = sizeof(frame);
+  wrapper.completeRxOnPacketEstimate = true;
+
+  ++g_mock_millis;
+  dispatcher.loop();
+  EXPECT_EQ(radio.txStarts, 0U);
+  EXPECT_EQ(dispatcher.failedSends, 0U);
+  EXPECT_EQ(pool.getOutboundTotal(), 1);
+  EXPECT_FALSE(wrapper.completeRxOnPacketEstimate);
+  EXPECT_TRUE(radio.rxDone);
+  EXPECT_TRUE(wrapper.isInRecvMode());
+
+  ++g_mock_millis;
+  dispatcher.loop();
+  EXPECT_EQ(dispatcher.received, 1U);
+  EXPECT_EQ(dispatcher.replies, 1U);
+  EXPECT_EQ(pool.getOutboundTotal() + radio.txStarts, 3U);
+
+  g_mock_millis += 201;
+  for (int i = 0; i < 8 && dispatcher.completedSends < 3; ++i) {
+    if (radio.txStarts > dispatcher.completedSends && !radio.txDone) radio.completeTx(false);
+    ++g_mock_millis;
+    dispatcher.loop();
+  }
+  EXPECT_EQ(radio.txStarts, 3U);
+  EXPECT_EQ(dispatcher.completedSends, 3U);
+  EXPECT_EQ(dispatcher.failedSends, 0U);
+  EXPECT_EQ(pool.getOutboundTotal(), 0);
+  EXPECT_EQ(radio.sentLastByte[0], 0xAC);
+  EXPECT_EQ(radio.sentLastByte[1], 42);
+  EXPECT_EQ(radio.sentLastByte[2], 7);
+}
+
+/// A lost transmit completion with no asserted DIO expires and rearms receive.
+TEST(RadioWrapper, TransmitTimeoutCannotStallReceiver) {
+  g_mock_millis = 1000;
+  g_mock_irq_high = false;
+  PhysicalLayer radio;
+  FakeBoard board;
+  FakeWrapper wrapper(radio, board);
+  RadioClock clock;
+  StaticPoolPacketManager pool(2);
+  RadioDispatcher dispatcher(wrapper, clock, pool);
+  dispatcher.begin();
+  wrapper.configure({800, 125, 8, 5, 4}, true);
+  auto* packet = dispatcher.obtainNewPacket();
+  ASSERT_NE(packet, nullptr);
+  packet->header = ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT);
+  packet->payload_len = 1;
+  packet->payload[0] = 42;
+  dispatcher.sendPacket(packet, 0);
+  ++g_mock_millis;
+  dispatcher.loop();
+  ASSERT_EQ(radio.txStarts, 1U);
+  radio.onPacket();  // A stale callback without TX_DONE cannot complete the send.
+  ++g_mock_millis;
+  dispatcher.loop();
+  EXPECT_EQ(dispatcher.completedSends, 0U);
+  g_mock_millis += 1000;
+  dispatcher.loop();
+  EXPECT_EQ(dispatcher.failedSends, 1U);
+  EXPECT_TRUE(wrapper.isInRecvMode());
+  EXPECT_EQ(pool.getFreeCount(), 2);
+  radio.packetLength = 3;
+  radio.onPacket();  // The old callback arrives after the timeout and rearm.
+  dispatcher.loop();
+  EXPECT_EQ(dispatcher.received, 0U);
+  EXPECT_EQ(radio.txStarts, 1U);
+}
+/// Verify radio wrapper AGC reset rearms and receives without transmit.
 TEST_F(RadioWrapperTest, AgcResetRearmsAndReceivesWithoutTransmit) {
   wrapper.configure({800, 125, 8, 5, 4}, false);
   wrapper.recvRaw(raw, sizeof(raw));
   wrapper.resetAGC();
   wrapper.recvRaw(raw, sizeof(raw));
   radio.packetLength = 4;
-  radio.onPacket();
+  radio.completeRx();
   EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
   EXPECT_EQ(radio.txStarts, 0U);
   EXPECT_EQ(wrapper.getRecoveries(), 0U);
 }
 
+/// Verify radio wrapper receiver health counts only complete CRC checked reads.
 TEST_F(RadioWrapperTest, ReceiverHealthCountsOnlyCompleteCrcCheckedReads) {
   char reply[80];
   wrapper.formatReceiverHealth(reply, sizeof(reply));
@@ -297,21 +694,21 @@ TEST_F(RadioWrapperTest, ReceiverHealthCountsOnlyCompleteCrcCheckedReads) {
   wrapper.recvRaw(raw, sizeof(raw));
   radio.packetLength = 4;
   radio.readError = -20;
-  radio.onPacket();
+  radio.completeRx();
   EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
   EXPECT_EQ(wrapper.getValidReceptions(), 0U);
   radio.readError = RADIOLIB_ERR_NONE;
   wrapper.hasCRC = false;
-  radio.onPacket();
+  radio.completeRx();
   EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
   EXPECT_EQ(wrapper.getValidReceptions(), 0U);
   wrapper.hasCRC = true;
   radio.packetLength = sizeof(raw) + 1;
-  radio.onPacket();
+  radio.completeRx();
   EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), int(sizeof(raw)));
   EXPECT_EQ(wrapper.getValidReceptions(), 0U);
   radio.packetLength = 4;
-  radio.onPacket();
+  radio.completeRx();
   EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
   EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
   EXPECT_EQ(wrapper.getValidReceptions(), 1U);
@@ -321,6 +718,7 @@ TEST_F(RadioWrapperTest, ReceiverHealthCountsOnlyCompleteCrcCheckedReads) {
   EXPECT_EQ(radio.txStarts, 0U);
 }
 
+/// Verify radio wrapper receiver health distinguishes failed and successful recovery.
 TEST_F(RadioWrapperTest, ReceiverHealthDistinguishesFailedAndSuccessfulRecovery) {
   wrapper.recordInitFailure();
   wrapper.recordInitFailure();
@@ -345,6 +743,7 @@ TEST_F(RadioWrapperTest, ReceiverHealthDistinguishesFailedAndSuccessfulRecovery)
   EXPECT_NE(strstr(reply, "rx:0 age_s:never rec:0 last:none fail:0"), nullptr);
 }
 
+/// Verify radio wrapper startup failures remain visible after receiver begins.
 TEST(RadioWrapper, StartupFailuresRemainVisibleAfterReceiverBegins) {
   PhysicalLayer radio;
   FakeBoard board;
@@ -358,11 +757,12 @@ TEST(RadioWrapper, StartupFailuresRemainVisibleAfterReceiverBegins) {
   EXPECT_EQ(radio.txStarts, 0U);
 }
 
+/// Verify radio wrapper receiver age uses wide monotonic time without idle work.
 TEST_F(RadioWrapperTest, ReceiverAgeUsesWideMonotonicTimeWithoutIdleWork) {
   g_mock_millis = 1000;
   wrapper.recvRaw(raw, sizeof(raw));
   radio.packetLength = 4;
-  radio.onPacket();
+  radio.completeRx();
   ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
   const unsigned starts = radio.rxStarts;
   const uint64_t afterThreeWraps = (UINT64_C(3) << 32) + 12000;
@@ -375,6 +775,7 @@ TEST_F(RadioWrapperTest, ReceiverAgeUsesWideMonotonicTimeWithoutIdleWork) {
 }
 }
 
+/// Run this host test suite and return its result.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

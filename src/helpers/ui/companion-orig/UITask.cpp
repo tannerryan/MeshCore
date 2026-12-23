@@ -120,8 +120,6 @@ switch(t){
     break;
 }
 #endif
-//  Serial.print("DBG:  Alert user -> ");
-//  Serial.println((int) t);
 }
 
 void UITask::onQueueSizeChanged(int msgcount) {
@@ -313,12 +311,14 @@ void UITask::renderCurrScreen() {
 }
 
 #ifdef STATUS_LED_RGB
+/// Set the RGB status LED output.
 static void statusLedWrite(uint8_t r, uint8_t g, uint8_t b) {
   analogWrite(PIN_STATUS_LED_R, r);
   analogWrite(PIN_STATUS_LED_G, g);
   analogWrite(PIN_STATUS_LED_B, b);
 }
 
+/// Map a color wheel position to RGB status LED output.
 static void statusLedWheel(uint8_t pos) {   // smooth hue sweep, 0..255
   if (pos < 85) {
     statusLedWrite(255 - pos * 3, pos * 3, 0);
@@ -503,7 +503,7 @@ void UITask::loop() {
 #ifdef KEEP_DISPLAY_ON_USB
     // Opt-in: refresh the auto-off deadline while externally powered, so the
     // timer counts from the moment external power is removed. Off by default
-    // because OLED panels burn in quickly; only enable for LCD targets or
+    // because OLED panels burn in quickly. Enable only for LCD targets or
     // where the display is replaceable.
     if (board.isExternalPowered()) {
       _auto_off = millis() + AUTO_OFF_MILLIS;

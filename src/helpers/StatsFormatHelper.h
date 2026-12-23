@@ -2,15 +2,17 @@
 
 #include "Mesh.h"
 
+/// Format CLI statistics as JSON in a caller-supplied reply buffer.
 class StatsFormatHelper {
 public:
+  /// Write battery millivolts, uptime in seconds, error flags and the outbound queue length.
   static void formatCoreStats(char* reply, 
                              mesh::MainBoard& board, 
                              mesh::MillisecondClock& ms, 
                              uint16_t err_flags,
                              mesh::PacketManager* mgr) {
     sprintf(reply, 
-      "{\"battery_mv\":%u,\"uptime_secs\":%u,\"errors\":%u,\"queue_len\":%u}",
+      "{\"battery_mv\":%u,\"uptime_secs\":%lu,\"errors\":%u,\"queue_len\":%u}",
       board.getBattMilliVolts(),
       ms.getMillis() / 1000,
       err_flags,
@@ -18,6 +20,7 @@ public:
     );
   }
 
+  /// Write signal measurements and convert transmit and receive airtime to whole seconds.
   template<typename RadioDriverType>
   static void formatRadioStats(char* reply,
                               mesh::Radio* radio,
@@ -34,6 +37,7 @@ public:
     );
   }
 
+  /// Write radio packet totals, route counters and receive errors.
   template<typename RadioDriverType>
   static void formatPacketStats(char* reply,
                                RadioDriverType& driver,

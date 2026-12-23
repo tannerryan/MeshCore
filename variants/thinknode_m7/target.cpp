@@ -15,20 +15,22 @@
 
 ThinkNodeM7Board board;
 
-static SPIClass spi(HSPI);
+static SPIClass spi(HSPI);  ///< Radio bus on SPI3, separate from the Ethernet controller on SPI2.
 RADIO_CLASS radio = new Module(P_LORA_NSS, P_LORA_DIO_1, P_LORA_RESET, P_LORA_BUSY, spi);
 WRAPPER_CLASS radio_driver(radio, board);
 
 #ifdef WITH_MQTT_OBSERVER
 namespace {
+// RTC microseconds at the last observer checkpoint, retained across deep sleep.
 RTC_NOINIT_ATTR uint64_t last_mesh_rtc_us;
 
-// Keep mesh advertisements and replay timestamps independent of SNTP steps.
+/// Keep observer mesh timestamps independent of SNTP adjustments.
 class M7MeshClock final : public mesh::RTCClock {
-  uint32_t seconds = RTC_TIME_MIN;
-  int64_t startedAt = 0;
+  uint32_t seconds = RTC_TIME_MIN;  ///< Mesh seconds at the current timer baseline.
+  int64_t startedAt = 0;  ///< Monotonic timer reading in microseconds at that baseline.
 
 public:
+  /// Restore saved mesh time, adding elapsed RTC time only after deep sleep.
   void begin() {
     uint32_t initial = RTC_TIME_MIN;
     if (_rtc_backup_magic == RTC_BACKUP_MAGIC && _rtc_backup_time >= RTC_TIME_MIN) {
@@ -41,16 +43,19 @@ public:
     setCurrentTime(initial);
   }
 
+  /// Return mesh seconds advanced by the monotonic timer.
   uint32_t getCurrentTime() override {
     return seconds + (esp_timer_get_time() - startedAt) / 1000000;
   }
 
+  /// Set the mesh time in seconds and checkpoint the new baseline.
   void setCurrentTime(uint32_t time) override {
     seconds = time;
     startedAt = esp_timer_get_time();
     tick();
   }
 
+  /// Save mesh seconds and the RTC reading when the backup needs updating.
   void tick() override {
     const uint32_t now = getCurrentTime();
     if (now == _rtc_backup_time && _rtc_backup_magic == RTC_BACKUP_MAGIC) return;
@@ -81,6 +86,7 @@ EnvironmentSensorManager sensors = EnvironmentSensorManager();
 #endif
 
 #ifdef RF_SWITCH_TABLE
+// Radio DIO outputs in the order expected by the RF switch table.
 static const uint32_t rfswitch_dios[Module::RFSWITCH_MAX_PINS] = {
   RADIOLIB_LR11X0_DIO5,
   RADIOLIB_LR11X0_DIO6,
@@ -89,6 +95,7 @@ static const uint32_t rfswitch_dios[Module::RFSWITCH_MAX_PINS] = {
   RADIOLIB_NC
 };
 
+// DIO5 and DIO6 levels for each LR1110 operating mode.
 static const Module::RfSwitchMode_t rfswitch_table[] = {
   // mode                  DIO5  DIO6
   {LR11x0::MODE_STBY, {LOW, LOW}}, {LR11x0::MODE_RX, {HIGH, LOW}},
@@ -152,9 +159,10 @@ void radio_init() {
 }
 
 mesh::LocalIdentity radio_new_identity() {
+  /// Adapt the ESP32 random source to the mesh identity constructor.
   struct HardwareRandom final : mesh::RNG {
+    /// Enable the bootloader entropy source only while filling the output buffer.
     void random(uint8_t* dest, size_t size) override {
-      // Called during setup before Wi-Fi, BLE or ADC sampling start.
       bootloader_random_enable();
       esp_fill_random(dest, size);
       bootloader_random_disable();
@@ -164,11 +172,13 @@ mesh::LocalIdentity radio_new_identity() {
 }
 
 namespace m7 {
+/// Track an absent marker, a fresh or used store, an interrupted erase or a read fault.
 enum Stage : uint8_t { Unknown, Fresh, Used, Erasing, Fault };
 static Stage stage = Fault;
 static uint8_t publicKey[PUB_KEY_SIZE];
 static bool verified;
 
+/// Read the NVS marker. Only an absent namespace qualifies as Unknown.
 static Stage readStage() {
   nvs_handle_t handle;
   auto err = nvs_open("mesh-store", NVS_READONLY, &handle);
@@ -180,6 +190,7 @@ static Stage readStage() {
   return err == ESP_OK && value >= Fresh && value <= Erasing ? Stage(value) : Fault;
 }
 
+/// Commit the stage to NVS and verify it by reading it back.
 static bool setStage(Stage value) {
   nvs_handle_t handle;
   if (nvs_open("mesh-store", NVS_READWRITE, &handle) != ESP_OK) return false;
@@ -199,6 +210,7 @@ bool identityReady(const uint8_t* key) {
   return true;
 }
 
+/// Return true only if every byte of a nonempty partition reads as erased.
 static bool blank(const esp_partition_t* partition) {
   if (!partition || !partition->size) return false;
   uint8_t block[512];
@@ -210,6 +222,7 @@ static bool blank(const esp_partition_t* partition) {
   return true;
 }
 
+/// Disable transmission, record the pending erase and verify a newly formatted SPIFFS.
 static bool clearFilesystem() {
   radio_driver.disableTx();
   verified = false;

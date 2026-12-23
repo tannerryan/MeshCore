@@ -11,12 +11,19 @@
 #define DATA_TYPE_RESERVED      0x0000 // reserved for future use
 #define DATA_TYPE_DEV           0xFFFF // developer namespace for experimenting with group/channel datagrams and building apps
 
+/// Copy and format short text fields for mesh messages and commands.
 class StrHelper {
 public:
+  /// Copy into a nonempty destination and terminate the text even when truncated.
   static void strncpy(char* dest, const char* src, size_t buf_sz);
-  static void strzcpy(char* dest, const char* src, size_t buf_sz);   // pads with trailing nulls
+  /// Copy into a fixed-width field and zero-fill the unused bytes.
+  static void strzcpy(char* dest, const char* src, size_t buf_sz);
+  /// Return decimal text in a shared buffer, using zero for an out-of-range input.
   static const char* ftoa(float f);
-  static const char* ftoa3(float f); //Converts float to string with 3 decimal places
+  /// Return text rounded to three decimal places with trailing zeros trimmed in a shared buffer.
+  static const char* ftoa3(float f);
+  /// Check whether the string is empty or contains only ASCII spaces.
   static bool isBlank(const char* str);
+  /// Parse leading hexadecimal digits into a 32-bit value, stopping at the first other character.
   static uint32_t fromHex(const char* src);
 };

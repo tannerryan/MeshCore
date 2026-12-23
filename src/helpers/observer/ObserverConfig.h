@@ -8,8 +8,10 @@ namespace observer {
 constexpr size_t BrokerCount = 6;
 constexpr size_t TopicSize = 256;
 
+/// Selection policy for passive neighbor reports.
 enum NeighborMode : uint8_t { NeighborsAuto, NeighborsOn, NeighborsOff };
 
+/// Per-slot topic and report switches stored with the observer configuration.
 struct BrokerOptions {
   char topic[96];
   uint8_t neighbors;
@@ -17,6 +19,7 @@ struct BrokerOptions {
   uint8_t packetsDisabled;
 };
 
+/// Shared reporting options and per-slot overrides.
 struct Options {
   BrokerOptions slots[BrokerCount];
   char origin[32];
@@ -25,6 +28,7 @@ struct Options {
   uint8_t neighbors;
 };
 
+/// Stored broker endpoint, credentials and packet filters for one slot.
 struct BrokerConfig {
   char preset[26];
   char uri[115];
@@ -38,6 +42,7 @@ struct BrokerConfig {
   uint8_t tx;
 };
 
+/// Versioned NVS record for broker, network and reporting settings.
 struct Config {
   uint32_t version;
   char region[13];
@@ -50,6 +55,7 @@ struct Config {
   Options options;
 };
 
+/// Resolved connection settings for a selected preset or custom endpoint.
 struct BrokerEndpoint {
   const char* uri;
   const char* audience;
@@ -62,20 +68,26 @@ struct BrokerEndpoint {
   uint16_t keepAlive;
 };
 
+/// Stagger signed-login lifetimes in seconds by slot. Returns zero for an invalid slot.
 uint32_t tokenLifetime(uint32_t base, size_t slot);
+/// Return the Unix second for proactive renewal, or zero when renewal is unnecessary.
 uint64_t renewalTime(const char* preset, uint64_t issued, uint32_t lifetime);
 /** Default to disabled slots when absent. A malformed stored record also returns false. */
 bool load(Config& config);
 /** Return true only for a valid configuration written in full to NVS. */
 bool save(const Config& config);
+/// Resolve a configured preset or URI. Returns false when it cannot be used.
 bool endpoint(const BrokerConfig& config, BrokerEndpoint& result);
+/// Validate and apply one local setting in memory. Accept a repeated value.
 bool configure(Config& config, const char* setting, const char* value);
 /** Discard queued frames for this slot when their destination or reporting context changes. */
 bool invalidatesCaptures(const Config& current, const Config& next, size_t slot);
+/// Resolve node and slot neighbor switches against the selected preset.
 bool wantsNeighbors(const BrokerConfig& broker, uint8_t nodeMode, uint8_t slotMode);
 /** Expand supported markers into a bounded publish topic. Reject wildcards and overflow. */
 bool expandTopic(const char* pattern, const char* region, const char* device, const char* token,
                  const char* type, char (&topic)[TopicSize]);
+/// Print TLS and explicitly plaintext preset names on the local console.
 void printPresets();
 
 }

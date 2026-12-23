@@ -4,9 +4,8 @@
 #include <stdint.h>
 
 #define USB_VID 0x303a
-#define USB_PID 0x1001
+#define USB_PID 0x1001  // Product ID for native USB, separate from the USB-to-UART bridge.
 
-// The default Wire will be mapped to PMU and RTC
 static const uint8_t SDA = 17;
 static const uint8_t SCL = 18;
 

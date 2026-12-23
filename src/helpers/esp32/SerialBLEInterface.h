@@ -8,6 +8,7 @@
 #include <freertos/queue.h>
 #include <atomic>
 
+/// Exchange companion frames over an authenticated ESP32 BLE UART service.
 class SerialBLEInterface : public BaseSerialInterface, BLESecurityCallbacks, BLEServerCallbacks, BLECharacteristicCallbacks {
   BLEServer *pServer;
   BLEService *pService;
@@ -21,6 +22,7 @@ class SerialBLEInterface : public BaseSerialInterface, BLESecurityCallbacks, BLE
   std::atomic<unsigned long> adv_restart_time{0};
   std::atomic<uint32_t> generation{0};
 
+  /// Tag one pending frame with the connection generation that produced it.
   struct Frame {
     uint32_t generation;
     uint8_t len;
@@ -34,25 +36,33 @@ class SerialBLEInterface : public BaseSerialInterface, BLESecurityCallbacks, BLE
   int send_queue_len;
   Frame send_queue[FRAME_QUEUE_SIZE];
 
+  /// Clear both frame queues and the readable GATT transmit value.
   void clearBuffers();
 
 protected:
-  // BLESecurityCallbacks methods
+  /// Return the configured pairing passkey to the BLE stack.
   uint32_t onPassKeyRequest() override;
+  /// Acknowledge passkey notification through debug logging without printing the passkey.
   void onPassKeyNotify(uint32_t pass_key) override;
+  /// Confirm the stack PIN prompt without requesting local input.
   bool onConfirmPIN(uint32_t pass_key) override;
+  /// Accept a request to start BLE security negotiation.
   bool onSecurityRequest() override;
+  /// Require an enabled interface and an encrypted, authenticated connection or disconnect.
   void onAuthenticationComplete(ble_gap_conn_desc* desc, int status) override;
 
-  // BLEServerCallbacks methods
+  /// Remember the connection handle while authentication is pending.
   void onConnect(BLEServer* pServer, ble_gap_conn_desc *desc) override;
+  /// Report the negotiated MTU through BLE debug logging.
   void onMtuChanged(BLEServer* pServer, ble_gap_conn_desc* desc, uint16_t mtu) override;
+  /// Invalidate the frame generation and schedule advertising if still enabled.
   void onDisconnect(BLEServer* pServer) override;
 
-  // BLECharacteristicCallbacks methods
+  /// Copy an incoming characteristic write to the receive queue if connected and space permits.
   void onWrite(BLECharacteristic* pCharacteristic, ble_gap_conn_desc* desc) override;
 
 public:
+  /// Create the static receive queue with the service initially disabled.
   SerialBLEInterface() {
     pServer = NULL;
     pService = NULL;
@@ -68,24 +78,26 @@ public:
     send_queue_len = 0;
   }
 
-  /**
-   * init the BLE interface.
-   * @param prefix   a prefix for the device name
-   * @param name  IN/OUT - a name for the device (combined with prefix). If "@@MAC", is modified and returned
-   * @param pin_code   the BLE security pin
-   */
+  /// Configure the BLE name and pairing PIN. The MAC placeholder expands in place.
   void begin(const char* prefix, char* name, uint32_t pin_code);
 
-  // BaseSerialInterface methods
+  /// Clear old data and begin advertising the UART service.
   void enable() override;
+  /// Stop advertising, disconnect the client and invalidate its frame generation.
   void disable() override;
+  /// Report whether the BLE interface is enabled.
   bool isEnabled() const override { return _isEnabled; }
 
+  /// Report whether the BLE connection passed authentication.
   bool isConnected() const override;
+  /// Return the generation used to discard frames from earlier connections.
   uint32_t connectionGeneration() const override { return generation.load(); }
 
+  /// Report busy until the minimum notification interval has elapsed.
   bool isWriteBusy() const override;
+  /// Queue one frame for this connection, returning its length or zero on rejection.
   size_t writeFrame(const uint8_t src[], size_t len) override;
+  /// Service notifications and advertising and return one current input frame length or zero.
   size_t checkRecvFrame(uint8_t dest[]) override;
 };
 

@@ -92,6 +92,7 @@
     #define GPS_SWITCH_TURNS_GPS_ON 0
 #endif
 
+/// Manage a serial NMEA receiver with optional power, reset and switch pins.
 class NmeaGpsDriver : public GpsDriver {
     UART_TYPE* _hardwareSerial = nullptr;
 
@@ -115,6 +116,7 @@ class NmeaGpsDriver : public GpsDriver {
     unsigned long _nextSwitchPoll = 0;
 #endif
 
+    /// Open the UART, claim shared power and release the receiver from reset.
     void startHardware() {
         if (_hardwareSerial == nullptr || _started) return;
 
@@ -132,6 +134,7 @@ class NmeaGpsDriver : public GpsDriver {
         _started = true;
     }
 
+    /// Reopen the UART at a candidate baud rate and discard buffered bytes.
     void reopenSerial(uint32_t baud) {
         _hardwareSerial->end();
         if (_txPin != -1 && _rxPin != -1) {
@@ -141,7 +144,7 @@ class NmeaGpsDriver : public GpsDriver {
         drain();
     }
 
-    // True if a complete NMEA sentence with a valid checksum arrives within timeout_ms.
+    /// Wait up to the supplied milliseconds for a complete sentence with a matching checksum.
     bool seesValidNmea(uint32_t timeout_ms) {
         char line[100];
         int len = -1;  // -1 = waiting for '$'
@@ -163,16 +166,14 @@ class NmeaGpsDriver : public GpsDriver {
             } else if (len < (int)sizeof(line) - 1) {
                 line[len++] = c;
             } else {
-                len = -1;  // longer than any NMEA sentence: wrong baud rate
+                // Discard an overlong sentence and wait for the next start marker.
+                len = -1;
             }
         }
         return false;
     }
 
-    // Bytes arriving does not mean the baud rate is right: at the wrong rate the
-    // parser only sees garbage and never gets a fix. Try the configured rate, then the
-    // board's list, and keep the first that yields valid NMEA. The rate is kept in
-    // _baudRate, so later power cycles reopen the UART with it.
+    /// Keep this baud rate if a valid sentence arrives within two seconds.
     bool tryBaudRate(uint32_t baud) {
         reopenSerial(baud);
         if (!seesValidNmea(2000)) return false;
@@ -181,6 +182,7 @@ class NmeaGpsDriver : public GpsDriver {
         return true;
     }
 
+    /// Probe the configured rate first and restore it if all alternatives fail.
     void detectBaudRate() {
         const uint32_t configured = _baudRate;
         if (tryBaudRate(configured)) return;
@@ -191,6 +193,7 @@ class NmeaGpsDriver : public GpsDriver {
         MESH_DEBUG_PRINTLN("GPS baud rate not detected, using %lu", (unsigned long)configured);
     }
 
+    /// Disable the receiver and release its share of the peripheral supply.
     void stopHardware() {
         if (!_started) return;
 
@@ -202,8 +205,10 @@ class NmeaGpsDriver : public GpsDriver {
     }
 
 public:
+    /// Create a driver with no UART or GPIO connections.
     NmeaGpsDriver() = default;
 
+    /// Borrow the UART, optional power control and probe list, and initialize the control pins.
     NmeaGpsDriver(UART_TYPE& serial, int txPin = PIN_GPS_TX, int rxPin = PIN_GPS_RX,
                   int resetPin = GPS_RESET, int enablePin = GPS_EN,
                   RefCountedDigitalPin* peripheralPower = nullptr,
@@ -230,13 +235,13 @@ public:
         }
     }
 
-    // Board with a GPS whose baud rate is not known in advance: detect() also tries the
-    // rates in probeBauds (after the configured one). The array must stay valid (static).
+    /// Use board pin defaults and borrow a baud rate list for the driver lifetime.
     NmeaGpsDriver(UART_TYPE& serial, const uint32_t* probeBauds, uint8_t probeCount)
         : NmeaGpsDriver(serial, PIN_GPS_TX, PIN_GPS_RX, GPS_RESET, GPS_EN, nullptr,
                         GPS_EN_ACTIVE, GPS_RESET_ACTIVE, GPS_BAUD_RATE, PIN_GPS_SWITCH,
                         GPS_SWITCH_ACTIVE, probeBauds, probeCount) {}
 
+    /// Request startup, respecting a switch managed in software.
     void begin() override {
 #if !GPS_SWITCH_IS_HARDWARE
         _requestedOn = true;
@@ -245,6 +250,7 @@ public:
         startHardware();
     }
 
+    /// Pulse the configured reset pin and apply any L76K startup command.
     void reset() override {
         if (!_started) return;
         if (_resetPin != -1) {
@@ -260,6 +266,7 @@ public:
 #endif
     }
 
+    /// Cancel the startup request and release receiver power.
     void stop() override {
 #if !GPS_SWITCH_IS_HARDWARE
         _requestedOn = false;
@@ -267,19 +274,23 @@ public:
         stopHardware();
     }
 
+    /// Report whether the receiver has started and the switch permits operation.
     bool isActive() const override {
         return _started && isHardwareEnabled();
     }
 
+    /// Report whether an enable input is configured.
     bool hasHardwareEnableState() const override {
         return _hardwareEnablePin != -1;
     }
 
+    /// Read the enable switch or assume enabled when no input is wired.
     bool isHardwareEnabled() const override {
         return _hardwareEnablePin == -1 ||
             digitalRead(_hardwareEnablePin) == _hardwareEnableActive;
     }
 
+    /// Apply switch changes and report a transition that requests GPS in software.
     bool pollGpsSwitch() override {
 #if !GPS_SWITCH_IS_HARDWARE
         if (_hardwareEnablePin == -1 ||
@@ -304,6 +315,7 @@ public:
 #endif
     }
 
+    /// Detect incoming bytes. A nonzero timeout also allows optional baud probing.
     bool detect(uint32_t timeout_ms) override {
         bool found = available() > 0;
 
@@ -319,18 +331,22 @@ public:
         return found;
     }
 
+    /// Return the number of bytes waiting on the UART.
     int available() {
         return _hardwareSerial == nullptr ? 0 : _hardwareSerial->available();
     }
 
+    /// Read one UART byte or return -1 when unavailable.
     int read() {
         return _hardwareSerial == nullptr ? -1 : _hardwareSerial->read();
     }
 
+    /// Discard all buffered receiver input.
     void drain() {
         while (available() > 0) read();
     }
 
+    /// Send a dollar-prefixed sentence with CRLF, adding a checksum if absent.
     void sendNmeaSentence(const char* sentence) {
         if (_hardwareSerial == nullptr || sentence == nullptr || sentence[0] != '$') return;
 

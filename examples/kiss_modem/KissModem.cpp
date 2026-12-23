@@ -706,7 +706,9 @@ void KissModem::handleSetRadio(const uint8_t* data, uint16_t len) {
   uint32_t freq, bw;
   memcpy(&freq, data, 4);
   memcpy(&bw, data + 4, 4);
-  if (!LoRaProfile::validParams(freq / 1000000.0f, bw / 1000.0f, data[8], data[9])) {
+  float width;
+  if (!LoRaProfile::bandwidthFromHz(bw, width) ||
+      !LoRaProfile::validParams(freq / 1000000.0f, width, data[8], data[9])) {
     writeHardwareError(HW_ERR_INVALID_PARAM);
     return;
   }
@@ -717,7 +719,7 @@ void KissModem::handleSetRadio(const uint8_t* data, uint16_t len) {
   _config.sf = data[8];
   _config.cr = data[9];
 
-  _setRadioCallback(_config.freq_hz / 1000000.0f, _config.bw_hz / 1000.0f, _config.sf, _config.cr);
+  _setRadioCallback(_config.freq_hz / 1000000.0f, width, _config.sf, _config.cr);
   writeHardwareFrame(HW_RESP_OK, nullptr, 0);
 }
 
@@ -902,6 +904,7 @@ void KissModem::handleGetAgcResetInterval() {
 }
 
 // FEM gain is reached through the board's own "radio.fem.*" CLI commands, the same ones users run.
+/// Return a display name for a front-end gain capability bit.
 static const char* femGainName(uint8_t bit) {
   return bit == HW_FEM_RX_GAIN ? "rxgain" : "txgain";
 }
@@ -976,7 +979,7 @@ void KissModem::enqueueFemOp(FemOpKind kind, uint8_t apply_mask, uint8_t value_m
 }
 
 // Every FEM reply goes out in request order. A Set waits until TxDone is queued, since board
-// setters drive FEM pins directly; each reply is retained until there is room to queue it.
+// FEM setters drive pins directly. Replies wait until the outbox has room.
 void KissModem::processFemOps() {
   while (_fem_op_count > 0) {
     FemOp& op = _fem_ops[_fem_op_head];
@@ -1025,7 +1028,7 @@ void KissModem::handleSetRxBoostedGain(const uint8_t* data, uint16_t len) {
     return;
   }
   // some drivers (LR2021) drop to standby to apply the gain, which would abort a TX and
-  // discard a completed RX packet; so never during TX, and only after draining RX
+  // Drain RX before discarding a completed packet, and never discard during TX.
   if (_tx_state == TX_SENDING || isHostOutputBackedUp()) {
     writeHardwareError(HW_ERR_TX_BUSY);
     return;
@@ -1033,7 +1036,7 @@ void KissModem::handleSetRxBoostedGain(const uint8_t* data, uint16_t len) {
   if (_pollRxCallback) _pollRxCallback();
   tryFlushFrames();
   if (_tx_frame_count >= KISS_TX_FRAME_QUEUE_DEPTH) {
-    writeHardwareError(HW_ERR_TX_BUSY);  // no room left for the reply; change nothing
+    writeHardwareError(HW_ERR_TX_BUSY);  // No reply slot is free, so leave state unchanged.
     return;
   }
   // always reply with the state read back, so a failed or partial write is never misreported

@@ -1,6 +1,7 @@
 #include "ClientACL.h"
 #include <helpers/FileSnapshot.h>
 
+/** Validate all serialized entries before optionally copying them to clients. */
 static bool readClients(File& file, ClientInfo* clients = nullptr) {
   constexpr unsigned size = 136;
   if (file.size() % size || file.size() > MAX_CLIENTS * size) return false;

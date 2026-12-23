@@ -3,7 +3,9 @@
 #include <Dispatcher.h>
 #include <memory>
 
+/// Schedule borrowed packet pointers by deadline and priority in a fixed-capacity queue.
 class PacketQueue {
+  /// Associate a packet with a millisecond deadline and priority, with zero served first.
   struct Entry {
     mesh::Packet* packet;
     uint32_t scheduled_for;
@@ -15,19 +17,28 @@ class PacketQueue {
   int _num = 0;
 
 public:
+  /// Reserve queue storage once, leaving zero capacity if allocation fails.
   PacketQueue(int max_entries);
-  mesh::Packet* get(uint32_t now);
+  /// Remove the first due packet of highest priority, optionally returning that priority.
+  mesh::Packet* get(uint32_t now, uint8_t* priority = nullptr);
+  /// Append a packet with its priority and deadline, returning false if the queue is full.
   bool add(mesh::Packet* packet, uint8_t priority, uint32_t scheduled_for);
+  /// Count all queued packets, including future deliveries.
   int count() const { return _num; }
+  /// Return the number of entries allocated for this queue.
   int capacity() const { return _size; }
+  /// Count packets due at or before the supplied millisecond timestamp.
   int countBefore(uint32_t now) const;
+  /// Borrow a queued packet by index, returning null for an invalid index.
   mesh::Packet* itemAt(int i) const {
     if (i < 0 || i >= _num) return NULL;
     return _entries[i].packet;
   }
+  /// Remove and return a packet by index, preserving the order of the rest.
   mesh::Packet* removeByIdx(int i);
 };
 
+/// Share a fixed packet pool between the outbound and delayed receive queues.
 class StaticPoolPacketManager : public mesh::PacketManager {
   static constexpr int NO_FREE_SLOT = -1;
   static constexpr int IN_USE = -2;
@@ -41,20 +52,33 @@ class StaticPoolPacketManager : public mesh::PacketManager {
   PacketQueue send_queue, rx_queue;
 
 public:
+  /// Allocate packets, free-list links and queues once. Allocation failure leaves an empty pool.
   StaticPoolPacketManager(int pool_size);
 
+  /// Check out a reusable packet without clearing its fields, or return null when exhausted.
   mesh::Packet* allocNew() override;
+  /// Return a checked-out packet to the pool, ignoring foreign or already released pointers.
   void free(mesh::Packet* packet) override;
+  /// Schedule an outbound packet and release it if the queue is full.
   void queueOutbound(mesh::Packet* packet, uint8_t priority, uint32_t scheduled_for) override;
-  mesh::Packet* getNextOutbound(uint32_t now) override;
+  /// Take the highest-priority due packet, optionally returning its priority.
+  mesh::Packet* getNextOutbound(uint32_t now, uint8_t* priority = nullptr) override;
+  /// Count transmissions due by the supplied millisecond timestamp.
   int getOutboundCount(uint32_t now) const override;
+  /// Count all pending transmissions, including future sends.
   int getOutboundTotal() const override;
+  /// Return the number of packets available for allocation.
   int getFreeCount() const override;
+  /// Borrow a pending transmission by index without removing it.
   mesh::Packet* getOutboundByIdx(int i) override;
+  /// Remove an outbound packet by index and transfer responsibility for releasing it.
   mesh::Packet* removeOutboundByIdx(int i) override;
+  /// Mark all delayed inbound packets for local processing only.
   void inhibitDelayedReplies() override {
     for (int i = 0; i < rx_queue.count(); ++i) rx_queue.itemAt(i)->_localOnly = true;
   }
+  /// Schedule a received packet for later processing, releasing it if the queue is full.
   void queueInbound(mesh::Packet* packet, uint32_t scheduled_for) override;
+  /// Take the earliest queued inbound packet that is due, or return null.
   mesh::Packet* getNextInbound(uint32_t now) override;
 };

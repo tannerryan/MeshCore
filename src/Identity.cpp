@@ -25,11 +25,8 @@ Identity::Identity(const char* pub_hex) {
 
 bool Identity::verify(const uint8_t* sig, const uint8_t* message, int msg_len) const {
 #ifdef USE_CC310_HW_CRYPTO
-  // nRF52840 CryptoCell CC310 hardware Ed25519 verification. The software
-  // implementations need ~3KB of stack (which can overflow the Adafruit core's
-  // 4KB loop task stack from the advert receive path); the hardware path
-  // needs much less, around 600-700bytes. The CC310 workspace is static, faster,
-  // should save power at scale as well.
+  // CC310 avoids the software verifier's roughly 3 KiB stack use in the
+  // Adafruit core's 4 KiB loop task. Its temporary workspace is static.
   static CRYS_ECEDW_TempBuff_t cc310_tmp;
   CRYSError_t rc = CRYS_ECEDW_Verify((uint8_t*)sig, CRYS_ECEDW_SIGNATURE_BYTES,
                                      (uint8_t*)pub_key, CRYS_ECEDW_MOD_SIZE_IN_BYTES,
@@ -42,9 +39,6 @@ bool Identity::verify(const uint8_t* sig, const uint8_t* message, int msg_len) c
   }
 
   return rc == CRYS_OK;
-#elif 0
-  // NOTE:  memory corruption bug was found in this function!!
-  return ed25519_verify(sig, message, msg_len, pub_key);
 #else
   return Ed25519::verify(sig, this->pub_key, message, msg_len);
 #endif

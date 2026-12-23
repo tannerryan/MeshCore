@@ -65,17 +65,22 @@
 
 #define MAX_POST_TEXT_LEN    (160-9)
 
+/// One pending room post with a room-clock timestamp and monotonic deadline.
 struct PostInfo {
   mesh::Identity author;
-  uint32_t readyAt;
-  uint32_t post_timestamp;   // by OUR clock
+  /// Earliest delivery time in monotonic uptime milliseconds.
+  uint64_t readyAt;
+  /// Post timestamp in room-clock seconds.
+  uint32_t post_timestamp;
   char text[MAX_POST_TEXT_LEN+1];
 };
 
+/// Room server mesh role with ACL, scoped replies and bounded post delivery.
 class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   FILESYSTEM* _fs;
   uint32_t last_millis;
   uint64_t uptime_millis;
+  /// Refresh advertisement timers and clear pending push state after TX changes.
   void onTxPermissionChanged() override;
   unsigned long next_local_advert, next_flood_advert;
   bool _logging;
@@ -92,7 +97,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint16_t _num_posted, _num_post_pushes;
   int next_client_idx;  // for round-robin polling
   int next_post_idx;
-  /** Bound the initial cursor by room time. A login or keepalive cannot acknowledge queued posts. */
+  /// Bound an initial client cursor to room time without acknowledging posts.
   void reconcileSync(ClientInfo* client, uint32_t since);
   PostInfo posts[MAX_UNSYNCED_POSTS];   // cyclic queue
   CayenneLPP telemetry;
@@ -106,60 +111,86 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint8_t pending_cr;
   int  matching_peer_indexes[MAX_CLIENTS];
 
+  /// Add an authenticated client post to the pending queue.
   void addPost(ClientInfo* client, const char* postData);
-  /** Assign a unique room timestamp and hold the post for POST_SYNC_DELAY_SECS before delivery. */
+  /// Assign a unique room timestamp and defer delivery by six seconds.
   void storePost(const mesh::Identity& author, const char* postData);
+  /// Send one queued post and record the expected ACK.
   void pushPostToClient(ClientInfo* client, PostInfo& post);
+  /// Count posts newer than a client cursor, excluding its own posts.
   uint8_t getUnsyncedCount(ClientInfo* client);
-  /** Consume a pending push ACK once and advance only that client's cursor. */
+  /// Consume a matching push ACK and advance that client cursor.
   bool processAck(const uint8_t *data);
+  /// Allocate an advertisement packet for this room identity.
   mesh::Packet* createSelfAdvert();
+  /// Open a file for appending under the active filesystem.
   File openAppend(const char* fname);
+  /// Write a supported client request response into reply_data.
   int handleRequest(ClientInfo* sender, uint32_t sender_timestamp, uint8_t* payload, size_t payload_len);
 
 protected:
+  /// Return the dimensionless configured airtime pacing factor.
   float getAirtimeBudgetFactor() const override {
     return _prefs.airtime_factor;
   }
 
+  /// Log received raw RF bytes when packet logging is enabled.
   void logRxRaw(float snr, float rssi, const uint8_t raw[], int len) override;
+  /// Log a decoded incoming packet when packet logging is enabled.
   void logRx(mesh::Packet* pkt, int len, float score) override;
+  /// Log an outgoing packet when packet logging is enabled.
   void logTx(mesh::Packet* pkt, int len) override;
+  /// Log a failed outgoing packet when packet logging is enabled.
   void logTxFail(mesh::Packet* pkt, int len) override;
 
+  /// Return receive delay in milliseconds from score and airtime.
   int calcRxDelay(float score, uint32_t air_time) const override;
+  /// Return a shared formatted clock string for log entries.
   const char* getLogDateTime() override;
+  /// Return scheduled flood retransmit delay in milliseconds.
   uint32_t getRetransmitDelay(const mesh::Packet* packet) override;
+  /// Return scheduled direct retransmit delay in milliseconds.
   uint32_t getDirectRetransmitDelay(const mesh::Packet* packet) override;
 
+  /// Return configured radio interference threshold.
   int getInterferenceThreshold() const override {
     return _prefs.interference_threshold;
   }
+  /// Return whether channel-activity detection is enabled.
   bool getCADEnabled() const override {
     return _prefs.cad_enabled;
   }
+  /// Return AGC reset interval in milliseconds.
   int getAGCResetInterval() const override {
     return ((int)_prefs.agc_reset_interval) * 4000;   // milliseconds
   }
+  /// Return configured extra ACK transmission count.
   uint8_t getExtraAckTransmitCount() const override {
     return _prefs.multi_acks;
   }
 
+  /// Apply room-specific handling to a received packet.
   mesh::DispatcherAction onRecvPacket(mesh::Packet* pkt) override;
 
+  /// Apply configured forwarding and region policy to a packet.
   bool allowPacketForward(const mesh::Packet* packet) override;
+  /// Process an authenticated anonymous request for this room.
   void onAnonDataRecv(mesh::Packet* packet, const uint8_t* secret, const mesh::Identity& sender, uint8_t* data, size_t len) override;
+  /// Find a room client by public-key hash.
   int searchPeersByHash(const uint8_t* hash) override ;
+  /// Copy the shared secret for a matched client index.
   void getPeerSharedSecret(uint8_t* dest_secret, int peer_idx) override;
+  /// Process authenticated client data, posts and requests.
   void onPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender_idx, const uint8_t* secret, uint8_t* data, size_t len) override;
+  /// Store a returned client route and consume an embedded ACK.
   bool onPeerPathRecv(mesh::Packet* packet, int sender_idx, const uint8_t* secret, uint8_t* path, uint8_t path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len) override;
+  /// Consume a push ACK and suppress forwarding when it targets this room.
   void onAckRecv(mesh::Packet* packet, uint32_t ack_crc) override;
 
 #if ENV_INCLUDE_GPS == 1
+  /// Apply saved GPS preferences to the sensor manager.
   void applyGpsPrefs() {
     if (sensors.getSettingByKey("gps_interval") != nullptr) {
-      // gps_interval was introduced only for EnvironmentSensorManager
-      // and has little interest ... kept only as a legacy
       char interval[11];
       snprintf(interval, sizeof(interval), "%lu", (unsigned long)_prefs.gps_interval);
       sensors.setSettingValue("gps_interval", interval);
@@ -168,60 +199,93 @@ protected:
   }
 #endif
 
+  /// Select request, default or unscoped transport for a flood reply.
   void sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, uint8_t path_hash_size);
 
 public:
+  /// Borrow board, radio, clocks, random source and routing tables.
   MyMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc, mesh::MeshTables& tables);
 
+  /// Load room state and configure the radio from persistent preferences.
   void begin(FILESYSTEM* fs);
+  /// Queue a local room post when text and TX permission are present.
   void addSystemPost(const char* postData);
 
+  /// Return the compiled firmware identifier.
   const char* getFirmwareVer() override { return FIRMWARE_VERSION; }
+  /// Return the compiled build date.
   const char* getBuildDate() override { return FIRMWARE_BUILD_DATE; }
+  /// Return the room role identifier.
   const char* getRole() override { return "room_server"; }
+  /// Return the configured room name.
   const char* getNodeName() { return _prefs.node_name; }
+  /// Return mutable room preferences owned by this instance.
   NodePrefs* getNodePrefs() {
     return &_prefs;
   }
 
+  /// Persist room preferences and return write success.
   bool savePrefs() override {
     return _cli.savePrefs(_fs);
   }
 
+  /// Schedule a flood using the supplied scope and path width.
   void sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint32_t delay_millis, uint8_t path_hash_size);
 
   // CommonCLICallbacks
+  /// Schedule a temporary radio profile and later reversion.
   void applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) override;
+  /// Erase room storage for an explicit factory reset.
   bool formatFileSystem() override;
+  /// Schedule a local or scoped flood advertisement.
   void sendSelfAdvertisement(int delay_millis, bool flood) override;
+  /// Reschedule or stop the local advertisement timer.
   void updateAdvertTimer() override;
+  /// Reschedule or stop the flood advertisement timer.
   void updateFloodAdvertTimer() override;
 
+  /// Enable or disable packet logging.
   void setLoggingOn(bool enable) override { _logging = enable; }
 
+  /// Remove the persisted packet log.
   void eraseLogFile() override {
     _fs->remove(PACKET_LOG_FILE);
   }
 
+  /// Print the persisted packet log to local serial output.
   void dumpLogFile() override;
+  /// Apply requested transmit power in dBm.
   void setTxPower(int8_t power_dbm) override;
+  /// Apply boosted RX gain and report driver support.
   bool setRxBoostedGain(bool enable) override;
 
+  /// Report that room neighbor listing is unsupported.
   void formatNeighborsReply(char *reply) override {
     strcpy(reply, "not supported");
   }
+  /// Format core statistics into caller-owned reply.
   void formatStatsReply(char *reply) override;
+  /// Format radio statistics into caller-owned reply.
   void formatRadioStatsReply(char *reply) override;
+  /// Format packet statistics into caller-owned reply.
   void formatPacketStatsReply(char *reply) override;
+  /// Start a temporary region-map import.
   void startRegionsLoad() override;
+  /// Persist the current region map.
   bool saveRegions() override;
+  /// Refresh the default flood transport scope.
   void onDefaultRegionChanged(const RegionEntry* r) override;
 
+  /// Return the room identity owned by the mesh role.
   mesh::LocalIdentity& getSelfId() override { return self_id; }
 
+  /// Persist only administrator ACL entries.
   static bool saveFilter(ClientInfo* client);
 
+  /// Reset radio, mesh and routing statistics.
   void clearStats() override;
+  /// Handle a room console command and write its reply.
   void handleCommand(uint32_t sender_timestamp, char* command, char* reply, bool usbConsole = false);
+  /// Service routing, MQTT observer, posts, ACKs and scheduled work.
   void loop();
 };

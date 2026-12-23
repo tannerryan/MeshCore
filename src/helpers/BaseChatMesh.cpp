@@ -284,7 +284,7 @@ void BaseChatMesh::onPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender
       if (text_len > 0) {
         uint32_t timestamp = getRTCClock()->getCurrentTimeUnique();
         if (timestamp == sender_timestamp) {
-          // WORKAROUND: the two timestamps need to be different, in the CLI view
+          // Keep reply timestamps distinct so clients identify each response.
           timestamp++;
         }
         memcpy(temp, &timestamp, 4);
@@ -344,7 +344,7 @@ void BaseChatMesh::onPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender
   } else if (type == PAYLOAD_TYPE_RESPONSE && len > 0) {
     onContactResponse(from, data, len);
     if (packet->isRouteFlood() && from.out_path_len != OUT_PATH_UNKNOWN) {
-      // we have direct path, but other node is still sending flood response, so maybe they didn't receive reciprocal path properly(?)
+      // Retry the return path when a peer still floods after a direct route was learned.
       handleReturnPathRetry(from, packet->path, packet->path_len);
     }
   }
@@ -387,7 +387,7 @@ void BaseChatMesh::onAckRecv(mesh::Packet* packet, uint32_t ack_crc) {
     txt_send_timeout = 0;   // matched one we're waiting for, cancel timeout timer
 
     if (packet->isRouteFlood() && from->out_path_len != OUT_PATH_UNKNOWN) {
-      // we have direct path, but other node is still sending flood, so maybe they didn't receive reciprocal path properly(?)
+      // Retry the return path when a peer still floods after a direct route was learned.
       handleReturnPathRetry(*from, packet->path, packet->path_len);
     }
     // NOTE: must come after the isRouteFlood() test, as it overwrites the header
@@ -396,8 +396,7 @@ void BaseChatMesh::onAckRecv(mesh::Packet* packet, uint32_t ack_crc) {
 }
 
 void BaseChatMesh::handleReturnPathRetry(const ContactInfo& contact, const uint8_t* path, uint8_t path_len) {
-  // NOTE: simplest impl is just to re-send a reciprocal return path to sender (DIRECTLY)
-  //        override this method in various firmwares, if there's a better strategy
+  // Send a reciprocal return path directly over the saved outbound route.
   mesh::Packet* rpath = createPathReturn(contact.id, contact.getSharedSecret(self_id), path, path_len, 0, NULL, 0);
   if (rpath) sendDirect(rpath, contact.out_path, contact.out_path_len, 3000);   // 3 second delay
 }
@@ -801,7 +800,7 @@ ContactInfo* BaseChatMesh::checkConnectionsAck(const uint8_t* data) {
       return lookupContactByPubKey(id->pub_key, PUB_KEY_SIZE);  // yes, a match
     }
   }
-  return NULL;  /// no match
+  return NULL;
 }
 
 void BaseChatMesh::checkConnections() {
@@ -858,6 +857,7 @@ void BaseChatMesh::resetPathTo(ContactInfo& recipient) {
 
 static ContactInfo* table;  // pass via global :-(
 
+/// Compare contact indices by advertisement time for recent-contact scans.
 static int cmp_adv_timestamp(const void *a, const void *b) {
   int a_idx = *((int *)a);
   int b_idx = *((int *)b);

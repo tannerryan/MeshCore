@@ -9,19 +9,22 @@
 
 namespace m1 {
 
-// One free page, two append-only directories. The old page remains current
-// until a verified directory entry names its replacement.
+/** Map M1 logical 4 KiB pages through one spare and two append-only directories.
+ * A changed page becomes current only after a verified directory entry.
+ */
 class FlashPages {
 public:
   static constexpr uint32_t Page = 4096, Start = 0xB8000, End = 0xF4000;
   static constexpr unsigned Count = (End - Start) / Page;
   static constexpr uint32_t First = Start - 3 * Page;
+  /// Persistent volume, provisioning and list-presence flags.
   enum Flag : uint32_t {
     Provision = 1, Main = 2, Secondary = 4, Backup = 8, IgnoreTerminal = 32,
     TerminalList = 256, CompanionList = 512
   };
 
 private:
+  /// On-flash page directory with an independently programmed commit pair.
   struct Entry {
     uint32_t magic, sequence, flags, digest;
     uint8_t pages[Count];
@@ -35,22 +38,27 @@ private:
   bool failed = false, erased = false;
   flash_cache_t* io = nullptr;
 
+  /// Convert a physical page slot to its flash byte address.
   static uint32_t address(unsigned slot) { return Start - Page + Page * slot; }
+  /// Locate one directory entry in either append-only bank.
   static uint32_t record(unsigned side, unsigned slot) {
     return First + side * Page + slot * sizeof(Entry);
   }
+  /// Calculate CRC32 over n bytes.
   static uint32_t checksum(const void* p, size_t n) {
     uint32_t v = ~0u;
     lfs_crc(&v, p, n);
     return v;
   }
+  /// Cover the directory fields preceding its CRC.
   static uint32_t checksum(const Entry& e) { return checksum(&e, offsetof(Entry, crc)); }
-  // LittleFS blocks already end in CRC32. Hash their bytes independently.
+  /// Hash the page cache independently of LittleFS block checks.
   uint32_t pageHash() const {
     uint32_t value = 2166136261u;
     for (unsigned i = 0; i < Page; ++i) value = (value ^ io->cache_buf[i]) * 16777619u;
     return value;
   }
+  /// Confirm erased flash bytes. An unreadable region is not blank.
   bool blank(uint32_t addr, unsigned length) {
     uint32_t words[32];
     while (length) {
@@ -62,13 +70,18 @@ private:
     }
     return true;
   }
+  /// Erase and verify one physical page at a byte address.
   bool erase(unsigned addr) {
     erased = true;
     return io->erase(addr) && blank(addr, Page);
   }
+  /// Program size bytes and compare them with flash readback.
   bool program(unsigned addr, const void* data, unsigned size) {
     return io->program(addr, data, size) == size && io->verify(addr, data, size);
   }
+  /** Append a verified directory commit, rotating banks when needed.
+   * Failure prevents further use of this mapping during the current mount.
+   */
   bool publish() {
     if (failed) return false;
     failed = true;
@@ -93,7 +106,7 @@ private:
   }
 
 public:
-  /** Verify board geometry before erasing storage from First up to but excluding End. */
+  /** Verify board geometry before erasing [First, End) in 4 KiB pages. */
   bool eraseStorage(flash_cache_t& backend, uint32_t limit, uint32_t boot, uint32_t page, uint32_t count) {
     if (limit != First || boot != End || page != Page || count != 256) return false;
     failed = true;
@@ -104,6 +117,9 @@ public:
     return blank(First, End - First);
   }
 
+  /** Recover the newest complete directory and verify every mapped page.
+   * Return false on uncertain geometry or data without creating a new mapping.
+   */
   bool begin(flash_cache_t& backend) {
     io = &backend;
     failed = true;
@@ -157,11 +173,15 @@ public:
     return true;
   }
 
+  /// Require an initial directory, no flags and completely blank logical pages.
   bool pristine() {
     return current.sequence <= 1 && !current.flags && empty(Start, End - Start);
   }
+  /// Return false after a page or directory I/O failure.
   bool healthy() const { return io && !failed; }
+  /// Read the committed volume and provisioning flags.
   uint32_t flags() const { return current.flags; }
+  /// Flush pending data before publishing changed flags.
   bool setFlags(uint32_t flags) {
     if (!healthy() || !flush()) return false;
     if (flags == current.flags) return true;
@@ -169,6 +189,7 @@ public:
     current.flags = flags;
     return publish();
   }
+  /// Verify a page-aligned logical range is blank.
   bool empty(uint32_t base, unsigned length) {
     if (!healthy() || base < Start || base >= End || length > End - base || (base | length) % Page) return false;
     for (unsigned i = 0; i < length; i += Page) {
@@ -177,7 +198,9 @@ public:
     return true;
   }
 
-  /** Publish a changed page through the spare. Stop using the mapping on failure. */
+  /** Publish a changed page through the spare, including its page hash.
+   * Stop using this mapping on a failed erase, write or directory commit.
+   */
   bool flush() {
     if (!healthy()) return false;
     if (dirty == Count) return true;
@@ -196,7 +219,9 @@ public:
     return publish();
   }
 
-  /** Access bytes within one logical page in [Start, End). Writes require a later flush. */
+  /** Access bytes within one logical page in [Start, End).
+   * Writes stage bytes in the cache and require a later successful flush.
+   */
   bool access(uint32_t addr, void* bytes, unsigned n, bool write) {
     unsigned off = addr % Page;
     if (!healthy() || addr < Start || addr >= End || n > Page - off) return false;

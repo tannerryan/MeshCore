@@ -23,6 +23,7 @@ constexpr uint32_t EthernetCheckIntervalMs = 1000;
 constexpr uint32_t EthernetAuthTimeoutMs = 15000;
 constexpr size_t EthernetTextSize = 160;
 
+/// Tag queued command or reply text with the console session that owns it.
 struct EthernetMessage {
   uint32_t session;
   char text[EthernetTextSize];
@@ -38,6 +39,7 @@ char ethernetAdminPassword[16];
 uint32_t ethernetPasswordGeneration;
 SPIClass ethernetSpi(NRF_SPIM1, 29, 3, 30);
 
+/// Update the console password and invalidate the current session if it changes.
 void ethernet_set_password(const char* password) {
   taskENTER_CRITICAL();
   if (strncmp(ethernetAdminPassword, password, sizeof(ethernetAdminPassword) - 1) != 0) {
@@ -48,6 +50,7 @@ void ethernet_set_password(const char* password) {
   taskEXIT_CRITICAL();
 }
 
+/// Set the runtime console state and invalidate earlier sessions.
 void ethernet_enable(bool on) {
   taskENTER_CRITICAL();
   ethernetEnabled.store(on);
@@ -56,6 +59,7 @@ void ethernet_enable(bool on) {
   taskEXIT_CRITICAL();
 }
 
+/// Handle local console queries and persist listener changes for the selected role.
 bool ethernet_local(const char* command, char* reply, const char* role) {
   if (!strcmp(command, "get eth.console")) {
     strcpy(reply, ethernetEnabled.load() ? "> on" : "> off");
@@ -70,6 +74,7 @@ bool ethernet_local(const char* command, char* reply, const char* role) {
   return true;
 }
 
+/// Maintain DHCP, accept a console client and exchange commands and replies with the mesh loop.
 void ethernet_task(void*) {
   // Leave W5100S reset deasserted. The board's early setup maintains PoE slot power.
   pinMode(21, OUTPUT);
@@ -174,6 +179,7 @@ void ethernet_task(void*) {
   }
 }
 
+/// Load the role listener setting and allocate the console queues and network task.
 void ethernet_start_task(const char* password, const char* role) {
   ethernet_enable(LocalListener("/admin", role).enabled(&InternalFS));
   ethernet_set_password(password);
@@ -189,6 +195,7 @@ void ethernet_start_task(const char* password, const char* role) {
   Serial.println("Ethernet CLI task allocation failed");
 }
 
+/// Handle eth.status using the last reported IPv4 address and configured port.
 bool ethernet_handle_command(const char* command, char* reply) {
   if (strcmp(command, "eth.status") != 0) return false;
   const uint32_t address = ethernetAddress.load();
@@ -201,6 +208,7 @@ bool ethernet_handle_command(const char* command, char* reply) {
   return true;
 }
 
+/// Copy one command from the current session if it fits the destination, including the terminator.
 bool ethernet_read_line(char* text, size_t capacity) {
   if (!ethernetEnabled.load() || !ethernetCommands) return false;
   EthernetMessage command;
@@ -213,6 +221,7 @@ bool ethernet_read_line(char* text, size_t capacity) {
   return true;
 }
 
+/// Queue a nonempty reply for the session that supplied the command without blocking.
 void ethernet_send_reply(const char* text) {
   if (!ethernetReplies || !text[0]) return;
   EthernetMessage reply{};

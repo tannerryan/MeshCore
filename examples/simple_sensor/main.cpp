@@ -2,8 +2,10 @@
 #include "SensorMesh.h"
 #include <helpers/SerialCommandReader.h>
 
+/// Monitor battery history and send alerts at two voltage thresholds.
 class MyMesh : public SensorMesh {
 public:
+  /// Bind the mesh services and configure a day of five-minute battery samples.
   MyMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc, mesh::MeshTables& tables)
      : SensorMesh(board, radio, ms, rng, rtc, tables), 
        battery_data(battery_samples, sizeof(battery_samples) / sizeof(battery_samples[0]), 5 * 60 * 1000)
@@ -11,11 +13,11 @@ public:
   }
 
 protected:
-  /* ========================== custom logic here ========================== */
   Trigger low_batt, critical_batt;
   TimeSeriesData::Sample battery_samples[12 * 24];  // 24 hours at five-minute intervals
   TimeSeriesData  battery_data;
 
+  /// Record battery voltage and evaluate both low and critical alert conditions.
   void onSensorDataRead(uint32_t sample_time_ms) override {
     float batt_voltage = getVoltage(TELEM_CHANNEL_SELF);
 
@@ -24,20 +26,21 @@ protected:
     alertIf(batt_voltage < 3.6f, low_batt, LOW_PRI_ALERT, "Battery is low");
   }
 
+  /// Write one battery summary for the requested age range if the result fits.
   int querySeriesData(uint32_t start_secs_ago, uint32_t end_secs_ago, MinMaxAvg dest[], int max_num) override {
     if (max_num <= 0) return 0;
     battery_data.calcMinMaxAvg(_ms->getMillis(), start_secs_ago, end_secs_ago, &dest[0], TELEM_CHANNEL_SELF, LPP_VOLTAGE);
     return 1;
   }
 
+  /// Handle the example magic command and leave other commands to the common CLI.
   bool handleCustomCommand(uint32_t sender_timestamp, char* command, char* reply) override {
-    if (strcmp(command, "magic") == 0) {    // example 'custom' command handling
+    if (strcmp(command, "magic") == 0) {
       strcpy(reply, "**Magic now done**");
-      return true;   // handled
+      return true;
     }
-    return false;  // not handled
+    return false;
   }
-  /* ======================================================================= */
 };
 
 StdRNG fast_rng;
@@ -47,6 +50,7 @@ MyMesh the_mesh(board, radio_driver, *new ArduinoMillis(), fast_rng, rtc_clock, 
 
 static char command[160];
 
+/// Initialize the sensor hardware and storage, load the node identity and start the mesh.
 void setup() {
   Serial.begin(115200);
   delay(1000);
@@ -96,6 +100,7 @@ void setup() {
 
 }
 
+/// Service local commands, sensor readings, mesh traffic and board housekeeping.
 void loop() {
   static SerialCommandReader reader;
   if (reader.read(Serial, command, true)) {

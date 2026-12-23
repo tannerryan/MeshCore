@@ -33,7 +33,7 @@ AutoDiscoverRTCClock rtc_clock(fallback_clock);
   #ifdef ETHERNET_ENABLED
     #error "GPS_RAIL_POWER_CONTROL would cut the RAK13800's power, which also comes from WB_IO2"
   #endif
-  // WB_IO2 switches 3V3_S, which powers the serial GPS and every other slot module.
+  // WB_IO2 switches the 3V3_S rail shared by the serial GPS and other modules.
   RefCountedDigitalPin gps_rail(WB_IO2);
   RakLocationProvider location(gps_driver, &rtc_clock, Serial1, &gps_rail);
   #else
@@ -54,7 +54,9 @@ void radio_init() {
 }
 
 mesh::LocalIdentity radio_new_identity() {
+  /// Adapt the Nordic random generator to the mesh identity constructor.
   struct HardwareRandom final : mesh::RNG {
+    /// Fill the requested bytes or halt after three failed attempts.
     void random(uint8_t* dest, size_t size) override {
       for (int attempt = 0; attempt < 3; ++attempt) {
         if (nRFCrypto.Random.generate(dest, static_cast<uint16_t>(size))) return;

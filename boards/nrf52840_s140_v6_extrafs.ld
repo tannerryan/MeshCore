@@ -1,4 +1,8 @@
 /* Linker script to configure memory regions. */
+/* Derived from the Adafruit nRF52 Arduino nrf52840_s140_v6.ld script.
+ * MeshCore changed the application limit in 2026 to reserve recovery storage.
+ * The original script is distributed under LGPL-2.1-or-later.
+ */
 
 SEARCH_DIR(.)
 GROUP(-lgcc -lc -lnosys)

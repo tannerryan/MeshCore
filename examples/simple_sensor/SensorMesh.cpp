@@ -3,7 +3,6 @@
 #include <helpers/sensors/LPPDataHelpers.h>
 #include <helpers/UTF8Helpers.h>
 
-/* ------------------------------ Config -------------------------------- */
 
 #ifndef LORA_BW
   #define LORA_BW     250
@@ -40,7 +39,6 @@
   #define SENSOR_READ_INTERVAL_SECS  60
 #endif
 
-/* ------------------------------ Code -------------------------------- */
 
 #define FIRMWARE_VER_LEVEL       1
 
@@ -63,6 +61,7 @@
 
 #define ALERT_ACK_EXPIRY_MILLIS         8000   // wait 8 secs for ACKs to alert messages
 
+/// Open a file for appending through the platform filesystem.
 static File openAppend(FILESYSTEM* _fs, const char* fname) {
   #if defined(NRF52_PLATFORM)
     return _fs->open(fname, FILE_O_WRITE);
@@ -71,8 +70,8 @@ static File openAppend(FILESYSTEM* _fs, const char* fname) {
   #endif
 }
 
-/* --------------------- Cayenne LPP helpers ----------------------------*/
 
+/// Borrow the payload of the first matching channel and type, or return null.
 static const uint8_t* findTelemValueRaw(const uint8_t* buf, uint8_t size, uint8_t channel, uint8_t type) {
   uint8_t i = 0;
 
@@ -87,6 +86,7 @@ static const uint8_t* findTelemValueRaw(const uint8_t* buf, uint8_t size, uint8_
   return NULL;   // not found
 }
 
+/// Copy complete telemetry records except GPS and return the number of bytes written.
 static uint8_t copyTelemWithoutGPS(uint8_t* dest, const uint8_t* buf, uint8_t size) {
   uint8_t i = 0, n = 0;
 
@@ -102,6 +102,7 @@ static uint8_t copyTelemWithoutGPS(uint8_t* dest, const uint8_t* buf, uint8_t si
   return n;
 }
 
+/// Check whether a subscription requests a position change threshold.
 static bool hasGPSDelta(const uint8_t* deltas, uint8_t len) {
   for (uint8_t i = 0; i + 2 < len; i += 2 + LPPData::getDataSize(deltas[i + 1])) {
     if (deltas[i + 1] == LPP_GPS) return true;
@@ -109,6 +110,7 @@ static bool hasGPSDelta(const uint8_t* deltas, uint8_t len) {
   return false;
 }
 
+/// Decode the first matching telemetry value or return the supplied default.
 static float findTelemValue(const uint8_t* buf, uint8_t size, uint8_t channel, uint8_t type, float def_value) {
   uint8_t i = 0;
 
@@ -125,7 +127,6 @@ static float findTelemValue(const uint8_t* buf, uint8_t size, uint8_t channel, u
   return def_value;   // not found
 }
 
-/* ------------------ end Cayenne LPP helpers ----------------------*/
 
 #include <helpers/GPSLocHelper.h>
 
@@ -287,7 +288,7 @@ uint8_t SensorMesh::handleRequest(ClientInfo* from, uint32_t sender_timestamp, u
       from->extra.sensor.expiry_timestamp = getRTCClock()->getCurrentTime() + timeout_secs;
       from->extra.sensor.min_deltas_len = min_deltas_len;
       memcpy(from->extra.sensor.min_deltas, &payload[8], min_deltas_len);
-      // reply with actual expiry seconds (we could modify/impose restriction)
+      // Reply with the applied expiry in seconds.
       memcpy(&reply_data[4], &timeout_secs, 2);
       memset(&reply_data[6], 0, 2);  // reserved
       strcpy((char *)&reply_data[8], r ? r->name : "");  // reply with name of scope that will be used
@@ -627,7 +628,6 @@ void SensorMesh::onAnonDataRecv(mesh::Packet* packet, const uint8_t* secret, con
     uint8_t reply_len;
     if (data[4] == 0 || data[4] >= ' ') {   // is password, ie. a login request
       reply_len = handleLoginReq(sender, secret, timestamp, &data[4], packet->isRouteFlood());
-    //} else if (data[4] == ANON_REQ_TYPE_*) {   // future type codes
 
     } else {
       reply_len = 0;  // unknown request type
@@ -765,7 +765,7 @@ void SensorMesh::onPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender_i
         if (text_len > 0) {
           uint32_t timestamp = getRTCClock()->getCurrentTimeUnique();
           if (timestamp == sender_timestamp) {
-            // WORKAROUND: the two timestamps need to be different, in the CLI view
+            // Keep reply timestamps distinct so clients identify each response.
             timestamp++;
           }
           memcpy(temp, &timestamp, 4);   // mostly an extra blob to help make packet_hash unique
@@ -842,13 +842,12 @@ bool SensorMesh::onPeerPathRecv(mesh::Packet* packet, int sender_idx, const uint
   ClientInfo* from = acl.getClientByIdx(i);
 
   MESH_DEBUG_PRINTLN("PATH to contact, path_len=%d", (uint32_t) path_len);
-  // NOTE: for this impl, we just replace the current 'out_path' regardless, whenever sender sends us a new out_path.
 
+  // Persist return path changes for administrators during the next deferred save.
   from->out_path_len = mesh::Packet::copyPath(from->out_path, path, path_len);  // store a copy of path, for sendDirect()
   from->last_activity = getRTCClock()->getCurrentTime();
 
   if (from->isAdmin()) {
-    // only do saveContacts() (of this out_path change) if this is an admin
     dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
   }
 
@@ -858,7 +857,6 @@ bool SensorMesh::onPeerPathRecv(mesh::Packet* packet, int sender_idx, const uint
     onAckRecv(packet, ack);
   }
 
-  // NOTE: no reciprocal path send!!
   return false;
 }
 
@@ -910,7 +908,7 @@ SensorMesh::SensorMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::Millise
   _prefs.disable_fwd = true;
   _prefs.flood_max = 64;
   _prefs.interference_threshold = 0;  // disabled
-  _prefs.cad_enabled = 0;             // hardware CAD before TX (off by default; 'set cad on')
+  _prefs.cad_enabled = 0;             // Hardware CAD before TX starts off.
 
   // GPS defaults
   _prefs.gps_enabled = 0;
@@ -1123,7 +1121,6 @@ void SensorMesh::loop() {
     telemetry.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);
     // query other sensors -- target specific
     sensors.querySensors(0xFF, telemetry);  // allow all telemetry permissions
-  	// This MCU temperature will be overridden by external sensors (if any)
     float temperature = board.getMCUTemperature();
     if (!isnan(temperature)) {   // Supported boards with built-in temperature sensor. ESP32-C3 may return NAN
       telemetry.addTemperature(TELEM_CHANNEL_SELF, temperature);    // Built-in MCU Temperature

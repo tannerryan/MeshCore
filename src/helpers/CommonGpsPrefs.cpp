@@ -33,7 +33,6 @@ void CommonGpsPrefs::applyGuardReference(SensorManager& sensors) const {
 #endif
 }
 
-// The clock was set by hand: the guard drops its GPS time anchor and any alert.
 void CommonGpsPrefs::onClockSetManually(SensorManager& sensors) {
 #ifdef GPS_GUARD
   LocationProvider* location = sensors.getLocationProvider();
@@ -53,7 +52,7 @@ bool CommonGpsPrefs::apply(SensorManager& sensors) const {
   return true;
 }
 
-// single unit, rounded down: "45s", "12m", "3h"
+/// Formats seconds in one unit, rounded down where necessary.
 static void formatDuration(char* buf, size_t size, uint32_t seconds) {
   if (seconds < 60) {
     snprintf(buf, size, "%lus", (unsigned long)seconds);
@@ -64,7 +63,7 @@ static void formatDuration(char* buf, size_t size, uint32_t seconds) {
   }
 }
 
-// "<n>[s|m|h|d]", seconds by default
+/// Parses a duration in seconds with an optional s, m, h or d suffix.
 static bool parseDuration(const char* text, uint32_t& seconds) {
   char* end;
   unsigned long value = strtoul(text, &end, 10);
@@ -135,11 +134,11 @@ bool CommonGpsPrefs::handleCommand(const char* command, SensorManager& sensors, 
       char pos[40];
       snprintf(pos, sizeof(pos), "%.6f, %.6f", latitude / 1e6, longitude / 1e6);
       if (location->isValid()) {
-        snprintf(reply, 160, "> Fix (%d sat): %s", location->satellitesCount(), pos);
+        snprintf(reply, 160, "> Fix (%ld sat): %s", location->satellitesCount(), pos);
       } else {
         char age[12];
         formatDuration(age, sizeof(age), location->getLastFixAge());
-        snprintf(reply, 160, "> Fix %s ago (%d sat)%s%s: %s", age, location->satellitesCount(),acq[0] ? ", " : "", acq, pos);
+        snprintf(reply, 160, "> Fix %s ago (%ld sat)%s%s: %s", age, location->satellitesCount(),acq[0] ? ", " : "", acq, pos);
       }
     }
     return true;

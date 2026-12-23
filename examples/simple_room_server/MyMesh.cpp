@@ -26,6 +26,7 @@
 
 #define LAZY_CONTACTS_WRITE_DELAY    5000
 
+/// Binary status counters returned to room clients.
 struct ServerStats {
   uint16_t batt_milli_volts;
   uint16_t curr_tx_queue_len;
@@ -79,7 +80,7 @@ void MyMesh::storePost(const mesh::Identity &author, const char *postData) {
     }
   }
   posts[idx].post_timestamp = timestamp;
-  posts[idx].readyAt = futureMillis(POST_SYNC_DELAY_SECS * 1000);
+  posts[idx].readyAt = arduinoUptimeMillis() + POST_SYNC_DELAY_SECS * 1000;
   MESH_DEBUG_PRINTLN("room.post: storePost idx=%d text=%s", idx, posts[idx].text);
   MESH_DEBUG_PRINTLN("room.post: timestamp=%u", posts[idx].post_timestamp);
   next_post_idx = (next_post_idx + 1) % MAX_UNSYNCED_POSTS;
@@ -518,7 +519,7 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
             temp[5] = 0; // no reply
           } else {
             handleCommand(sender_timestamp, (char *)&data[5], (char *)&temp[5]);
-            temp[4] = (TXT_TYPE_CLI_DATA << 2); // attempt and flags,  (NOTE: legacy was: TXT_TYPE_PLAIN)
+            temp[4] = (TXT_TYPE_CLI_DATA << 2);
           }
           send_ack = false;
         } else {
@@ -556,7 +557,7 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
       int text_len = strlen((char *)&temp[5]);
       if (text_len > 0) {
         if (now == sender_timestamp) {
-          // WORKAROUND: the two timestamps need to be different, in the CLI view
+          // Keep reply timestamps distinct so clients identify each response.
           now++;
         }
         memcpy(temp, &now, 4); // mostly an extra blob to help make packet_hash unique
@@ -564,7 +565,6 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
 
         // calc expected ACK reply
         // mesh::Utils::sha256((uint8_t *)&expected_ack_crc, 4, temp, 5 + text_len, self_id.pub_key,
-        // PUB_KEY_SIZE);
 
         auto reply = createDatagram(PAYLOAD_TYPE_TXT_MSG, client->id, secret, temp, 5 + text_len);
         if (reply) {
@@ -704,7 +704,7 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   _prefs.flood_max_unscoped = 64;
   _prefs.flood_max_advert = 8;
   _prefs.interference_threshold = 0; // disabled
-  _prefs.cad_enabled = 0;            // hardware CAD before TX (off by default; 'set cad on')
+  _prefs.cad_enabled = 0;            // Hardware CAD before TX starts off.
 
   // GPS defaults
   _prefs.gps_enabled = 0;
@@ -715,7 +715,7 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
 #ifdef SX126X_RX_BOOSTED_GAIN
   _prefs.rx_boosted_gain = SX126X_RX_BOOSTED_GAIN;
 #else
-  _prefs.rx_boosted_gain = 1; // enabled by default;
+  _prefs.rx_boosted_gain = 1; // This role defaults to boosted RX gain.
 #endif
 #endif
   _prefs.radio_fem_rxgain = 1;
@@ -1041,9 +1041,10 @@ void MyMesh::loop() {
     if (client->extra.room.pending_ack == 0 && client->last_activity != 0 &&
         client->extra.room.push_failures < 3) { // not already waiting for ACK, AND not evicted, AND retries not max
       MESH_DEBUG_PRINTLN("loop - checking for client %02X", (uint32_t)client->id.pub_key[0]);
+      const uint64_t uptime = arduinoUptimeMillis();
       for (int k = 0, idx = next_post_idx; k < MAX_UNSYNCED_POSTS; k++) {
         auto p = &posts[idx];
-        if (millisHasNowPassed(p->readyAt) &&
+        if (uptime >= p->readyAt &&
             p->post_timestamp > client->extra.room.sync_since // is new post for this Client?
             && !p->author.matches(client->id)) {   // don't push posts to the author
           // push this post to Client, then wait for ACK

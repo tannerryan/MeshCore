@@ -7,24 +7,29 @@
 
 namespace mesh {
 
+/// Initialize a synthetic public identity.
 Identity::Identity() {
   memset(pub_key, 0, sizeof(pub_key));
 }
 
+/// Fail the test if contact lookup attempts signature verification.
 bool Identity::verify(const uint8_t*, const uint8_t*, int) const {
   ADD_FAILURE() << "Contact lookup must not verify a signature";
   return false;
 }
 
+/// Initialize a synthetic key pair.
 LocalIdentity::LocalIdentity() : Identity() {
   memset(prv_key, 0, sizeof(prv_key));
 }
 
+/// Fail the test if contact lookup attempts signing.
 void LocalIdentity::sign(uint8_t* sig, const uint8_t*, int) const {
   ADD_FAILURE() << "Contact lookup must not sign data";
   memset(sig, 0, SIGNATURE_SIZE);
 }
 
+/// Fail the test if contact lookup attempts key exchange.
 void LocalIdentity::calcSharedSecret(uint8_t* secret, const uint8_t*) const {
   ADD_FAILURE() << "Contact lookup must not perform a key exchange";
   memset(secret, 0, PUB_KEY_SIZE);
@@ -34,78 +39,126 @@ void LocalIdentity::calcSharedSecret(uint8_t* secret, const uint8_t*) const {
 
 namespace {
 
+/// Inert radio double for contact lookup tests.
 class DummyRadio : public mesh::Radio {
 public:
+  /// Report no inbound frame in this contact lookup fixture.
   int recvRaw(uint8_t*, int) override { return 0; }
+  /// Return estimated airtime for the requested length.
   uint32_t getEstAirtimeFor(int) override { return 10; }
+  /// Compute the fixture packet score.
   float packetScore(float, int) override { return 1.0f; }
+  /// Accept sends without radio output in this inert fixture.
   bool startSendRaw(const uint8_t*, int) override { return true; }
+  /// Report whether the simulated send completed.
   bool isSendComplete() override { return true; }
+  /// Ignore send completion in this inert fixture.
   void onSendFinished() override {}
+  /// Return the configured radio receive mode.
   bool isInRecvMode() const override { return true; }
 };
 
+/// Fixed millisecond clock for contact lookup tests.
 class DummyMillisecondClock : public mesh::MillisecondClock {
 public:
+  /// Return the fixture monotonic clock in milliseconds.
   unsigned long getMillis() override { return 1000; }
 };
 
+/// Fixed-byte random source for contact lookup tests.
 class DummyRNG : public mesh::RNG {
 public:
+  /// Fill the test buffer with deterministic random bytes.
   void random(uint8_t* dest, size_t len) override { memset(dest, 0x42, len); }
 };
 
+/// Mutable mesh clock for contact sync tests.
 class DummyRTCClock : public mesh::RTCClock {
   uint32_t _now = 1700000000;
 public:
+  /// Return the synthetic mesh clock in seconds.
   uint32_t getCurrentTime() override { return _now; }
+  /// Set the synthetic mesh clock in seconds.
   void setCurrentTime(uint32_t time) override { _now = time; }
 };
 
+/// Inert packet queues for contact lookup tests.
 class DummyPacketManager : public mesh::PacketManager {
 public:
+  /// Return no packet allocation in this contact lookup fixture.
   mesh::Packet* allocNew() override { return nullptr; }
+  /// Ignore packet release in this contact lookup fixture.
   void free(mesh::Packet*) override {}
+  /// Ignore outbound packets in this contact lookup fixture.
   void queueOutbound(mesh::Packet*, uint8_t, uint32_t) override {}
-  mesh::Packet* getNextOutbound(uint32_t) override { return nullptr; }
+  /// Return no queued outbound packets in this fixture.
+  mesh::Packet* getNextOutbound(uint32_t, uint8_t* = nullptr) override { return nullptr; }
+  /// Return zero packets for the requested outbound priority.
   int getOutboundCount(uint32_t) const override { return 0; }
+  /// Return zero queued outbound packets.
   int getOutboundTotal() const override { return 0; }
+  /// Return the fixture free packet count.
   int getFreeCount() const override { return 16; }
+  /// Return no outbound packet at this index.
   mesh::Packet* getOutboundByIdx(int) override { return nullptr; }
+  /// Return no removed outbound packet in this fixture.
   mesh::Packet* removeOutboundByIdx(int) override { return nullptr; }
+  /// Ignore delayed replies in this contact lookup fixture.
   void inhibitDelayedReplies() override {}
+  /// Ignore inbound queueing in this contact lookup fixture.
   void queueInbound(mesh::Packet*, uint32_t) override {}
+  /// Return no queued inbound packet in this fixture.
   mesh::Packet* getNextInbound(uint32_t) override { return nullptr; }
 };
 
+/// Inert duplicate table for contact lookup tests.
 class DummyMeshTables : public mesh::MeshTables {
 public:
+  /// Report that no packet has been seen in this fixture.
   bool wasSeen(const mesh::Packet*) override { return false; }
+  /// Ignore duplicate tracking in this fixture.
   void markSeen(const mesh::Packet*) override {}
+  /// Ignore duplicate-table clearing in this inert fixture.
   void clear(const mesh::Packet*) override {}
 };
 
+/// Chat mesh double that counts heard contacts and sync advances.
 class TestChatMesh : public BaseChatMesh {
 public:
+  /// Bind the inert radio, clock and packet doubles.
   TestChatMesh(mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng,
                mesh::RTCClock& rtc, mesh::PacketManager& mgr, mesh::MeshTables& tables)
       : BaseChatMesh(radio, ms, rng, rtc, mgr, tables) {}
 
+  /// Ignore discovery events in this contact lookup fixture.
   void onDiscoveredContact(ContactInfo&, bool, uint8_t, const uint8_t*) override {}
+  /// Return no matching contact for an ACK in this fixture.
   ContactInfo* processAck(const uint8_t*) override { return nullptr; }
+  /// Ignore path events in this contact lookup fixture.
   void onContactPathUpdated(const ContactInfo&) override {}
+  /// Ignore message events in this contact lookup fixture.
   void onMessageRecv(const ContactInfo&, mesh::Packet*, uint32_t, const char*) override {}
+  /// Ignore command data in this contact lookup fixture.
   void onCommandDataRecv(const ContactInfo&, mesh::Packet*, uint32_t, const char*) override {}
+  /// Ignore remote CLI commands in this contact lookup fixture.
   void onCLICommandRecv(const ContactInfo&, mesh::Packet*, uint32_t, const char*, char*) override {}
+  /// Ignore signed messages in this contact lookup fixture.
   void onSignedMessageRecv(const ContactInfo&, mesh::Packet*, uint32_t, const uint8_t*, const char*) override {}
+  /// Ignore channel messages in this contact lookup fixture.
   void onChannelMessageRecv(const mesh::GroupChannel&, mesh::Packet*, uint32_t, const char*) override {}
+  /// Return no reply for contact requests in this fixture.
   uint8_t onContactRequest(const ContactInfo&, uint32_t, const uint8_t*, uint8_t, uint8_t*) override { return 0; }
+  /// Ignore contact responses in this fixture.
   void onContactResponse(const ContactInfo&, const uint8_t*, uint8_t) override {}
+  /// Return the fixed fixture flood timeout in milliseconds.
   uint32_t calcFloodTimeoutMillisFor(uint32_t) const override { return 1000; }
+  /// Return the fixed fixture direct timeout in milliseconds.
   uint32_t calcDirectTimeoutMillisFor(uint32_t, uint8_t) const override { return 1000; }
+  /// Ignore send timeouts in this contact lookup fixture.
   void onSendTimeout() override {}
 
   int heard = 0, advanced = 0;
+  /// Count heard contacts and sync advances in this fixture.
   void onContactHeard(const ContactInfo&, bool syncChanged) override {
     ++heard;
     if (syncChanged) ++advanced;
@@ -115,6 +168,7 @@ public:
   using BaseChatMesh::searchPeersByHash;
 };
 
+/// Contact lookup fixture with inert radio, clocks and tables.
 struct MeshFixture {
   DummyRadio radio;
   DummyMillisecondClock ms;
@@ -127,6 +181,7 @@ struct MeshFixture {
 
 }  // namespace
 
+/// Verify contact sync only new room posts advance the cursor.
 TEST(ContactSync, OnlyNewRoomPostsAdvanceTheCursor) {
   MeshFixture fx;
   ContactInfo room{};
@@ -153,6 +208,7 @@ TEST(ContactSync, OnlyNewRoomPostsAdvanceTheCursor) {
   }
 }
 
+/// Verify empty contact slots unconfigured slots do not match lookups.
 TEST(EmptyContactSlots, UnconfiguredSlotsDoNotMatchLookups) {
   MeshFixture fx;
   const uint8_t unconfigured_key[PUB_KEY_SIZE] = {};
@@ -161,6 +217,7 @@ TEST(EmptyContactSlots, UnconfiguredSlotsDoNotMatchLookups) {
   EXPECT_EQ(nullptr, fx.chat.searchContactsByPrefix(""));
 }
 
+/// Verify empty contact slots search peers by hash skips empty anon slots and finds real zero prefix peer.
 TEST(EmptyContactSlots, SearchPeersByHashSkipsEmptyAnonSlotsAndFindsRealZeroPrefixPeer) {
   MeshFixture fx;
   const uint8_t zero_hash = 0x00;
@@ -195,6 +252,7 @@ TEST(EmptyContactSlots, SearchPeersByHashSkipsEmptyAnonSlotsAndFindsRealZeroPref
   EXPECT_STREQ("Alice", by_name->name);
 }
 
+/// Verify empty contact slots populated transient anon slot still matches even when lastmod is zero.
 TEST(EmptyContactSlots, PopulatedTransientAnonSlotStillMatchesEvenWhenLastmodIsZero) {
   MeshFixture fx;
   const uint8_t zero_hash = 0x00;
@@ -211,6 +269,7 @@ TEST(EmptyContactSlots, PopulatedTransientAnonSlotStillMatchesEvenWhenLastmodIsZ
   EXPECT_NE(nullptr, fx.chat.lookupContactByPubKey(anon.id.pub_key, PUB_KEY_SIZE));
 }
 
+/// Verify empty contact slots reset removes populated transient and permanent contacts.
 TEST(EmptyContactSlots, ResetRemovesPopulatedTransientAndPermanentContacts) {
   MeshFixture fx;
   ContactInfo transient{};
@@ -232,11 +291,13 @@ TEST(EmptyContactSlots, ResetRemovesPopulatedTransientAndPermanentContacts) {
   EXPECT_EQ(nullptr, fx.chat.searchContactsByPrefix("Ali"));
 }
 
+/// Run this host test suite and return its result.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
 
+/// Verify empty contact slots deletion preserves next unsent contact.
 TEST(EmptyContactSlots, DeletionPreservesNextUnsentContact) {
   MeshFixture fx;
   for (uint8_t id = 1; id <= 5; ++id) {

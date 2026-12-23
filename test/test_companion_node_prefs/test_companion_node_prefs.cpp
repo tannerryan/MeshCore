@@ -9,21 +9,28 @@
 
 namespace {
 
+/// Synthetic replay stream used by the companion node prefs test.
 class ReplayStream : public Stream {
   std::string text;
   size_t pos = 0;
 
 public:
+  /// Initialize the input stream from fixture text.
   explicit ReplayStream(std::string input) : text(std::move(input)) { }
 
+  /// Return unread bytes from the simulated input stream.
   int available() override { return static_cast<int>(text.size() - pos); }
+  /// Read one byte from the simulated input stream.
   int read() override { return pos < text.size() ? static_cast<unsigned char>(text[pos++]) : -1; }
+  /// Inspect the next simulated input byte without consuming it.
   int peek() override { return pos < text.size() ? static_cast<unsigned char>(text[pos]) : -1; }
 };
 
+/// Synthetic capture stream used by the companion node prefs test.
 class CaptureStream : public Stream {
   std::string _text;
 
+  /// Append a numeric value to captured output.
   template<class T>
   size_t emit(T value) {
     const std::string number = std::to_string(value);
@@ -32,23 +39,33 @@ class CaptureStream : public Stream {
   }
 
 public:
+  /// Write bytes to the simulated output stream.
   size_t write(uint8_t value) override {
     _text.push_back(static_cast<char>(value));
     return 1;
   }
 
+  /// Write bytes to the simulated output stream.
   size_t write(const uint8_t* buffer, size_t size) override {
     _text.append(reinterpret_cast<const char*>(buffer), size);
     return size;
   }
 
+  /// Format a value into the simulated output stream.
   size_t print(unsigned char value, int = DEC) override { return emit(value); }
+  /// Format a value into the simulated output stream.
   size_t print(int value, int = DEC) override { return emit(value); }
+  /// Format a value into the simulated output stream.
   size_t print(unsigned int value, int = DEC) override { return emit(value); }
+  /// Format a value into the simulated output stream.
   size_t print(long value, int = DEC) override { return emit(value); }
+  /// Format a value into the simulated output stream.
   size_t print(unsigned long value, int = DEC) override { return emit(value); }
+  /// Format a value into the simulated output stream.
   size_t print(long long value, int = DEC) override { return emit(value); }
+  /// Format a value into the simulated output stream.
   size_t print(unsigned long long value, int = DEC) override { return emit(value); }
+  /// Format a value into the simulated output stream.
   size_t print(double value, int precision = 2) override {
     char number[64];
     int length = snprintf(number, sizeof(number), "%.*f", precision, value);
@@ -57,11 +74,23 @@ public:
     return length;
   }
 
+  /// Return captured text from the fixture stream.
   const std::string& text() const { return _text; }
 };
 
 } // namespace
 
+/// Keep the saved gain preference when the hardware rejects a requested change.
+TEST(CompanionNodePrefs, RejectedGainDoesNotChangePreference) {
+  NodePrefs prefs;
+  char reply[64]{};
+  prefs.rx_boosted_gain = 0;
+  ASSERT_TRUE(prefs.getRadioPrefs()->handleCommand("set radio.rxgain on", 0, reply));
+  EXPECT_STREQ(reply, "Error: unsupported");
+  EXPECT_EQ(prefs.rx_boosted_gain, 0);
+}
+
+/// Verify companion node prefs two byte default preserves explicit widths.
 TEST(CompanionNodePrefs, TwoByteDefaultPreservesExplicitWidths) {
   for (uint8_t mode : {0, 1, 2}) {
     NodePrefs saved;
@@ -76,6 +105,7 @@ TEST(CompanionNodePrefs, TwoByteDefaultPreservesExplicitWidths) {
   }
 }
 
+/// Verify companion node prefs RX gain settings round trip independently.
 TEST(CompanionNodePrefs, RxGainSettingsRoundTripIndependently) {
   for (int enabled = 0; enabled < 2; ++enabled) {
     NodePrefs saved;
@@ -99,6 +129,7 @@ TEST(CompanionNodePrefs, RxGainSettingsRoundTripIndependently) {
   }
 }
 
+/// Verify companion node prefs setup radio commands reject invalid profiles.
 TEST(CompanionNodePrefs, SetupRadioCommandsRejectInvalidProfiles) {
   NodePrefs p;
   char reply[80];
@@ -115,6 +146,7 @@ TEST(CompanionNodePrefs, SetupRadioCommandsRejectInvalidProfiles) {
   EXPECT_EQ(p.sf, 10);
 }
 
+/// Verify companion node prefs radio GPS and repeater settings survive reload.
 TEST(CompanionNodePrefs, RadioGpsAndRepeaterSettingsSurviveReload) {
   NodePrefs saved;
   strcpy(saved.node_name, "Companion 1");
@@ -137,6 +169,7 @@ TEST(CompanionNodePrefs, RadioGpsAndRepeaterSettingsSurviveReload) {
   EXPECT_TRUE(loaded.isRepeatEn());
 }
 
+/// Run this host test suite and return its result.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

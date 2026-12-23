@@ -1,50 +1,98 @@
 # Set up a ThinkNode M7 receive-only observer
 
-Use `ThinkNode_M7_observer`. Only local builds are available. [Build and verify this target](../CONTRIBUTING.md#prepare-the-build-tools). Choose `out/ThinkNode_M7_observer/ThinkNode_M7_observer-<tag>-<sha8>-merged.bin` for a clean install. For a [compatible update](installation.md#m7-application-update), use the application `.bin` without `-merged`.
+Build `ThinkNode_M7_observer` with the
+[local build instructions](../CONTRIBUTING.md#prepare-the-build-tools). For a
+clean install, choose
+`out/ThinkNode_M7_observer/ThinkNode_M7_observer-<tag>-<sha8>-merged.bin`.
+For a [compatible update](installation.md#m7-application-update), use the
+application `.bin` without `-merged`.
+For a used or unknown device, choose the [installation path](installation.md)
+before flashing.
 
-## Flash the observer
+## Flash and tune the observer
 
-1. Open [MeshCore Flasher](https://flasher.meshcore.io/) in desktop Chrome or Edge. Choose **Custom Firmware**.
-2. **Erasing destroys the identity, firmware and credentials.** Back up your identity separately from settings. [Check the install and erase choices](installation.md) before proceeding.
-3. Attach the band antenna to **LoRa** and the wireless antenna to **WLAN/BT** before power. Use a data cable on **USB-5V (Console)**.
-4. Select the merged file for a clean installation. Recheck **Erase device** is checked. Click **Flash!**, select the M7 and wait for **Flashing complete!**. Click **Close**. Choose **Console** and open the application port.
-5. Connect Ethernet with DHCP, DNS and NTP. Follow the [fresh observer example](#fresh-receive-only-observer) below, substituting your radio settings and broker outside Austin.
+1. Attach a matching antenna to **LoRa** and the wireless antenna to
+   **WLAN/BT** before power. Connect a data cable to **USB-5V (Console)**.
+2. In [MeshCore Flasher](https://flasher.meshcore.io/), choose **Custom
+   Firmware**. For a clean install select the merged file and recheck **Erase
+   device** is on. **Erasing removes identity, settings and credentials.**
+   Back up your identity before erasing or resetting your device.
+3. Click **Flash!**, select the M7 and wait for **Flashing complete!**. Open
+   **Console** on the application port.
 
-## Reporting and privacy
+Use the setup below or the optional MeshTexas example after flashing.
 
-MQTT starts off on the [M7 repeater](thinknode_m7.md#optional-mqtt-on-the-same-firmware), room server and receive-only observer. It cannot authorize LoRa or inject broker traffic into the mesh.
-
-**Check the destination first.** Ordinary packet reports include the full frame in hex even with separate raw reports off. Reports identify your node. Snapshots can expose scope names. Read the [TLS warning](../SECURITY.md#m7-network-firmware).
-
-## Connect a broker
-
-1. Apply the [radio profile](radio_presets.md), reboot and verify it with `get radio` first. Connect Ethernet with DHCP, DNS and NTP. Set mesh time separately.
-2. Disconnect Repeater Setup. Choose **Console** on the [flasher](https://flasher.meshcore.io/) and select the USB application port.
-3. Run `get mqtt.presets`. Ask the operator for a TLS preset, region code and credentials.
-4. Enter `set mqtt.iata <code>`, `set mqtt1.preset <name>` and any required credentials. The region selects topics only.
-5. Check each reply for `OK`. Use `mqtt discard` to cancel or `mqtt save` to store changes in NVS and apply them immediately. Expect `Saved and applied`. [Check the connection](#check-the-connection).
-
-## Austin, TX
-
-Optional on the ThinkNode M7. The [MeshTexas guide](https://meshtexas.org/connect/?region=AUS#observer) lists `AUS`. The `meshtexas` preset uses `wss://mqtt.meshtexas.org:443/mqtt` with certificate and hostname checks. The radio signs its login for `mqtt.meshtexas.org`. No account, password or manual enrollment is listed for Austin.
-
-Connect Ethernet with DHCP, DNS and NTP. Use the [web flasher](https://flasher.meshcore.io/) USB Serial Console. Enter one line at a time. **Pause after the first `clock`.** Confirm the role, `meshtexas` in the presets, no unsaved changes and `mqtt1 preset=none state=off`. If occupied, replace `mqtt1` throughout with an unused slot from 1 to 6. The region applies only to that slot. Stop on errors.
-
-### Working repeater
-
-Keep the existing firmware and radio settings. Check forwarding first. `mqtt save` enables reporting immediately without a reboot.
+The observer never transmits on LoRa. Its default radio profile is 869.618 MHz,
+62.5 kHz, SF8 and CR5. Check the role, identity and applied profile.
 
 ```text
 get role
 get public.key
-get mqtt.status
+get radio
+get lora.tx
+stats-packets
+```
+
+If your mesh uses another profile, replace the four radio values and restart.
+
+```text
+set radio <MHz>,<kHz>,<SF>,<CR>
+reboot
+```
+
+Reconnect and run `get radio` and `stats-packets` again. Check that `recv`
+rises during known nearby traffic before enabling reporting. A broker
+connection alone cannot confirm RF reception.
+
+## Reporting and privacy
+
+MQTT starts off on the observer, M7 repeater and M7 room server. It cannot
+inject broker traffic into the mesh or authorize LoRa transmission. Packet
+reports include the full received frame in hex even when separate raw reports
+are off. Reports identify your device and may expose scope names. Check the
+[MQTT security guidance](../SECURITY.md#mqtt-security) before choosing a broker.
+
+## Connect a broker
+
+Keep the working radio profile on a repeater or room. Verify local reception
+on an observer. Connect Ethernet with DHCP, DNS and network time. Mesh time is
+separate. Disconnect Repeater Setup and use the flasher's USB **Console**.
+
+Choose a TLS preset from `get mqtt.presets` and a region code. Replace both
+values below. Slots 1 through 6 are configurable and start off. Use an unused
+slot if slot 1 is already configured, replacing `1` in every command below.
+
+```text
 get mqtt.presets
+get mqtt.status
+set mqtt1.preset <TLS-preset>
+set mqtt1.iata <REGION>
+mqtt save
+get mqtt.status
+get mqtt1.diag
 clock
 ```
 
-After the slot check, apply the following.
+Expect `Saved and applied`, then `state=connected` and `time=synced`. A region
+selects topics without changing the radio profile. Check
+[reception and delivery](#check-the-connection) separately.
+
+## Optional MeshTexas AUS example
+
+[MeshTexas configuration](https://meshtexas.org/connect/?region=AUS#observer)
+uses the `meshtexas` preset and `AUS` region. The preset connects over TLS to
+`wss://mqtt.meshtexas.org:443/mqtt` and signs in with the device identity. Use
+an unused slot if slot 1 is occupied, replacing `1` in every broker command.
+
+### Working repeater
+
+Keep the existing firmware, radio settings and forwarding choice. Over USB,
+check the role and slot before saving.
 
 ```text
+get role
+get radio
+get mqtt.status
 set mqtt1.preset meshtexas
 set mqtt1.iata AUS
 mqtt save
@@ -55,25 +103,20 @@ clock
 
 ### Fresh receive-only observer
 
-Use a 915 MHz LoRa antenna. Check for `observer` on the USB Serial Console. This role is permanently receive-only. The [Austin Mesh profile](https://www.austinmesh.org/join/meshcore-setup/) uses 910.525 MHz, 62.5 kHz, SF7 and CR5. Choose a public name. The default is 869.618 MHz, 62.5 kHz, SF8 and CR5. The name starts as `ThinkNode M7 Observer`. All reporting slots start off.
+This optional example uses the
+[Austin Mesh profile](https://www.austinmesh.org/join/meshcore-setup/):
+910.525 MHz, 62.5 kHz, SF7 and CR5. Use a 915 MHz LoRa antenna. Over USB, apply
+the profile, then restart.
 
 ```text
 get role
 get public.key
-get mqtt.status
-get mqtt.presets
-clock
-```
-
-After the slot check, set the radio first.
-
-```text
 set name AustinObserver
 set radio 910.525,62.5,7,5
 reboot
 ```
 
-Reconnect after reboot.
+Reconnect and check the applied radio and local reception before reporting.
 
 ```text
 get role
@@ -81,7 +124,7 @@ get radio
 stats-packets
 ```
 
-Verify `observer` and the Austin profile before enabling MQTT. The frequency can read back as `910.5250244`. Record `recv`. Repeat `stats-packets` after known nearby traffic and check that `recv` rises. If it stays flat, check the port, antenna and profile. Enable reporting only after verifying local reception. Expect `Saved and applied`.
+Once `recv` rises during known local traffic, enable the broker slot.
 
 ```text
 set mqtt1.preset meshtexas
@@ -92,93 +135,116 @@ get mqtt1.diag
 clock
 ```
 
-### Optional Wi-Fi fallback
-
-Replace both values locally. These settings affect all slots. Ethernet takes priority.
-
-```text
-set mqtt.wifi.ssid YourNetwork
-set mqtt.wifi.password YourPassphrase
-mqtt save
-get mqtt.status
-get mqtt1.diag
-clock
-```
-
-### Verify reports
-
-Check `stats-packets` for a rising local `recv` count as new traffic arrives. Use `get radio.health` to check the [age of the last valid RF read](cli_commands.md#diagnostics-and-recovery). MQTT connectivity alone does not confirm radio reception. Status reports the applied profile. Packet reports use the radio settings at reception, including for packets queued before a retune.
-
-After `Saved and applied`, allow time to connect. Repeat the final three lines after a restart or new local traffic. Look for `link=ethernet` or `link=wifi`, `time=synced`, `preset=meshtexas state=connected` and a rising `published` count. `clock` shows separate mesh time.
-
-In [MeshTexas Analyzer](https://analyzer.meshtexas.org/#/observers), filter for Austin. Open your observer and match its ID to `get public.key`. Check **Last Packet Observation** and **Recent Packets** for traffic you recognize. Local counters alone cannot confirm receipt.
+The [MeshTexas observer page](https://analyzer.meshtexas.org/#/observers)
+can show reports for the full `get public.key` value. Local `published` counts
+only reports accepted for sending.
 
 ## Broker settings
 
-Replace `N` with 1 through 6. Each slot starts off. Memory and certificates limit simultaneous TLS connections. Regions, owner details, network names, credentials and overrides start empty. A preset change clears the endpoint, topic and login. Recheck retained region, filters, report switches and neighbors when reusing a slot.
+Each slot starts with `preset=none`. Credentials, region overrides, owner
+information and Wi-Fi fallback start empty. Changing a preset clears the
+previous endpoint and login fields. Use `mqtt discard` to cancel unsaved
+changes.
 
 | USB command | Use |
 | --- | --- |
 | `set mqttN.preset <name>` | Select a preset, `custom` or `none`. |
-| `set mqttN.iata <code>` | Override the shared region. Omit to inherit. Both codes allow up to 12 letters, digits, underscores or hyphens and store uppercase. |
-| `set mqttN.server <URI>` | Set the custom endpoint first, up to 114 bytes. Use `mqtts://` or `wss://` with any required path. A change clears audience, username, password and token. |
-| `set mqttN.audience <value>` | Sign in with the radio identity on custom TLS. Up to 95 bytes. Changes clear username and password. |
-| `set mqttN.username <value>`, `set mqttN.password <value>` | Up to 67 and 96 bytes for password login, including `inwmesh` and `marwoj`. |
-| `set mqttN.token <value>` | MeshRank requires a token, up to 96 bytes. It appears in topic names. |
-| `set mqtt.owner <public-key>`, `set mqtt.email <value>` | Optional owner key (64 hex digits) and email (up to 64 bytes) for signed login. |
+| `set mqtt.iata <code>` | Set the shared region, initially empty. |
+| `set mqttN.iata <code>` | Override the shared region for this slot. Up to 12 letters, digits, underscores or hyphens. |
+| `set mqttN.server <URI>` | Set a custom `mqtts://` or `wss://` endpoint, up to 114 bytes. Changing it clears login fields. |
+| `set mqttN.audience <value>` | Set a custom TLS signed-login audience, up to 95 bytes. |
+| `set mqttN.username <value>` | Set a username, up to 67 bytes. |
+| `set mqttN.password <value>` | Set a password, up to 96 bytes. |
+| `set mqttN.token <value>` | Set a MeshRank token, up to 96 bytes. It appears in topics. |
+| `set mqtt.owner <public-key>` | Optional 64-digit hex owner key for signed login. |
+| `set mqtt.email <value>` | Optional owner email, up to 64 bytes. |
 
-The 40 TLS presets check the hostname, certificate dates and trust chain. Most use signed login, including `analyzer-us`, `analyzer-eu` and `meshmapper`.
-
-**Plaintext exposes traffic and credentials.** Selecting `mqtt://`, `ws://` or a plaintext preset opts in. The presets are `tennmesh`, `nashmesh` and `ctmesh` (username and password), `eastidahomesh` (anonymous) and `mesh-chaun14` (public key and slot password). Signed login requires TLS.
+The 40 TLS presets verify certificate dates, hostname and trust chain.
+**Plaintext exposes traffic and credentials.** The five plaintext presets are
+`tennmesh`, `nashmesh`, `ctmesh`, `eastidahomesh` and `mesh-chaun14`. Choosing
+one, or a custom `mqtt://` or `ws://` endpoint, is an explicit opt-in.
 
 ## Reports and payloads
 
 | USB command | Default and choices |
 | --- | --- |
-| `set mqttN.filter <types>` | `all`. Use `none` or comma-separated [payload numbers](packet_format.md) from 0 to 15 or names such as `advert,ack,grp_txt`. |
-| `set mqttN.rx on`, `set mqttN.tx off` | Received packets on, local transmissions off. |
-| `set mqttN.packets on`, `set mqttN.raw off` | Packet reports on, separate raw reports off. MeshRank disallows raw reports. |
-| `set mqttN.topic <pattern>` | Custom only, up to 95 bytes. Use `{iata}`, `{device}`, `{token}` and `{type}`. Omit to reset. |
-| `set mqtt.origin <name>` | Node name at boot. Override up to 31 bytes. |
+| `set mqttN.filter <types>` | `all`. Use `none`, payload numbers 0 to 15 or names such as `advert,ack,grp_txt`. |
+| `set mqttN.rx on`, `set mqttN.tx off` | Received reports on. Local TX reports off. |
+| `set mqttN.packets on`, `set mqttN.raw off` | Packet reports on. Separate raw reports off. |
+| `set mqttN.topic <pattern>` | Custom only. Up to 95 bytes. Supports `{iata}`, `{device}`, `{token}` and `{type}`. |
+| `set mqtt.origin <name>` | Node name by default. Override up to 31 bytes. |
 | `set mqtt.interval <minutes>` | Status on connect and every 5 minutes. Range 1 to 60. |
-| `set mqtt.ntp <hostname>` | Primary `pool.ntp.org` (up to 95 bytes), secondary `time.cloudflare.com`. |
-| `set mqtt.neighbors <mode>`, `set mqttN.neighbors <mode>` | Both `auto`. Either `off` overrides `on`. |
+| `set mqtt.ntp <hostname>` | Primary `pool.ntp.org`. Backup `time.cloudflare.com`. |
+| `set mqtt.neighbors <mode>`, `set mqttN.neighbors <mode>` | Both `auto`. Either `off` disables reports. |
 | `set mqtt.neighbors.interval <hours>` | Every 24 hours. Range 12 to 336. |
 
-For status only, set `packets`, `raw` and `neighbors` to `off` for the slot. Topics use `meshcore/<region>/<public-key>/` or `meshrank/uplink/<token>/<public-key>/` followed by `status`, `packets`, `raw` or `neighbors`.
+Topics normally start with `meshcore/<region>/<public-key>/`. Status and the
+offline will use QoS 1. Packet and raw reports use QoS 0. Status, will and
+neighbor snapshots are retained except for custom, MeshRank and `waev` slots.
+Keepalive is 55 seconds, 45 for custom and MeshRank, or 60 for `ctmesh` and
+`mesh-chaun14`.
 
-Every slot reports the full uppercase hex public key as `origin_id`. The MQTT connection ID uses the key prefix and slot number. Renaming the node or updating firmware leaves both IDs unchanged. Status `client_version` and the signed login claim `client` both use `meshcore/<firmware-identifier>`.
-
-- Status and the offline will use QoS 1. Other reports use QoS 0. Status, will and neighbors are retained except on custom, MeshRank and `waev` slots.
-- Keepalive is 55 seconds, 45 for custom and MeshRank, or 60 for `ctmesh` and `mesh-chaun14`.
+The full public key identifies the observer. Each slot has a stable connection
+ID that survives renames and compatible updates. Status `client_version` and
+signed login `client` both use `meshcore/<firmware-identifier>`.
 
 ### Passive neighbors
 
-Automatic snapshots apply to `cascadiamesh`, `chimesh`, `comchan`, `meshat.se`, `meshmapper`, `rflab` and `virginiamesh`. The observer keeps up to 20 directly heard repeaters with verified zero-hop adverts until replaced or restarted.
-
-Use `get mqtt.neighbors` to inspect capture and `mqtt neighbors` to publish a nonempty snapshot. Check local scopes, keys, SNR, ages and truncation. No discovery packets go on air.
+Some presets report directly heard repeater adverts. The observer keeps up to
+20 such neighbors until replaced or restarted. Use `get mqtt.neighbors` to
+inspect them and `mqtt neighbors` to publish a nonempty snapshot. This sends
+no discovery packet over LoRa.
 
 ## Wi-Fi fallback
 
-1. Wi-Fi starts off. Enter `set mqtt.wifi.ssid <name>` (up to 32 bytes), then `set mqtt.wifi.password <passphrase>` (empty or 8 to 64 bytes). Changing the SSID clears the password.
-2. Run `mqtt save`. With an active slot, configured Wi-Fi normally starts after 15 seconds without an Ethernet address. Ethernet takes priority when its address returns. Broker outages alone leave the link unchanged.
+Wi-Fi starts off. Ethernet takes priority. If no Ethernet address appears
+within about 15 seconds, configured Wi-Fi can provide a fallback. Replace the
+values below and save. Changing the SSID clears the old password.
+
+```text
+set mqtt.wifi.ssid <network-name>
+set mqtt.wifi.password <passphrase>
+mqtt save
+get mqtt.status
+```
+
+Use an SSID up to 32 bytes and a password of 8 to 64 bytes, or leave it empty
+for an open network.
 
 ## Check the connection
 
-1. Run `get mqtt.status`, `get mqtt.stats` or `get mqtt1.diag`. Enter `clock` to flush buffered lines. Diagnostics show active settings. The word `unsaved` indicates pending edits.
-2. Verify `link=ethernet` or `link=wifi`, `time=synced` and `state=connected`. Check again after restart.
-3. Confirm fresh status and traffic at the receiver. The `published` counter tracks local acceptance. A connection attempt that times out after 16 seconds counts as one failure.
+Check the broker and local RF separately. `get mqtt.status` and
+`get mqtt1.diag` show the active link, time and broker state. `stats-packets`
+and `get radio.health` show local reception. A rising `published` count means
+reports were accepted locally. Confirm receipt at the broker.
 
 | Symptom | Check |
 | --- | --- |
-| `link=down` | Check cable, DHCP and fallback credentials. Ethernet startup retries every 30 seconds while reporting is enabled. |
-| `time=waiting` | Check DNS and NTP. All slots wait for time sync. |
-| `state=retrying` | Check host, registration, credentials, certificate dates and trust chain. |
-| `state=unavailable` | Check free memory, largest internal block and active slots. |
-| Rising `dropped` | Each slot holds eight captures and drops new arrivals when full. Captures older than 45 seconds expire. Failed reports and setting changes can also cause losses. |
+| `link=down` | Cable, DHCP or fallback credentials. |
+| `time=waiting` | DNS and network time. |
+| `state=retrying` | Endpoint, registration, credentials or TLS trust. |
+| `state=unavailable` | Free memory and active slots. |
+| Rising `dropped` | A slot holds eight captures, drops new arrivals when full and expires them after 45 seconds. |
 
-## Stop reporting
+## Stop one broker
 
-1. Enter `set mqtt1.preset none` for each active slot, changing the number.
-2. To clear fallback credentials, enter `set mqtt.wifi.ssid` and `set mqtt.wifi.password` without values.
-3. Run `mqtt save`. Check every slot shows `state=off`. Reporting and Wi-Fi stop. Ethernet and some memory stay allocated until restart. Active reporting prevents repeater light sleep.
+Disable a slot without changing other slots or shared Wi-Fi credentials.
+Substitute the slot number for `1`.
+
+```text
+set mqtt1.preset none
+mqtt save
+get mqtt.status
+```
+
+Check `state=off`. Reporting stops without a reboot. Active reporting prevents
+repeater light sleep.
+
+To remove shared Wi-Fi credentials after all slots stop using fallback, enter
+the following separately.
+
+```text
+set mqtt.wifi.ssid
+set mqtt.wifi.password
+mqtt save
+```

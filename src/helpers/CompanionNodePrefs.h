@@ -12,7 +12,8 @@
 #define ADVERT_LOC_NONE       0
 #define ADVERT_LOC_SHARE      1
 
-class NodePrefs : public ConfigSerializer {  // persisted to file
+/// Serialized settings for companion roles.
+class NodePrefs : public ConfigSerializer {
 public:
   float airtime_factor = 0;
   char node_name[32];
@@ -94,9 +95,11 @@ public:
 #endif
 
 private:
+  /// Radio settings view backed by the parent preference fields.
   class RadioPrefs : public CommonRadioPrefs {
     NodePrefs* _parent;
   protected:
+    /// Bind radio fields to their serialized keys.
     void structure() override {
       def("freq", _parent->freq, 6);
       def("bw", _parent->bw, 6);
@@ -117,49 +120,85 @@ private:
       def("multi_ack", _parent->multi_acks);
     }
   public:
+    /// Borrow the parent settings object.
     RadioPrefs(NodePrefs* parent) : _parent(parent) { }
 
-    // CommonRadioPrefs interface
+    /// Return saved frequency in MHz.
     float getFreq() const override { return _parent->freq; }
+    /// Set saved frequency in MHz and mark it dirty.
     void setFreq(float f) override { _parent->freq = f; markDirty(); }
+    /// Return saved bandwidth in kHz.
     float getBandwidth() const override { return _parent->bw; }
+    /// Set saved bandwidth in kHz and mark it dirty.
     void setBandwidth(float bw) override { _parent->bw = bw; markDirty(); }
+    /// Return saved spreading factor.
     uint8_t getSpreadFactor() const override { return _parent->sf; }
+    /// Set saved spreading factor and mark it dirty.
     void setSpreadFactor(uint8_t sf) override { _parent->sf = sf; markDirty(); }
+    /// Return saved coding-rate denominator.
     uint8_t getCodingRate() const override { return _parent->cr; }
+    /// Set saved coding-rate denominator and mark it dirty.
     void setCodingRate(uint8_t cr) override { _parent->cr = cr; markDirty(); }
+    /// Return saved dimensionless airtime factor.
     float getAirtimeFactor() const override { return _parent->airtime_factor; }
+    /// Set saved airtime factor and mark it dirty.
     void setAirtimeFactor(float af) override { _parent->airtime_factor = af; markDirty(); }
+    /// Return saved channel-activity detection choice.
     bool isCadEnabled() const override { return _parent->cad_enabled; }
+    /// Set saved channel-activity detection choice.
     void setCadEnabled(bool en) override { _parent->cad_enabled = en; markDirty(); }
+    /// Return saved interference threshold.
     uint8_t getIntThresh() const override { return _parent->interference_threshold; }
+    /// Set saved interference threshold.
     void setIntThresh(uint8_t t) override { _parent->interference_threshold = t; markDirty(); }
+    /// Return saved boosted RX gain choice.
     uint8_t getRxGain() const override { return _parent->rx_boosted_gain; }
+    /// Set saved boosted RX gain choice.
     void setRxGain(uint8_t g) override { _parent->rx_boosted_gain = g; markDirty(); }
+    /// Return saved requested TX power in dBm.
     int8_t getTxPower() const override { return _parent->tx_power_dbm; }
+    /// Set saved requested TX power in dBm.
     void setTxPower(int8_t dbm) override { _parent->tx_power_dbm = dbm; markDirty(); }
+    /// Return saved dimensionless receive-delay base.
     float getRxDelay() const override { return _parent->rx_delay_base; }
+    /// Set saved dimensionless receive-delay base.
     void setRxDelay(float d) override { _parent->rx_delay_base = d; markDirty(); }
+    /// Return AGC reset interval in seconds.
     uint16_t getAgcResetInt() const override { return _parent->agc_reset_interval * 4; }
+    /// Store AGC interval rounded down to four-second steps.
     void setAgcResetInt(uint16_t secs) override { _parent->agc_reset_interval = secs / 4; markDirty(); }
+    /// Return saved path hash width mode.
     uint8_t getHashMode() const override { return _parent->path_hash_mode; }
+    /// Set saved path hash width mode.
     void setHashMode(uint8_t m) override { _parent->path_hash_mode = m; markDirty(); }
+    /// Return saved extra ACK count.
     uint8_t getMultiAcks() const override { return _parent->multi_acks; }
+    /// Set saved extra ACK count.
     void setMultiAcks(uint8_t m) override { _parent->multi_acks = m; markDirty(); }
+    /// Return saved flood delay factor.
     float getFloodTxDelay() const override { return _parent->tx_delay_factor; }
+    /// Set saved flood delay factor.
     void setFloodTxDelay(float d) override { _parent->tx_delay_factor = d; markDirty(); }
+    /// Return saved direct delay factor.
     float getDirectTxDelay() const override { return _parent->direct_tx_delay_factor; }
+    /// Set saved direct delay factor.
     void setDirectTxDelay(float d) override { _parent->direct_tx_delay_factor = d; markDirty(); }
+    /// Return saved front-end RX gain.
     uint8_t getFEMRxGain() const override { return _parent->radio_fem_rxgain; }
+    /// Set saved front-end RX gain.
     void setFEMRxGain(uint8_t g) override { _parent->radio_fem_rxgain = g; markDirty(); }
+    /// Return saved front-end TX gain.
     uint8_t getFEMTxGain() const override { return _parent->radio_fem_txgain; }
+    /// Set saved front-end TX gain.
     void setFEMTxGain(uint8_t g) override { _parent->radio_fem_txgain = g; markDirty(); }
   };
   RadioPrefs radio;
 
+  /// GPS settings view backed by the parent.
   class GPSPrefs : public CommonGpsPrefs {
     NodePrefs* _parent;
   protected:
+    /// Bind GPS fields to their serialized keys.
     void structure() override {
       def("en", _parent->gps_enabled); // boolean
       def("int", _parent->gps_interval);   // interval in seconds
@@ -172,48 +211,59 @@ private:
 #endif
     }
   public:
+    /// Borrow the parent settings object.
     GPSPrefs(NodePrefs* parent) : _parent(parent) { }
+    /// Return saved GPS enable state.
     bool isGpsEnabled() const override { return _parent->gps_enabled; }
+    /// Set saved GPS enable state.
     void setGpsEnabled(bool enabled) override { _parent->gps_enabled = enabled; markDirty(); }
+    /// Return GPS acquisition period in seconds.
     uint32_t getGpsPeriod() const override { return _parent->gps_period; }
+    /// Set GPS acquisition period in seconds.
     void setGpsPeriod(uint32_t seconds) override { _parent->gps_period = seconds; markDirty(); }
+    /// Read saved first-fix seconds, or use the default.
     bool getFirstFixTimeout(uint32_t& seconds) const override {
       if (_parent->gps_first_fix < 0) return false;
       seconds = (uint32_t)_parent->gps_first_fix;
       return true;
     }
+    /// Set first-fix timeout in seconds.
     void setFirstFixTimeout(uint32_t seconds) override { _parent->gps_first_fix = (int32_t)seconds; markDirty(); }
+    /// Read saved GPS guard radius in metres, or use the default.
     bool getGuardFence(uint32_t& metres) const override {
       if (_parent->gps_fence < 0) return false;
       metres = (uint32_t)_parent->gps_fence;
       return true;
     }
+    /// Set GPS guard radius in metres.
     void setGuardFence(uint32_t metres) override { _parent->gps_fence = (int32_t)metres; markDirty(); }
+    /// Read the saved GPS guard enable flag.
     bool getGuardEnabled(bool& enabled) const override {
       enabled = _parent->gps_guard != 0;
       return true;
     }
+    /// Set the saved GPS guard enable flag.
     void setGuardEnabled(bool enabled) override { _parent->gps_guard = enabled ? 1 : 0; markDirty(); }
   };
   GPSPrefs gps;
 
+  /// Companion forwarding settings.
   class RepeatPrefs : public ConfigSerializer {
   public:
     uint8_t disable_fwd = 1;
   protected:
+    /// Bind repeat fields to their serialized keys.
     void structure() override {
       def("disable", disable_fwd);
-      //def("f_max", flood_max);
-      //def("f_max_uns", flood_max_unscoped);
-      //def("f_max_adv", flood_max_advert);
-      //def("loop", loop_detect);
     }
   };
   RepeatPrefs repeat;
 
+  /// Contact, telemetry and interface settings view.
   class CompanionPrefs : public ConfigSerializer {
     NodePrefs* _parent;
   protected:
+    /// Bind companion fields to their serialized keys.
     void structure() override {
       def("auto_max", _parent->autoadd_max_hops);  // 0 = no limit, 1 = direct (0 hops), N = up to N-1 hops (max 64)
       def("defs_nm", _parent->default_scope_name, sizeof(_parent->default_scope_name));
@@ -231,6 +281,7 @@ private:
       def("adc_mult", _parent->adc_multiplier);
     }
   public:
+    /// Borrow the parent settings object.
     CompanionPrefs(NodePrefs* parent) : _parent(parent) { }
   };
   CompanionPrefs companion;
@@ -238,24 +289,29 @@ private:
   DynamicConfigSerializer custom;
 
 #ifdef ENABLE_WIFI_INTERFACE
+  /// Optional Wi-Fi credentials and enable setting.
   class WiFiPrefs : public ConfigSerializer {
     NodePrefs* _parent;
   protected:
+    /// Bind Wi-Fi fields to their serialized keys.
     void structure() override {
       def("ssid", _parent->wifi_ssid, sizeof(_parent->wifi_ssid));
       def("pwd", _parent->wifi_pwd, sizeof(_parent->wifi_pwd));
       def("enabled", _parent->wifi_enabled);
     }
   public:
+    /// Borrow the parent settings object.
     WiFiPrefs(NodePrefs* parent) : _parent(parent) { }
   };
   WiFiPrefs wifi;
 #endif
 
 #ifdef DISPLAY_CLASS
+  /// Optional display and user-interface settings.
   class UI_Prefs : public ConfigSerializer {
     NodePrefs* _parent;
   protected:
+    /// Bind UI fields to their serialized keys.
     void structure() override {
   	def("show_clock", _parent->ui_show_clock);
   	def("auto_off", _parent->ui_auto_off_delay);
@@ -269,16 +325,16 @@ private:
     def("gps_act", _parent->ui_gps_action);
     }
   public:
+    /// Borrow the parent settings object.
     UI_Prefs(NodePrefs* parent) : _parent(parent) {}
   };
   UI_Prefs ui;
 #endif
 
 protected:
+  /// Bind top-level and nested settings to serialized keys.
   void structure() override {
     def("name", node_name, sizeof(node_name));
-    //def("adv_int", advert_interval);
-    //def("f_adv_int", flood_advert_interval);
     def("lat", node_lat);
     def("lon", node_lon);
     def("radio", radio);
@@ -294,6 +350,7 @@ protected:
 #endif
   }
 public:
+  /// Initialize nested views and empty scope fields.
   NodePrefs() : radio(this), gps(this), companion(this), custom(&radio)
 #ifdef ENABLE_WIFI_INTERFACE
     , wifi(this)
@@ -306,14 +363,20 @@ public:
     default_scope_name[0] = 0;
     memset(default_scope_key, 0, sizeof(default_scope_key));
   }
-  // new accessor methods
+  /// Return whether companion forwarding is enabled.
   bool isRepeatEn() const { return repeat.disable_fwd == 0; }
+  /// Change in-memory forwarding state. The caller persists settings.
   void setRepeatEn(bool en) { repeat.disable_fwd = en ? 0 : 1; }
 
+  /// Return the owned radio settings view.
   CommonRadioPrefs* getRadioPrefs() { return &radio; }
+  /// Return the owned GPS settings view.
   CommonGpsPrefs* getGpsPrefs() { return &gps; }
+  /// Return the owned dynamic settings view.
   KeyValueStore* getCustom() { return &custom; }
 
+  /// Return own, radio, GPS or dynamic settings dirty state.
   bool isDirty() const override { return ConfigSerializer::isDirty() || radio.isDirty() || gps.isDirty() || custom.isDirty(); }
+  /// Clear own, radio, GPS and dynamic settings dirty flags.
   void clearDirty() override { ConfigSerializer::clearDirty(); radio.clearDirty(); gps.clearDirty(); custom.clearDirty(); }
 };

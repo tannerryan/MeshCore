@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include "../../examples/simple_sensor/TimeSeriesData.h"
 
+/// Verify sensor history empty storage and missed intervals do not create samples.
 TEST(SensorHistory, EmptyStorageAndMissedIntervalsDoNotCreateSamples) {
   TimeSeriesData::Sample samples[5];
   TimeSeriesData history(samples, 5, 1000);
@@ -25,6 +26,7 @@ TEST(SensorHistory, EmptyStorageAndMissedIntervalsDoNotCreateSamples) {
   EXPECT_FLOAT_EQ(result._avg, 3.75f);
 }
 
+/// Verify sensor history replaces old samples and handles millisecond rollover.
 TEST(SensorHistory, ReplacesOldSamplesAndHandlesMillisecondRollover) {
   TimeSeriesData::Sample samples[2];
   TimeSeriesData history(samples, 2, 1000);
@@ -41,6 +43,7 @@ TEST(SensorHistory, ReplacesOldSamplesAndHandlesMillisecondRollover) {
   EXPECT_FLOAT_EQ(result._avg, 3.5f);
 }
 
+/// Run this host test suite and return its result.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

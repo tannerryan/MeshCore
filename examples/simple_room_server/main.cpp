@@ -23,6 +23,7 @@ static SerialCommandReader commandReader;
 static char ethernet_command[MAX_POST_TEXT_LEN+1];
 #endif
 
+/// Initialize board, storage, identity, room mesh and optional services.
 void setup() {
   Serial.begin(115200);
   delay(1000);
@@ -98,6 +99,7 @@ void setup() {
   board.onBootComplete();
 }
 
+/// Service local and Ethernet commands, mesh, sensors, clock and watchdog.
 void loop() {
   if (commandReader.read(Serial, command, true)) {
 #ifdef WITH_MQTT_OBSERVER

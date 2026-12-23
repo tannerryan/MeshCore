@@ -9,13 +9,18 @@
 
 namespace {
 
+/// Verify companion transport USB resumes partial frames before accepting the next command.
 TEST(CompanionTransport, UsbResumesPartialFramesBeforeAcceptingTheNextCommand) {
+  /// Synthetic port used by the companion transport test.
   struct Port : Stream {
     std::vector<uint8_t> output;
     size_t limit = 0;
     const char* input = "<\1\0!";
+    /// Return unread bytes from the simulated input stream.
     int available() override { return 1; }
+    /// Read one byte from the simulated input stream.
     int read() override { return *input++; }
+    /// Write bytes to the simulated output stream.
     size_t write(const uint8_t* bytes, size_t size) override {
       const size_t count = std::min(limit, size);
       output.insert(output.end(), bytes, bytes + count);
@@ -55,10 +60,14 @@ TEST(CompanionTransport, UsbResumesPartialFramesBeforeAcceptingTheNextCommand) {
   }
 }
 
+/// Verify companion transport USB drains oversized frame across polls.
 TEST(CompanionTransport, UsbDrainsOversizedFrameAcrossPolls) {
+  /// Synthetic port used by the companion transport test.
   struct Port : Stream {
     std::deque<uint8_t> bytes;
+    /// Return unread bytes from the simulated input stream.
     int available() override { return bytes.size(); }
+    /// Read one byte from the simulated input stream.
     int read() override {
       auto value = bytes.front();
       bytes.pop_front();
@@ -80,22 +89,27 @@ TEST(CompanionTransport, UsbDrainsOversizedFrameAcrossPolls) {
   EXPECT_EQ('B', frame[0]);
 }
 
+/// Controllable TCP companion session for transport tests.
 class TestTransport : public TcpSerialInterface {
   std::deque<uint8_t> inbound;
   bool connected = false;
 
+  /// Return unread bytes from the simulated input stream.
   int available() override { return inbound.size(); }
+  /// Read one byte from the simulated input stream.
   int read() override {
     if (inbound.empty()) return -1;
     const uint8_t next = inbound.front();
     inbound.pop_front();
     return next;
   }
+  /// Accept or refuse bytes through the simulated TCP transport.
   int sendBytes(const uint8_t* data, size_t length) override {
     const size_t sent = std::min(length, writeSize);
     outbound.insert(outbound.end(), data, data + sent);
     return sent;
   }
+  /// Close the simulated TCP peer.
   void stopClient() override {
     connected = false;
     inbound.clear();
@@ -105,21 +119,26 @@ public:
   size_t writeSize = MAX_FRAME_SIZE + 3;
   std::vector<uint8_t> outbound;
 
+  /// Report whether a simulated client session is open.
   bool isConnected() const override { return connected; }
+  /// Open a simulated companion TCP session.
   void connect() {
     resetSession();
     outbound.clear();
     connected = true;
   }
+  /// Close the simulated companion TCP session.
   void disconnect() {
     stopClient();
     resetSession();
   }
+  /// Queue incoming bytes for a simulated companion session.
   void receive(std::initializer_list<uint8_t> bytes) {
     inbound.insert(inbound.end(), bytes.begin(), bytes.end());
   }
 };
 
+/// Verify companion transport maintains framing across partial reads and writes.
 TEST(CompanionTransport, MaintainsFramingAcrossPartialReadsAndWrites) {
   TestTransport transport;
   transport.enable();
@@ -144,6 +163,7 @@ TEST(CompanionTransport, MaintainsFramingAcrossPartialReadsAndWrites) {
   EXPECT_EQ(transport.outbound, (std::vector<uint8_t>{'>', 2, 0, 13, 14}));
 }
 
+/// Verify companion transport reconnect does not inherit previous session state.
 TEST(CompanionTransport, ReconnectDoesNotInheritPreviousSessionState) {
   TestTransport transport;
   transport.enable();
@@ -165,6 +185,7 @@ TEST(CompanionTransport, ReconnectDoesNotInheritPreviousSessionState) {
   EXPECT_TRUE(transport.outbound.empty());
 }
 
+/// Verify companion transport retains pending commands while responses have backpressure.
 TEST(CompanionTransport, RetainsPendingCommandsWhileResponsesHaveBackpressure) {
   TestTransport transport;
   transport.enable();
@@ -188,6 +209,7 @@ TEST(CompanionTransport, RetainsPendingCommandsWhileResponsesHaveBackpressure) {
   EXPECT_EQ(transport.outbound, (std::vector<uint8_t>{'>', 1, 0, 13}));
 }
 
+/// Verify companion transport routes replies and pushes to active app only.
 TEST(CompanionTransport, RoutesRepliesAndPushesToActiveAppOnly) {
   MultiSerialInterface manager;
   TestTransport ethernet, wifi;
@@ -237,6 +259,7 @@ TEST(CompanionTransport, RoutesRepliesAndPushesToActiveAppOnly) {
 
 }  // namespace
 
+/// Run this host test suite and return its result.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

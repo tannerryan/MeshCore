@@ -9,26 +9,34 @@
 #define TEST_DOUBLE_S "12.123456"
 #define TEST_DOUBLE    12.123456
 
+/// Text input stream for serializer tests.
 class MockInputStream : public Stream {
     const char* _text;
     int pos, len;
 public:
+    /// Initialize the serializer input from fixture text.
     MockInputStream(const char* text) : _text(text) { pos = 0; len = strlen(text); }
+    /// Return unread bytes from the simulated input stream.
     int available() override { return len - pos; }
+    /// Read one byte from the simulated input stream.
     int read() override { if (pos < len) { return _text[pos++]; } return -1; }
+    /// Inspect the next simulated input byte without consuming it.
     int peek() override { if (pos < len) { return _text[pos]; } return -1; }
 };
 
+/// Bounded byte capture stream for serializer output.
 class MockPrintStream : public Stream {
     int len = 0;
     uint8_t _buf[1024];
 
+    /// Append a signed decimal value to captured output.
     size_t printSigned(long long value) {
         char text[24];
         snprintf(text, sizeof(text), "%lld", value);
         return Print::print(text);
     }
 
+    /// Append an unsigned decimal value to captured output.
     size_t printUnsigned(unsigned long long value) {
         char text[24];
         snprintf(text, sizeof(text), "%llu", value);
@@ -36,6 +44,7 @@ class MockPrintStream : public Stream {
     }
 
 public:
+    /// Write bytes to the simulated output stream.
     size_t write(uint8_t b) override {
         if (len < sizeof(_buf)) {
             _buf[len++] = b;
@@ -44,25 +53,37 @@ public:
         return 0;
     }
 
+    /// Format a value into the simulated output stream.
     size_t print(unsigned char v, int r) override { return printUnsigned(v); }
+    /// Format a value into the simulated output stream.
     size_t print(int v, int r) override { return printSigned(v); }
+    /// Format a value into the simulated output stream.
     size_t print(unsigned int v, int r) override { return printUnsigned(v); }
+    /// Format a value into the simulated output stream.
     size_t print(long v, int r) override { return printSigned(v); }
+    /// Format a value into the simulated output stream.
     size_t print(unsigned long v, int r) override { return printUnsigned(v); }
+    /// Format a value into the simulated output stream.
     size_t print(long long v, int r) override { return printSigned(v); }
+    /// Format a value into the simulated output stream.
     size_t print(unsigned long long v, int r) override { return printUnsigned(v); }
+    /// Format a value into the simulated output stream.
     size_t print(double v, int p = 2) override {
         char text[32];
         snprintf(text, sizeof(text), "%.*f", p, v);
         return Print::print(text);
     }
 
+    /// Return captured output length in bytes.
     int getLength() const { return len; }
+    /// Return the captured serialized bytes.
     const uint8_t* getBytes() const { return _buf; }
 };
 
+/// Serializer fixture with scalar, flag and text fields.
 class TestStruct : public ConfigSerializer {
   protected:
+    /// Describe the fields serialized by this fixture.
     void structure() override {
         def("age", age);
         def("flags", flags);
@@ -76,6 +97,7 @@ class TestStruct : public ConfigSerializer {
 
 // ── saveSerial: basic ───────────────────────────────────────────────────────
 
+/// Verify config serializer save serial basic.
 TEST(ConfigSerializer, SaveSerial_Basic) {
     MockPrintStream s;
     TestStruct data;
@@ -96,6 +118,7 @@ TEST(ConfigSerializer, SaveSerial_Basic) {
 }
 
 
+/// Verify config serializer save serial esc chars.
 TEST(ConfigSerializer, SaveSerial_EscChars) {
     MockPrintStream s;
     TestStruct data;
@@ -117,6 +140,7 @@ TEST(ConfigSerializer, SaveSerial_EscChars) {
 
 // ── loadSerial: basic ───────────────────────────────────────────────────────
 
+/// Verify config serializer load serial basic.
 TEST(ConfigSerializer, LoadSerial_Basic) {
     MockInputStream s("{age:" TEST_INT_S ",flags:" TEST_INT_S ",name:\"Scott\"}");
     TestStruct data;
@@ -130,6 +154,7 @@ TEST(ConfigSerializer, LoadSerial_Basic) {
     EXPECT_TRUE(match);
 }
 
+/// Verify config serializer load serial handle whitespace.
 TEST(ConfigSerializer, LoadSerial_HandleWhitespace) {
     MockInputStream s("  { age:  " TEST_INT_S " ,  flags:  " TEST_INT_S " ,  name:  \"Scott\" }  ");
     TestStruct data;
@@ -143,6 +168,7 @@ TEST(ConfigSerializer, LoadSerial_HandleWhitespace) {
     EXPECT_TRUE(match);
 }
 
+/// Verify config serializer load serial esc chars.
 TEST(ConfigSerializer, LoadSerial_EscChars) {
     MockInputStream s("{age:" TEST_INT_S ",flags:" TEST_INT_S ",name:\"\\\"Scott\\\"\\n\"}");
     TestStruct data;
@@ -154,6 +180,7 @@ TEST(ConfigSerializer, LoadSerial_EscChars) {
     EXPECT_TRUE(match);
 }
 
+/// Verify config serializer load serial unmatched braces.
 TEST(ConfigSerializer, LoadSerial_UnmatchedBraces) {
     MockInputStream s("{age:" TEST_INT_S ",flags:" TEST_INT_S ",name:\"Scott\"");
     TestStruct data;
@@ -162,6 +189,7 @@ TEST(ConfigSerializer, LoadSerial_UnmatchedBraces) {
     EXPECT_FALSE(success);
 }
 
+/// Verify config serializer load serial missing commas.
 TEST(ConfigSerializer, LoadSerial_MissingCommas) {
     MockInputStream s("{age:" TEST_INT_S " flags:" TEST_INT_S " name:\"Scott\"}");
     TestStruct data;
@@ -170,6 +198,7 @@ TEST(ConfigSerializer, LoadSerial_MissingCommas) {
     EXPECT_FALSE(success);
 }
 
+/// Verify config serializer load serial ignore unknowns.
 TEST(ConfigSerializer, LoadSerial_IgnoreUnknowns) {
     MockInputStream s("{age:" TEST_INT_S ",xxx:" TEST_INT_S ",name:\"Scott\"}");
     TestStruct data;
@@ -185,13 +214,17 @@ TEST(ConfigSerializer, LoadSerial_IgnoreUnknowns) {
     EXPECT_TRUE(match);
 }
 
+/// Serializer fixture containing nested objects.
 class TestNested : public ConfigSerializer {
+    /// Nested serializer fixture used by the parent structure.
     class Inner : public ConfigSerializer {
       protected:
+        /// Declare no fields to exercise empty nested objects.
         void structure() override { }   // no properties, so it writes as '{}'
     };
     Inner inner;
   protected:
+    /// Describe the fields serialized by this fixture.
     void structure() override {
         def("age", age);
         def("inner", inner);
@@ -202,6 +235,7 @@ class TestNested : public ConfigSerializer {
     char    name[16];
 };
 
+/// Verify config serializer load serial empty object.
 TEST(ConfigSerializer, LoadSerial_EmptyObject) {
     MockInputStream s("{age:" TEST_INT_S ",inner:{},name:\"Scott\"}");
     TestNested data;
@@ -215,6 +249,7 @@ TEST(ConfigSerializer, LoadSerial_EmptyObject) {
     EXPECT_TRUE(match);   // properties after an empty object must still load
 }
 
+/// Verify config serializer load serial empty object with whitespace.
 TEST(ConfigSerializer, LoadSerial_EmptyObjectWithWhitespace) {
     MockInputStream s("{age:" TEST_INT_S ",inner:{  },name:\"Scott\"}");
     TestNested data;
@@ -226,6 +261,7 @@ TEST(ConfigSerializer, LoadSerial_EmptyObjectWithWhitespace) {
     EXPECT_TRUE(match);
 }
 
+/// Verify dynamic config serializer get set basic.
 TEST(DynamicConfigSerializer, GetSet_Basic) {
     DynamicConfigSerializer data;
 
@@ -243,6 +279,7 @@ TEST(DynamicConfigSerializer, GetSet_Basic) {
     EXPECT_STREQ("Scott", tmp);
 }
 
+/// Verify dynamic config serializer set replaces.
 TEST(DynamicConfigSerializer, Set_Replaces) {
     DynamicConfigSerializer data;
 
@@ -263,6 +300,7 @@ TEST(DynamicConfigSerializer, Set_Replaces) {
     EXPECT_STREQ("Scott", tmp);
 }
 
+/// Verify dynamic config serializer get unknown fail.
 TEST(DynamicConfigSerializer, GetUnknown_Fail) {
     DynamicConfigSerializer data;
 
@@ -274,6 +312,7 @@ TEST(DynamicConfigSerializer, GetUnknown_Fail) {
     EXPECT_FALSE(g2);
 }
 
+/// Verify dynamic config serializer save custom basic.
 TEST(DynamicConfigSerializer, SaveCustom_Basic) {
     MockPrintStream s;
     DynamicConfigSerializer data;
@@ -294,6 +333,7 @@ TEST(DynamicConfigSerializer, SaveCustom_Basic) {
     EXPECT_STREQ(expect, tmp);
 }
 
+/// Verify dynamic config serializer load custom basic.
 TEST(DynamicConfigSerializer, LoadCustom_Basic) {
     MockInputStream s("{age:\"" TEST_INT_S "\",name:\"Scott\"}");
     DynamicConfigSerializer data;
@@ -313,6 +353,7 @@ TEST(DynamicConfigSerializer, LoadCustom_Basic) {
 
 // ── main ───────────────────────────────────────────────────────
 
+/// Run this host test suite and return its result.
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

@@ -2,6 +2,7 @@
 #include <cstring>
 #include <gtest/gtest.h>
 
+/// Flash page callbacks used by the host simulator.
 struct flash_cache_t {
   bool (*erase)(uint32_t);
   uint32_t (*program)(uint32_t, const void*, uint32_t);
@@ -10,6 +11,7 @@ struct flash_cache_t {
   uint8_t* cache_buf;
 };
 
+/// Update the fixture LittleFS checksum.
 static void lfs_crc(uint32_t* crc, const void* src, size_t n) {
   auto bytes = static_cast<const uint8_t*>(src);
   while (n--) {
@@ -27,6 +29,7 @@ std::array<uint8_t, Pages::End - Pages::First> flash;
 uint8_t cache[Pages::Page];
 int step, fail;
 
+/// Map a simulated flash address into host memory.
 uint8_t* at(uint32_t addr) {
   return &flash.at(addr - Pages::First);
 }
@@ -48,6 +51,7 @@ flash_cache_t device{
   cache
 };
 
+/// Commit a simulated flash value with optional fault injection.
 bool save(uint8_t value, int fault = -1) {
   Pages pages;
   step = 0;
@@ -55,6 +59,7 @@ bool save(uint8_t value, int fault = -1) {
   return pages.begin(device) && pages.access(Base + 128, &value, 1, true) && pages.flush();
 }
 
+/// Verify simulated flash content matches the expected value.
 void check(uint8_t value) {
   Pages boot;
   step = 0;
@@ -67,6 +72,7 @@ void check(uint8_t value) {
   EXPECT_EQ(0, step);
 }
 
+/// Initialize simulated flash state before a case.
 void initialize() {
   flash.fill(0xff);
   fail = -1;
@@ -77,6 +83,7 @@ void initialize() {
   ASSERT_TRUE(init.flush());
 }
 
+/// Verify flash pages interrupted first directory can be retried on blank data.
 TEST(FlashPages, InterruptedFirstDirectoryCanBeRetriedOnBlankData) {
   for (int i = 0; i < 3; ++i) {
     flash.fill(0xff);
@@ -85,6 +92,7 @@ TEST(FlashPages, InterruptedFirstDirectoryCanBeRetriedOnBlankData) {
   }
 }
 
+/// Verify flash pages interrupted save preserves unrelated blocks and can retry.
 TEST(FlashPages, InterruptedSavePreservesUnrelatedBlocksAndCanRetry) {
   initialize();
   ASSERT_TRUE(save(42));
@@ -101,6 +109,7 @@ TEST(FlashPages, InterruptedSavePreservesUnrelatedBlocksAndCanRetry) {
   }
 }
 
+/// Verify flash pages second failure during directory reuse keeps the committed page.
 TEST(FlashPages, SecondFailureDuringDirectoryReuseKeepsTheCommittedPage) {
   initialize();
   ASSERT_TRUE(save(1));
@@ -116,6 +125,7 @@ TEST(FlashPages, SecondFailureDuringDirectoryReuseKeepsTheCommittedPage) {
   check(123);
 }
 
+/// Verify flash pages unrecognized storage and bad committed data stop mounting.
 TEST(FlashPages, UnrecognizedStorageAndBadCommittedDataStopMounting) {
   flash.fill(0xff);
   *at(Pages::First + Pages::Page) = 0;
@@ -132,6 +142,7 @@ TEST(FlashPages, UnrecognizedStorageAndBadCommittedDataStopMounting) {
   EXPECT_FALSE(damaged.begin(device));
   EXPECT_FALSE(damaged.flush());
 }
+/// Verify flash recovery requires exact map and verifies every page.
 TEST(FlashRecovery, RequiresExactMapAndVerifiesEveryPage) {
   Pages recovery;
   step = 0;
@@ -158,6 +169,7 @@ TEST(FlashRecovery, RequiresExactMapAndVerifiesEveryPage) {
 }
 }
 
+/// Run this host test suite and return its result.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

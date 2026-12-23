@@ -26,6 +26,8 @@ extern WRAPPER_CLASS radio_driver;
 extern AutoDiscoverRTCClock rtc_clock;
 extern EnvironmentSensorManager sensors;
 
+/// Probe the RTC and retry SX1262 startup every 30 seconds until it succeeds.
 void radio_init();
+/// Generate a local identity from the Nordic hardware random source.
 mesh::LocalIdentity radio_new_identity();
 

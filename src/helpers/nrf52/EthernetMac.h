@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 
+/// Build a locally administered unicast MAC using the low 24 bits of the nRF device ID.
 static inline void generateEthernetMac(uint8_t mac[6]) {
   uint32_t device_id = NRF_FICR->DEVICEID[0];
   mac[0] = 0x02;
