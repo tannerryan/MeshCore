@@ -7,7 +7,7 @@ import struct
 import tempfile
 import unittest
 from unittest.mock import patch
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import firmware
 
@@ -84,6 +84,21 @@ class FirmwareArtifactsTest(unittest.TestCase):
         self.assertEqual(one.read_bytes(), two.read_bytes())
         with ZipFile(one) as package:
             self.assertEqual(package.read("fw.bin"), b"firmware")
+            self.assertIsNone(package.testzip())
+            self.assertTrue(all(info.compress_type == ZIP_STORED for info in package.infolist()))
+
+    def test_notice_entries_are_compressed_and_deterministic(self):
+        payload = b"Copyright and license text.\n" * 100
+        archives = [self.scratch / name for name in ("one.zip", "two.zip")]
+        for path in archives:
+            with ZipFile(path, "w") as package:
+                package.writestr(firmware.stable_zipinfo("library/example/LICENSE"), payload)
+        self.assertEqual(archives[0].read_bytes(), archives[1].read_bytes())
+        with ZipFile(archives[0]) as package:
+            info, = package.infolist()
+            self.assertEqual(info.compress_type, ZIP_DEFLATED)
+            self.assertEqual(info.filename, "library/example/LICENSE")
+            self.assertEqual(package.read(info), payload)
             self.assertIsNone(package.testzip())
 
     def test_uf2_requires_application_extent_and_family(self):

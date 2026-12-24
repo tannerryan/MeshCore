@@ -16,7 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from zipfile import ZIP_STORED, ZipFile, ZipInfo
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from platformio.project.config import ProjectConfig
 from platformio.project.exception import ProjectError
@@ -487,9 +487,9 @@ def write_inventory(directory, stem, board, paths, log, version, target, git_sha
     validate_inventory(directory, stem, target, version, git_sha)
 
 
-def stable_zipinfo(name):
+def stable_zipinfo(name, compression=ZIP_DEFLATED):
     info = ZipInfo(name, (1980, 1, 1, 0, 0, 0))
-    info.compress_type = ZIP_STORED
+    info.compress_type = compression
     info.external_attr = 0o100644 << 16
     return info
 
@@ -526,7 +526,7 @@ def write_dfu(source, destination):
     entries, application = dfu_contents(source)
     with ZipFile(destination, "w") as normalized:
         for name, payload in entries.items():
-            normalized.writestr(stable_zipinfo(name), payload)
+            normalized.writestr(stable_zipinfo(name, ZIP_STORED), payload)
     return application
 
 

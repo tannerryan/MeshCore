@@ -149,7 +149,10 @@ void RadioLibWrapper::setParams(float freq, float bw, uint8_t sf, uint8_t cr) {
   checkProfile(next);
   latchRxCompletion(_radio);
   // Standby can complete a pending RX interrupt while the bus is busy.
-  if (mode != Mode::Tx && !irq_ready) _radio->standby();
+  if (mode != Mode::Tx && !irq_ready) {
+    _radio->standby();
+    latchRxCompletion(_radio);
+  }
   if (mode == Mode::Tx || irq_ready) {
     pendingParams = {freq, bw, sf, cr};
     paramsPending = true;
@@ -178,6 +181,7 @@ void RadioLibWrapper::recoverHeaderError() {
   latchRxCompletion(_radio);
   if (mode != Mode::Rx || irq_ready) return;
   _radio->standby();
+  latchRxCompletion(_radio);
   if (irq_ready) return;
   ++n_recv_errors;
   mode = Mode::Idle;
@@ -211,8 +215,10 @@ void RadioLibWrapper::doResetAGC() {
 void RadioLibWrapper::resetAGC() {
   latchRxCompletion(_radio);
   if (mode == Mode::Tx || irq_ready) return;
-  // Check again after the SPI query in case a packet just completed.
-  if (isReceivingPacket() || irq_ready) return;
+  // A completion during the activity query must be read before sleep clears it.
+  if (isReceivingPacket()) return;
+  latchRxCompletion(_radio);
+  if (irq_ready) return;
 
   doResetAGC();
   max_packet_airtime_ms = 0;
@@ -310,7 +316,10 @@ int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
   }
 
   retunedAfterRx = len > 0 && paramsPending;
-  if (retunedAfterRx) previousRxTime = getEstAirtimeFor(len);
+  if (retunedAfterRx) {
+    previousRxTime = getEstAirtimeFor(len);
+    previousRxSF = applied.sf;
+  }
   if (mode == Mode::Idle && paramsPending) {
     setParams(pendingParams.frequency, pendingParams.bandwidth, pendingParams.sf, pendingParams.cr);
   }

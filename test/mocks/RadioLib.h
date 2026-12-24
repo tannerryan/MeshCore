@@ -71,11 +71,12 @@ public:
   /// Accept a simulated radio power request.
   int16_t setOutputPower(int8_t) { return 0; }
   bool completeInStandby = false;
+  bool standbyCallback = true;
   /// Enter simulated standby and optionally invoke a pending callback.
   void standby() {
-    if (completeInStandby && onPacket) {
+    if (completeInStandby) {
       completeInStandby = false;
-      completeRx();
+      completeRx(standbyCallback);
     }
   }
   /// Ignore radio sleep in this physical-layer stub.

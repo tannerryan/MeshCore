@@ -6,29 +6,20 @@ focused on reliability, efficiency and long-term unattended operation.
 
 ## What this fork adds
 
-- **Resilient reception.** Both radios recover from receive-start failures and
-  selected reception faults. Radio health reports help distinguish a quiet
-  channel from receiver faults.
-- **Deliberate transmission.** Fresh devices listen until locally authorized.
-  Disabling transmission stops queued sends. A confirmed saved Off remains
-  effective across role changes. Companion advertisements start off. Repeaters
-  schedule advertisements only after local TX authorization.
-- **Flash endurance and recovery.** M1 contact storage reduced simulated page
-  erases by 8–64% in five matched workloads. Interrupted saves can recover
-  valid settings, contacts and identity data.
-- **Isolated MQTT reporting.** M7 repeaters and rooms can report to multiple
-  brokers without sharing packet queues. A dedicated observer receives without
-  LoRa transmission.
-- **Reliable contact sync.** Edits made during the last reported second are
-  included in incremental sync, so clients can reconnect without missing them.
-- **Interoperable routing.** New floods use two-byte path hashes by default.
-  Forwarders preserve received path widths, and saved direct routes retain
-  their encoding.
-- **Less work on busy channels.** Packet handling and airtime accounting avoid
-  repeated calculations during heavy traffic.
-- **Network recovery and diagnostics.** M7 Ethernet retries failed starts and
-  can fall back to configured Wi-Fi. Local radio, storage and broker status
-  help locate faults. Companion TCP and Ethernet administration start off.
+- **Control over transmission.** Fresh devices receive until transmission is
+  authorized locally. Turning TX off clears queued sends, and companions do not
+  advertise automatically. The dedicated M7 observer remains receive-only.
+- **Reception recovery and visibility.** Both radios retry failed receive
+  starts and preserve completed packets during retuning and gain recovery.
+  Radio health reports show reception and recovery activity.
+- **More efficient contact storage.** Companions journal contact changes
+  instead of rewriting the full list for each save. Checked snapshots help
+  recover settings, identity and contacts after interrupted writes.
+- **M7 MQTT reporting.** Repeaters, room servers and the receive-only observer
+  can report to up to six configured brokers through separate bounded queues.
+  MQTT starts off; Ethernet is preferred, with configured Wi-Fi as fallback.
+- **Compatible routing.** New floods use two-byte paths by default while
+  relayed packets retain their one-, two- or three-byte path format.
 
 ## Getting started
 

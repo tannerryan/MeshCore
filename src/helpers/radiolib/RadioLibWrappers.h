@@ -34,6 +34,7 @@ class RadioLibWrapper : public mesh::Radio {
   int8_t pendingPower = 0;
   bool powerPending = false;
   uint32_t previousRxTime = 0;
+  uint8_t previousRxSF = 0;
   bool retunedAfterRx = false;
   uint32_t max_packet_airtime_ms = 0;
   uint64_t lastValidRxMs = 0;
@@ -65,6 +66,8 @@ protected:
   void startRecv();
   /// Score a packet from zero to one using SNR, spreading factor and byte length.
   float packetScoreInt(float snr, int sf, int packet_len);
+  /// Use the receive-time spreading factor if a retune followed the packet read.
+  uint8_t receiveScoreSF(uint8_t current) const { return retunedAfterRx ? previousRxSF : current; }
   /// Check chip-specific preamble and header activity before disturbing reception.
   virtual bool isReceivingPacket() =0;
   /// Report whether the last header indicated a payload CRC. The base assumes one.
@@ -196,7 +199,7 @@ public:
   virtual float getLastSNR() const override;
 
   /// Score a packet using SF10 when the adapter supplies no chip-specific score.
-  float packetScore(float snr, int packet_len) override { return packetScoreInt(snr, 10, packet_len); }
+  float packetScore(float snr, int packet_len) override { return packetScoreInt(snr, receiveScoreSF(10), packet_len); }
 
   /// Report whether this adapter supports boosted receive gain.
   virtual bool supportsRxBoostedGain() const { return false; }

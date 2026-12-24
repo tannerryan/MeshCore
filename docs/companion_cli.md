@@ -48,7 +48,7 @@ Display commands apply only to builds with a screen.
 | `get storage` | Check contact saves, preferences, applied radio and advert cache errors. |
 | `get name`, `set name <name>` | Advertised node name, up to 31 bytes. |
 | `get ble.name`, `set ble.name <name>` | Bluetooth name, up to 31 bytes. Omit the value to restore `MeshCore-` plus the node name. Reboot after changes. |
-| `set pin <pin>` | Save a PIN from 100000 to 999999. Zero restores the default. Reboot and pair again. |
+| `set pin <pin>` | Save a PIN from 100000 to 999999. Zero restores the default. Reboot to apply it to new pairings. |
 | `get tz.offset`, `set tz.offset <hours>` | UTC offset from -12 to +14 hours, initially zero. |
 | `get ui.show_clock`, `set ui.show_clock <0-or-1>` | Display clock, hidden by default (`0`). |
 | `get ui.auto_off_delay`, `set ui.auto_off_delay <seconds>` | Display timeout, initially 15 seconds. Zero keeps it on. |
@@ -59,6 +59,9 @@ Display commands apply only to builds with a screen.
 The headless BLE PIN defaults to `123456`. With a detected M1 display and no
 saved PIN, use the random PIN shown at startup. See the
 [M1 pairing steps](atlavox_m1.md#pair-and-configure).
+Changing the PIN does not clear saved Bluetooth bonds: previously paired
+clients may reconnect without entering the new PIN. A PIN change alone does
+not revoke their access.
 
 **M7 BLE companion only:** After a legacy Bluetooth pairing, forget the M7 in
 the phone's Bluetooth settings once, then pair again in the MeshCore app.

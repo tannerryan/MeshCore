@@ -1,9 +1,16 @@
 #include <gtest/gtest.h>
 
+#define WITH_MQTT_OBSERVER 1
 #define LORA_SF 8
 #include "Dispatcher.cpp"
 #include "helpers/radiolib/RadioLibWrappers.cpp"
 #include "helpers/StaticPoolPacketManager.h"
+
+namespace observer {
+/// Keep MQTT transport disabled while exercising its receive-time profile snapshot.
+bool active() { return false; }
+void capture(const uint8_t*, uint8_t, float, float, float, bool) {}
+}
 
 namespace {
 /// Inert board double for radio wrapper tests.
@@ -50,11 +57,21 @@ public:
   bool receiving = false;
   bool hasCRC = true;
   bool completeRxOnPacketEstimate = false;
+  bool completeRxOnActivityProbe = false;
   /// Inject a simulated radio header error.
   void headerError() { recoverHeaderError(); }
+  /// Compare a received packet score with a specified receive-time profile.
+  float scoreAtSF(float snr, int sf, int len) { return packetScoreInt(snr, sf, len); }
 
   /// Return the configured in-progress packet state.
-  bool isReceivingPacket() override { ++activityProbes; return receiving; }
+  bool isReceivingPacket() override {
+    ++activityProbes;
+    if (completeRxOnActivityProbe) {
+      completeRxOnActivityProbe = false;
+      _radio->completeRx(false);
+    }
+    return receiving;
+  }
   /// Report the configured CRC result.
   bool lastRxHadCRC() override { return hasCRC; }
   /// Apply requested radio parameters in the fixture.
@@ -257,6 +274,63 @@ TEST_F(RadioWrapperTest, RetunePreservesCompletedReceiveAndAppliesLatestRequest)
   }
 }
 
+/// Both chip adapters use this retune path: a missed callback during standby
+/// must preserve one frame and its reception-time profile.
+TEST_F(RadioWrapperTest, MissedCompletionDuringRetuneStandbyKeepsOldProfile) {
+  struct Scenario { const char* family; LoRaProfile profile; };
+  for (const auto& scenario : {Scenario{"SX1262", {869.618f, 62.5f, 8, 5, 4}},
+                               Scenario{"LR1110", {915.0f, 125.0f, 9, 5, 4}}}) {
+    SCOPED_TRACE(scenario.family);
+    wrapper.begin();
+    wrapper.resetStats();
+    const auto oldProfile = scenario.profile;
+    wrapper.configure(oldProfile, true);
+    ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
+    radio.packetLength = 4;
+    radio.completeInStandby = true;
+    radio.standbyCallback = false;
+
+    wrapper.setParams(800.125f, 62.5f, oldProfile.sf + 2, 5);
+    EXPECT_TRUE(wrapper.applyPending());
+    EXPECT_FLOAT_EQ(wrapper.frequency, oldProfile.freq);
+    ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+    EXPECT_EQ(wrapper.getPacketsRecv(), 1U);
+    EXPECT_EQ(wrapper.receivedAirtime(4), 4U * oldProfile.sf);
+    EXPECT_EQ(wrapper.getEstAirtimeFor(4), 4U * (oldProfile.sf + 2));
+    EXPECT_FLOAT_EQ(wrapper.packetScore(-11, 4), wrapper.scoreAtSF(-11, oldProfile.sf, 4));
+    EXPECT_FLOAT_EQ(wrapper.completedProfile().freq, oldProfile.freq);
+    EXPECT_EQ(wrapper.completedProfile().sf, oldProfile.sf);
+    EXPECT_FLOAT_EQ(wrapper.receptionScore(-11, 4), wrapper.scoreAtSF(-11, oldProfile.sf, 4));
+    EXPECT_FLOAT_EQ(wrapper.frequency, 800.125f);
+    radio.onPacket();  // A delayed callback must not replay the frame.
+    EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
+    EXPECT_EQ(wrapper.getPacketsRecv(), 1U);
+    EXPECT_EQ(radio.txStarts, 0U);
+  }
+}
+
+/// Both chip adapters query receive activity before an AGC reset. A frame
+/// completing inside that query must be read before the reset can clear it.
+TEST_F(RadioWrapperTest, MissedCompletionDuringAgcProbeSurvives) {
+  struct Scenario { const char* family; LoRaProfile profile; };
+  for (const auto& scenario : {Scenario{"SX1262", {869.618f, 62.5f, 8, 5, 4}},
+                               Scenario{"LR1110", {915.0f, 125.0f, 9, 5, 4}}}) {
+    SCOPED_TRACE(scenario.family);
+    wrapper.begin();
+    wrapper.resetStats();
+    wrapper.configure(scenario.profile, true);
+    ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
+    radio.packetLength = 4;
+    wrapper.completeRxOnActivityProbe = true;
+    const auto sleeps = radio.sleeps;
+    wrapper.resetAGC();
+    EXPECT_EQ(radio.sleeps, sleeps);
+    ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+    EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
+    EXPECT_EQ(radio.txStarts, 0U);
+  }
+}
+
 /// Verify radio wrapper retune waits for transmission and applies latest request.
 TEST_F(RadioWrapperTest, RetuneWaitsForTransmissionAndAppliesLatestRequest) {
   wrapper.configure({800, 125, 7, 5, 4}, true);
@@ -451,6 +525,22 @@ TEST_F(RadioWrapperTest, HeaderRecoveryPreservesMissedCompletion) {
   EXPECT_EQ(wrapper.getPacketsRecvErrors(), 0U);
 }
 
+/// LR1110 damaged-header recovery must keep a frame that finishes in standby
+/// even when the completion callback is missed.
+TEST_F(RadioWrapperTest, MissedCompletionDuringHeaderRecoveryStandbySurvives) {
+  wrapper.configure({800, 125, 8, 5, 4}, true);
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
+  radio.packetLength = 4;
+  radio.completeInStandby = true;
+  radio.standbyCallback = false;
+  wrapper.headerError();
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
+  EXPECT_EQ(wrapper.getPacketsRecv(), 1U);
+  EXPECT_EQ(wrapper.getPacketsRecvErrors(), 0U);
+  EXPECT_EQ(radio.txStarts, 0U);
+}
+
 /// Keep an ambiguous pre-authorization frame local and recover on the next arm.
 TEST_F(RadioWrapperTest, MissedCallbackBeforeAuthorizationCannotGainPermission) {
   LoRaProfile p{800, 125, 8, 5, 4};
@@ -566,7 +656,9 @@ TEST(RadioWrapper, RecoveredFloodUsesNormalDispatcherHandling) {
   const uint8_t frame[] = {ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT), 0, 42};
   memcpy(radio.packetData, frame, sizeof(frame));
   radio.packetLength = sizeof(frame);
-  radio.completeRx(false);
+  radio.completeInStandby = true;
+  radio.standbyCallback = false;
+  wrapper.setParams(800, 125, 8, 5);
   dispatcher.loop();
   EXPECT_EQ(dispatcher.received, 1U);
   EXPECT_TRUE(dispatcher.permittedInHandler);
