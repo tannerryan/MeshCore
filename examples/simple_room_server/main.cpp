@@ -54,8 +54,8 @@ void setup() {
   IdentityStore store(InternalFS, "");
 #elif defined(ESP32)
   mountM7Filesystem();
-  fs = &SPIFFS;
-  IdentityStore store(SPIFFS, "/identity");
+  fs = &LittleFS;
+  IdentityStore store(LittleFS, "/identity");
 #else
   #error "need to define filesystem"
 #endif
@@ -77,14 +77,13 @@ void setup() {
 
 #ifdef WITH_MQTT_OBSERVER
   const auto* prefs = the_mesh.getNodePrefs();
-  observer::loadConfig();
   observer::reportRadio(
 #ifdef OBSERVER_ONLY
                         false);
 #else
                         !prefs->disable_fwd);
 #endif
-  board.setInhibitSleep(observer::start(the_mesh.self_id, prefs->node_name));
+  board.setInhibitSleep(observer::start(the_mesh.self_id, prefs->node_name, false));
 #endif
 
 #ifdef DISPLAY_CLASS

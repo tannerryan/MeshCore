@@ -1,9 +1,8 @@
 #pragma once
 #include "ConfigSerializer.h"
-#include "KeyValueStore.h"
 
 /// Shared radio-setting contract for CLI and serialized preferences.
-class CommonRadioPrefs : public ConfigSerializer, public KeyValueStore {
+class CommonRadioPrefs : public ConfigSerializer {
 protected:
   /// Construct through a concrete preferences class.
   CommonRadioPrefs() { }
@@ -83,21 +82,6 @@ public:
   /// Set dimensionless direct transmit-delay factor.
   virtual void setDirectTxDelay(float d) = 0;
 
-  /// Return front-end module receive-gain setting.
-  virtual uint8_t getFEMRxGain() const = 0;
-  /// Set front-end module receive-gain setting.
-  virtual void setFEMRxGain(uint8_t g) = 0;
-
-  /// Return front-end module transmit-gain setting.
-  virtual uint8_t getFEMTxGain() const = 0;
-  /// Set front-end module transmit-gain setting.
-  virtual void setFEMTxGain(uint8_t g) = 0;
-
   /// Handle a recognized radio CLI command and write its response.
   bool handleCommand(const char* command, uint32_t sender_timestamp, char* reply);
-
-  /// Apply a supported dynamic setting and mark preferences dirty.
-  bool setByKey(const char* key, const char* value) override;
-  /// Format a supported dynamic setting into value.
-  bool getByKey(const char* key, char* value, size_t max_len) override;
 };

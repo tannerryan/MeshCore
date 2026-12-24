@@ -1,5 +1,6 @@
 #pragma once
 
+#include <MeshCore.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -8,6 +9,10 @@ namespace observer {
 constexpr size_t BrokerCount = 6;
 constexpr size_t TopicSize = 256;
 constexpr char DefaultNtpHost[] = "time.cloudflare.com";
+constexpr char FallbackNtpHost[] = "time.google.com";
+
+/// Publication policy for each broker slot.
+enum TxMode : uint8_t { TxOff, TxOn, TxAdvert };
 
 /// Selection policy for passive neighbor reports.
 enum NeighborMode : uint8_t { NeighborsAuto, NeighborsOn, NeighborsOff };
@@ -46,6 +51,7 @@ struct BrokerConfig {
 /// Versioned NVS record for broker, network and reporting settings.
 struct Config {
   uint32_t version;
+  uint8_t identityKey[PUB_KEY_SIZE];
   char region[13];
   char wifiSsid[33];
   char wifiPassword[65];
@@ -73,10 +79,12 @@ struct BrokerEndpoint {
 uint32_t tokenLifetime(uint32_t base, size_t slot);
 /// Return the Unix second for proactive renewal, or zero when renewal is unnecessary.
 uint64_t renewalTime(const char* preset, uint64_t issued, uint32_t lifetime);
-/** Default to disabled slots when absent. A malformed stored record also returns false. */
-bool load(Config& config);
+/// Load settings for the current identity. Use disabled slots when missing or rejected.
+bool load(Config& config, const uint8_t (&identityKey)[PUB_KEY_SIZE], TxMode defaultTx = TxOff);
 /** Return true only for a valid configuration written in full to NVS. */
 bool save(const Config& config);
+/// Clear the observer namespace and verify the settings record is gone.
+bool eraseSavedConfig();
 /// Resolve a configured preset or URI. Returns false when it cannot be used.
 bool endpoint(const BrokerConfig& config, BrokerEndpoint& result);
 /// Validate and apply one local setting in memory. Accept a repeated value.

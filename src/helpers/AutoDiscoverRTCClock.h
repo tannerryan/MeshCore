@@ -6,7 +6,12 @@
 
 /// Uses a detected I2C clock or the supplied fallback clock.
 class AutoDiscoverRTCClock : public mesh::RTCClock {
+  static constexpr uint8_t NoClock = 0xff;
   mesh::RTCClock* _fallback;
+  TwoWire* _wire = nullptr;
+  uint32_t _lastRead = 0;
+  uint8_t _present = 0;
+  uint8_t _source = NoClock;
 
   /// Returns whether an I2C device responds at addr.
   bool i2c_probe(TwoWire& wire, uint8_t addr);

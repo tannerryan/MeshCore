@@ -19,7 +19,6 @@ KissModem::KissModem(Stream& serial, mesh::LocalIdentity& identity, mesh::RNG& r
   _txdelay = KISS_DEFAULT_TXDELAY;
   _persistence = KISS_DEFAULT_PERSISTENCE;
   _slottime = KISS_DEFAULT_SLOTTIME;
-  _txtail = 0;
   _fullduplex = 0;
   _tx_state = TX_IDLE;
   _tx_timer = 0;
@@ -328,8 +327,7 @@ void KissModem::processFrame() {
       if (data_len >= 1) _slottime = data[0];
       break;
 
-    case KISS_CMD_TXTAIL:
-      if (data_len >= 1) _txtail = data[0];
+    case KISS_CMD_RESERVED_04:
       break;
 
     case KISS_CMD_FULLDUPLEX:

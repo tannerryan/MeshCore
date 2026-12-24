@@ -1,4 +1,5 @@
 #include <helpers/nrf52/MountFilesystem.h>
+#include <MeshCore.h>
 #include <flash/flash_nrf5x.h>
 // The board's aggressive inlining duplicates page commits in each callback.
 #if defined(__GNUC__) && !defined(__clang__)
@@ -122,6 +123,8 @@ struct Volume {
 Volume primary(0xED000, 0x7000, FlashPages::Main);  ///< Main settings and identity volume.
 Volume extra(0xC8000, 0x25000, FlashPages::Secondary);  ///< Secondary volume for companion contacts.
 Volume spare(0xB8000, 0x10000, FlashPages::Backup);  ///< Recovery volume for terminal data.
+uint8_t identityKey[PUB_KEY_SIZE];
+bool identityVerified;
 }
 
 /// Capture the BSP flash backend so all volume writes go through the page directory.
@@ -152,6 +155,7 @@ bool spareEmpty() {
 bool reset(Adafruit_LittleFS& fs, Adafruit_LittleFS* contacts, bool rebuild) {
   {
     Lock lock;
+    identityVerified = false;
     uint32_t flags = pages.flags() | FlashPages::Provision | FlashPages::Main |
                      FlashPages::IgnoreTerminal;
     flags &= ~FlashPages::TerminalList;
@@ -178,10 +182,14 @@ bool markList(bool terminal) {
   return pages.setFlags(pages.flags() | (terminal ? FlashPages::TerminalList : FlashPages::CompanionList));
 }
 bool canProvision() { Lock lock; return pages.flags() & FlashPages::Provision; }
-bool identityReady() {
+bool identityReady(const uint8_t* key) {
   Lock lock;
-  return pages.setFlags(pages.flags() & ~FlashPages::Provision);
+  if (!pages.setFlags(pages.flags() & ~FlashPages::Provision)) return false;
+  memcpy(identityKey, key, sizeof(identityKey));
+  identityVerified = true;
+  return true;
 }
+const uint8_t* verifiedKey() { return identityVerified ? identityKey : nullptr; }
 bool useBackup() {
   Lock lock;
   return !(pages.flags() & FlashPages::IgnoreTerminal);

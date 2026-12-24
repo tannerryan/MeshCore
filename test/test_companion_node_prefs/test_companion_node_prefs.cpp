@@ -80,6 +80,71 @@ public:
 
 } // namespace
 
+TEST(CompanionNodePrefs, RejectsOutOfRangeRadioTuningBeforeSaving) {
+  NodePrefs prefs;
+  char reply[80];
+  const char* valid[] = {"set int.thresh 255", "set rxdelay 19.875", "set multi.acks 1"};
+  for (const char* command : valid) {
+    ASSERT_TRUE(prefs.getRadioPrefs()->handleCommand(command, 0, reply));
+    EXPECT_STREQ(reply, "OK") << command;
+  }
+  const char* invalid[] = {"set int.thresh 256", "set int.thresh -1", "set int.thresh 12x",
+                           "set rxdelay 20.000001", "set rxdelay nan", "set rxdelay 1x", "set multi.acks 2"};
+  for (const char* command : invalid) {
+    ASSERT_TRUE(prefs.getRadioPrefs()->handleCommand(command, 0, reply));
+    EXPECT_EQ(strncmp(reply, "Error", 5), 0) << command;
+  }
+  CaptureStream output;
+  ASSERT_TRUE(prefs.saveSerial(output));
+  ReplayStream input(output.text());
+  NodePrefs loaded;
+  ASSERT_TRUE(loaded.loadSerial(input));
+  EXPECT_EQ(loaded.interference_threshold, 255);
+  EXPECT_FLOAT_EQ(loaded.rx_delay_base, 19.875f);
+  EXPECT_EQ(loaded.multi_acks, 1);
+
+  for (const char* record : {"{radio:{int_thr:256}}", "{radio:{rxdelay:21}}", "{radio:{multi_ack:2}}"}) {
+    ReplayStream invalidRecord(record);
+    EXPECT_FALSE(loaded.loadSerial(invalidRecord)) << record;
+  }
+}
+
+TEST(CompanionNodePrefs, RejectsMalformedAgcAndPathMode) {
+  NodePrefs prefs;
+  char reply[80];
+  for (const char* command : {"set agc.reset.interval nonsense", "set agc.reset.interval -4",
+                              "set agc.reset.interval 1021", "set path.hash.mode nonsense",
+                              "set path.hash.mode 256", "set path.hash.mode -1"}) {
+    ASSERT_TRUE(prefs.getRadioPrefs()->handleCommand(command, 0, reply));
+    EXPECT_EQ(strncmp(reply, "Error", 5), 0) << command;
+  }
+  EXPECT_EQ(prefs.agc_reset_interval, settings::DefaultAgcResetSeconds / 4);
+  EXPECT_EQ(prefs.path_hash_mode, 1);
+  ASSERT_TRUE(prefs.getRadioPrefs()->handleCommand("set path.hash.mode 2", 0, reply));
+  EXPECT_STREQ(reply, "OK");
+  EXPECT_EQ(prefs.path_hash_mode, 2);
+}
+
+TEST(CompanionNodePrefs, SettingsPreserveValidCoordinatesAndGpsInterval) {
+  NodePrefs prefs;
+  ASSERT_TRUE(settings::parseDecimal("-90", -90, 90, prefs.node_lat));
+  ASSERT_TRUE(settings::parseDecimal("179.123456", -180, 180, prefs.node_lon));
+  for (const char* input : {"", "nan", "inf", "1e999", "91", "5.0x", "0x1"}) {
+    EXPECT_FALSE(settings::parseDecimal(input, -90, 90, prefs.node_lat)) << input;
+  }
+  prefs.gps_interval = 473;
+  CaptureStream output;
+  ASSERT_TRUE(prefs.saveSerial(output));
+  ReplayStream input(output.text());
+  NodePrefs loaded;
+  ASSERT_TRUE(loaded.loadSerial(input));
+  EXPECT_EQ(loaded.node_lat, -90);
+  EXPECT_DOUBLE_EQ(loaded.node_lon, 179.123456);
+  EXPECT_EQ(loaded.gps_interval, 473U);
+  ReplayStream invalid("{lat:91,lon:181}");
+  EXPECT_FALSE(loaded.loadSerial(invalid));
+}
+
 /// Keep the saved gain preference when the hardware rejects a requested change.
 TEST(CompanionNodePrefs, RejectedGainDoesNotChangePreference) {
   NodePrefs prefs;
@@ -88,6 +153,32 @@ TEST(CompanionNodePrefs, RejectedGainDoesNotChangePreference) {
   ASSERT_TRUE(prefs.getRadioPrefs()->handleCommand("set radio.rxgain on", 0, reply));
   EXPECT_STREQ(reply, "Error: unsupported");
   EXPECT_EQ(prefs.rx_boosted_gain, 0);
+}
+
+/// Validate regional duty limits and preserve the actual rate across settings serialization.
+TEST(CompanionNodePrefs, DutyCycleValidationAndPersistence) {
+  NodePrefs prefs;
+  char reply[80];
+  for (const char* command : {"set dutycycle 0.1", "set dutycycle 1", "set dutycycle 5.125", "set dutycycle 100"}) {
+    ASSERT_TRUE(prefs.getRadioPrefs()->handleCommand(command, 0, reply));
+    ASSERT_EQ(strncmp(reply, "OK", 2), 0) << reply;
+    CaptureStream output;
+    ASSERT_TRUE(prefs.saveSerial(output));
+    ReplayStream input(output.text());
+    NodePrefs loaded;
+    ASSERT_TRUE(loaded.loadSerial(input));
+    EXPECT_NEAR(loaded.airtime_factor, prefs.airtime_factor, 0.000001f);
+  }
+  for (const char* command : {"set dutycycle 0", "set dutycycle 101", "set dutycycle nan",
+                              "set dutycycle 1 junk", "set dutycycle 1e99", "set dutycycle 0x1"}) {
+    ASSERT_TRUE(prefs.getRadioPrefs()->handleCommand(command, 0, reply));
+    EXPECT_EQ(strncmp(reply, "ERROR", 5), 0) << reply;
+    EXPECT_FLOAT_EQ(prefs.airtime_factor, 0.0f);
+  }
+  ASSERT_TRUE(prefs.getRadioPrefs()->handleCommand("set dutycycle 0.1", 0, reply));
+  ASSERT_STREQ(reply, "OK - 0.1%");
+  ASSERT_TRUE(prefs.getRadioPrefs()->handleCommand("get dutycycle", 0, reply));
+  EXPECT_STREQ(reply, "> 0.1%");
 }
 
 /// Verify companion node prefs two byte default preserves explicit widths.
@@ -105,13 +196,10 @@ TEST(CompanionNodePrefs, TwoByteDefaultPreservesExplicitWidths) {
   }
 }
 
-/// Verify companion node prefs RX gain settings round trip independently.
-TEST(CompanionNodePrefs, RxGainSettingsRoundTripIndependently) {
+TEST(CompanionNodePrefs, BoostedRxPreferenceSurvivesReload) {
   for (int enabled = 0; enabled < 2; ++enabled) {
     NodePrefs saved;
     saved.getRadioPrefs()->setRxGain(enabled);
-    saved.getRadioPrefs()->setFEMRxGain(!enabled);
-    saved.getRadioPrefs()->setFEMTxGain(enabled);
 
     CaptureStream output;
     ASSERT_TRUE(saved.saveSerial(output));
@@ -119,13 +207,9 @@ TEST(CompanionNodePrefs, RxGainSettingsRoundTripIndependently) {
     ReplayStream input(output.text());
     NodePrefs loaded;
     loaded.getRadioPrefs()->setRxGain(!enabled);
-    loaded.getRadioPrefs()->setFEMRxGain(enabled);
-    loaded.getRadioPrefs()->setFEMTxGain(!enabled);
 
     ASSERT_TRUE(loaded.loadSerial(input));
     EXPECT_EQ(enabled, loaded.getRadioPrefs()->getRxGain());
-    EXPECT_EQ(!enabled, loaded.getRadioPrefs()->getFEMRxGain());
-    EXPECT_EQ(enabled, loaded.getRadioPrefs()->getFEMTxGain());
   }
 }
 

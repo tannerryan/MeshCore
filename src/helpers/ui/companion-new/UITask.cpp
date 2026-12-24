@@ -742,10 +742,10 @@ public:
       _task->notify(UIEventType::ack);
 
       mesh::Packet* pkt;
-      if (_node_prefs->advert_loc_policy == ADVERT_LOC_NONE) {
-        pkt = _task->getMesh()->createSelfAdvert(_node_prefs->node_name);
-      } else {
+      if (_node_prefs->advert_loc_policy == ADVERT_LOC_SHARE) {
         pkt = _task->getMesh()->createSelfAdvert(_node_prefs->node_name, sensors.node_lat, sensors.node_lon);
+      } else {
+        pkt = _task->getMesh()->createSelfAdvert(_node_prefs->node_name);
       }
       if (pkt) {
         _task->getMesh()->sendZeroHop(pkt);

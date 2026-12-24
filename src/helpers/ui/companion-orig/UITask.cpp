@@ -560,10 +560,10 @@ void UITask::handleButtonDoublePress() {
       notify(UIEventType::ack);
   #endif
   mesh::Packet* pkt;
-  if (_node_prefs->advert_loc_policy == ADVERT_LOC_NONE) {
-    pkt = the_mesh->createSelfAdvert(_node_prefs->node_name);
-  } else {
+  if (_node_prefs->advert_loc_policy == ADVERT_LOC_SHARE) {
     pkt = the_mesh->createSelfAdvert(_node_prefs->node_name, sensors.node_lat, sensors.node_lon);
+  } else {
+    pkt = the_mesh->createSelfAdvert(_node_prefs->node_name);
   }
   if (pkt) {
     the_mesh->sendZeroHop(pkt);

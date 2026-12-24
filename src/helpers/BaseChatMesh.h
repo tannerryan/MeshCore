@@ -185,7 +185,7 @@ protected:
   virtual void sendFloodScoped(const mesh::GroupChannel& channel, mesh::Packet* pkt, uint32_t delay_millis=0);
 
   /// Load an advert blob by key prefix when storage is available.
-  virtual int  getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[]) { return 0; }  // not implemented
+  virtual int  getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[], size_t dest_capacity) { return 0; }  // not implemented
   /// Persist an advert blob when storage is available.
   virtual bool putBlobByKey(const uint8_t key[], int key_len, const uint8_t src_buf[], int len) { return false; }
 
@@ -245,7 +245,7 @@ public:
   /// Share one contact advertisement locally without relay hops.
   bool shareContactZeroHop(const ContactInfo& contact);
   /// Copy a contact advertisement into dest_buf. Returns byte length.
-  uint8_t exportContact(const ContactInfo& contact, uint8_t dest_buf[]);
+  uint8_t exportContact(const ContactInfo& contact, uint8_t dest_buf[], size_t dest_capacity);
   /// Import a valid contact advertisement into local state.
   bool importContact(const uint8_t src_buf[], uint8_t len);
   /// Clear the saved outgoing route to a contact.

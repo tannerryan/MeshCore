@@ -164,6 +164,7 @@ public:
     if (syncChanged) ++advanced;
   }
   using BaseChatMesh::onPeerDataRecv;
+  using BaseChatMesh::bootstrapRTCfromContacts;
   using BaseChatMesh::resetContacts;
   using BaseChatMesh::searchPeersByHash;
 };
@@ -180,6 +181,26 @@ struct MeshFixture {
 };
 
 }  // namespace
+
+/// Apply contact timestamps as an advance-only clock floor and reject an overflowing value.
+TEST(ContactSync, ClockRecoveryOnlyAdvances) {
+  MeshFixture fx;
+  ContactInfo contact{};
+  contact.id.pub_key[0] = 1;
+  contact.type = ADV_TYPE_CHAT;
+  contact.lastmod = 1699990000;
+  ASSERT_TRUE(fx.chat.addContact(contact));
+  fx.chat.bootstrapRTCfromContacts();
+  EXPECT_EQ(1700000000U, fx.rtc.getCurrentTime());
+  auto* stored = fx.chat.lookupContactByPubKey(contact.id.pub_key, PUB_KEY_SIZE);
+  ASSERT_NE(nullptr, stored);
+  stored->lastmod = 1700000010;
+  fx.chat.bootstrapRTCfromContacts();
+  EXPECT_EQ(1700000011U, fx.rtc.getCurrentTime());
+  stored->lastmod = UINT32_MAX;
+  fx.chat.bootstrapRTCfromContacts();
+  EXPECT_EQ(1700000011U, fx.rtc.getCurrentTime());
+}
 
 /// Verify contact sync only new room posts advance the cursor.
 TEST(ContactSync, OnlyNewRoomPostsAdvanceTheCursor) {

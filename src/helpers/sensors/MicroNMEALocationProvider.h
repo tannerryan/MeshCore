@@ -13,7 +13,7 @@
 // The first periodic fix uses a longer window for a cold start or weak sky view.
 // Zero keeps searching until a fix. The `gps firstfix` command changes this value.
 #ifndef GPS_FIRST_FIX_TIMEOUT_MS
-    #define GPS_FIRST_FIX_TIMEOUT_MS 3600000UL
+    #define GPS_FIRST_FIX_TIMEOUT_MS 300000UL
 #endif
 
 // in periodic mode, keep reading after the first valid fix until enough satellites
@@ -51,6 +51,7 @@ class MicroNMEALocationProvider : public LocationProvider {
     unsigned long _firstFixInWindow = 0;
     bool _goodFixInWindow = false;   // a fix that lets the GPS sleep (3D, or fix mode unknown)
     bool _acquiringPeriodically = false;
+    bool _hadFixAtAcquisitionStart = false;
     unsigned long _onceDeadline = 0;
     static const unsigned long TIME_SYNC_INTERVAL = 1800000;
 
@@ -109,6 +110,7 @@ class MicroNMEALocationProvider : public LocationProvider {
         _driver->begin();
         _driver->reset();
         _acquiringPeriodically = true;
+        _hadFixAtAcquisitionStart = _lastFix.valid;
         _acquisitionStarted = millis();
         _firstFixInWindow = 0;
         _goodFixInWindow = false;
@@ -165,7 +167,7 @@ class MicroNMEALocationProvider : public LocationProvider {
             _time_sync_needed = true;
         }
         if (_time_sync_needed && time_valid > 2 && _clock != nullptr && currentEpoch() != 0 && timeSyncAllowed()) {
-            _clock->setCurrentTime(getTimestamp());
+            _clock->advanceTo(getTimestamp());
             _time_sync_needed = false;
             _last_time_sync = millis();
         }
@@ -212,6 +214,7 @@ public:
             nmea.clear();
             time_valid = 0;
             _acquiringPeriodically = true;
+            _hadFixAtAcquisitionStart = _lastFix.valid;
             _acquisitionStarted = millis();
             _firstFixInWindow = 0;
             _goodFixInWindow = false;
@@ -462,10 +465,10 @@ public:
             }
         }
 
-        // a longer limit until a first fix has been obtained (cold start can be long)
+        // Keep the chosen window after the first fix so it can settle before power-down.
         if (_acquiringPeriodically) {
-            const uint32_t limit = _lastFix.valid ? GPS_PERIODIC_ACQUISITION_TIMEOUT_MS
-                                                  : _firstFixTimeoutSeconds * 1000UL;
+            const uint32_t limit = _hadFixAtAcquisitionStart ? GPS_PERIODIC_ACQUISITION_TIMEOUT_MS
+                                                            : _firstFixTimeoutSeconds * 1000UL;
             if (limit > 0 && (uint32_t)(millis() - _acquisitionStarted) >= limit) {
                 finishPeriodicAcquisition();
             }

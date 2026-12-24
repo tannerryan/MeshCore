@@ -1,6 +1,9 @@
 #include <Arduino.h>
 #include <bootloader_random.h>
-#include <SPIFFS.h>
+#include <LittleFS.h>
+#include <dirent.h>
+#include <errno.h>
+#include <esp_littlefs.h>
 #include <esp_partition.h>
 #include <nvs_flash.h>
 #include <nvs.h>
@@ -9,6 +12,8 @@
 #ifdef WITH_MQTT_OBSERVER
 #include <esp_private/esp_clk.h>
 #include <esp_timer.h>
+#include <helpers/observer/Observer.h>
+#include <helpers/observer/ObserverConfig.h>
 #endif
 #include "target.h"
 #include <helpers/sensors/MicroNMEALocationProvider.h>
@@ -200,7 +205,27 @@ static bool setStage(Stage value) {
   return ok && stage == value;
 }
 
-bool canProvision() { return stage == Fresh && SPIFFS.totalBytes() && !SPIFFS.usedBytes(); }
+/// Keep the existing flash layout. Arduino LittleFS uses the partition labeled spiffs.
+static const esp_partition_t* filesystemPartition() {
+  return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
+}
+
+/// Check directory contents because a formatted LittleFS already uses metadata blocks.
+static bool filesystemEmpty() {
+  const char* root = LittleFS.mountpoint();
+  if (!root) return false;
+  DIR* directory = opendir(root);
+  if (!directory) return false;
+  errno = 0;
+  dirent* entry;
+  do {
+    entry = readdir(directory);
+  } while (entry && (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")));
+  const bool empty = !entry && !errno;
+  return closedir(directory) == 0 && empty;
+}
+
+bool canProvision() { return stage == Fresh && filesystemEmpty(); }
 const uint8_t* verifiedKey() { return verified ? publicKey : nullptr; }
 
 bool identityReady(const uint8_t* key) {
@@ -222,17 +247,30 @@ static bool blank(const esp_partition_t* partition) {
   return true;
 }
 
-/// Disable transmission, record the pending erase and verify a newly formatted SPIFFS.
+/// Disable transmission, record the pending erase and verify an empty LittleFS.
 static bool clearFilesystem() {
   radio_driver.disableTx();
   verified = false;
   if (!setStage(Erasing)) return false;
-  SPIFFS.end();
-  return SPIFFS.format() && SPIFFS.begin(false) && SPIFFS.totalBytes() && !SPIFFS.usedBytes();
+  LittleFS.end();
+  const auto* partition = filesystemPartition();
+  if (!partition || LittleFS.mountpoint()) return false;
+  // Match Arduino's LittleFS formatter even when recovery skipped the initial mount.
+  const bool watchdog = disableCore0WDT();
+  const esp_err_t formatted = esp_littlefs_format_partition(partition);
+  if (watchdog) enableCore0WDT();
+  return formatted == ESP_OK && LittleFS.begin(false) && filesystemEmpty();
 }
 
 bool eraseServerStorage() {
-  return clearFilesystem() && setStage(Fresh);
+#ifdef WITH_MQTT_OBSERVER
+  observer::stop();
+#endif
+  if (!clearFilesystem()) return false;
+#ifdef WITH_MQTT_OBSERVER
+  if (!observer::eraseSavedConfig()) return false;
+#endif
+  return setStage(Fresh);
 }
 
 bool eraseStorage(bool rebuild) {
@@ -260,10 +298,9 @@ void mountM7Filesystem() {
   using namespace m7;
   stage = readStage();
   if (stage != Fault && stage != Erasing) {
-    if (SPIFFS.begin(false)) return;
-    const auto* partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
-                                                     ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
-    if (stage == Unknown && blank(partition) && SPIFFS.begin(true) && setStage(Fresh)) return;
+    if (LittleFS.begin(false)) return;
+    if (stage == Unknown && blank(filesystemPartition()) && LittleFS.begin(true) &&
+        filesystemEmpty() && setStage(Fresh)) return;
   }
   Serial.println("Storage unavailable. TX off. Back up flash before recovery.");
   recovery();

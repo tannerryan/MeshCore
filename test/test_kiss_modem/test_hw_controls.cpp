@@ -245,6 +245,17 @@ TEST_F(KissHwControlTest, VersionIsTwo) {
   EXPECT_EQ(hw1({HW_CMD_GET_VERSION}), (std::vector<uint8_t>{HW_RESP(HW_CMD_GET_VERSION), 2, 0}));
 }
 
+TEST_F(KissHwControlTest, AcceptsWireCommand04WithoutDelayingCompletion) {
+  serial.pushRx({KISS_FEND, 0x04, 255, KISS_FEND});
+  modem.loop();
+  ASSERT_TRUE(serial.takeHardwareFrames().empty());
+  startTxAndHold();
+  radio.send_complete = true;
+  modem.loop();
+  modem.loop();
+  EXPECT_EQ(serial.takeHardwareFrames(), (std::vector<std::vector<uint8_t>>{{HW_RESP_TX_DONE, 1}}));
+}
+
 /// Verify every M1 integer bandwidth applies its canonical radio value.
 TEST_F(KissHwControlTest, SetRadioAcceptsEverySupportedBandwidth) {
   static float appliedWidth;

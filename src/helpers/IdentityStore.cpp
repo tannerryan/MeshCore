@@ -92,7 +92,7 @@ bool IdentityStore::mainMissing() const {
 bool IdentityStore::loadOrCreateMain(mesh::LocalIdentity& id, mesh::LocalIdentity (*generate)()) {
   if (load("_main", id)) {
 #if defined(NRF52_PLATFORM)
-    return m1::identityReady();
+    return m1::identityReady(id.pub_key);
 #elif defined(ARDUINO_ARCH_ESP32)
     return m7::identityReady(id.pub_key);
 #else
@@ -164,7 +164,7 @@ bool IdentityStore::save(const char* name, const mesh::LocalIdentity& id) {
   if (!readIdentity(path, committed) || !committed.matchesKeyPair(id)) return false;
   _fs->remove(backup);
 #if defined(NRF52_PLATFORM)
-  if (!strcmp(name, "_main")) return m1::identityReady();
+  if (!strcmp(name, "_main")) return m1::identityReady(id.pub_key);
 #elif defined(ARDUINO_ARCH_ESP32)
   if (!strcmp(name, "_main")) return m7::identityReady(id.pub_key);
 #endif

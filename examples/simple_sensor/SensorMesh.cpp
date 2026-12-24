@@ -102,14 +102,6 @@ static uint8_t copyTelemWithoutGPS(uint8_t* dest, const uint8_t* buf, uint8_t si
   return n;
 }
 
-/// Check whether a subscription requests a position change threshold.
-static bool hasGPSDelta(const uint8_t* deltas, uint8_t len) {
-  for (uint8_t i = 0; i + 2 < len; i += 2 + LPPData::getDataSize(deltas[i + 1])) {
-    if (deltas[i + 1] == LPP_GPS) return true;
-  }
-  return false;
-}
-
 /// Decode the first matching telemetry value or return the supplied default.
 static float findTelemValue(const uint8_t* buf, uint8_t size, uint8_t channel, uint8_t type, float def_value) {
   uint8_t i = 0;
@@ -135,6 +127,10 @@ bool SensorMesh::telemHasChanged(ClientInfo* c) {
   uint8_t size = telemetry.getSize();
   uint8_t i = 0;
   bool changed = false;
+  bool hasGPS;
+  if (!LPPData::validDeltaRecords(c->extra.sensor.min_deltas,
+                                  c->extra.sensor.min_deltas_len,
+                                  sizeof(c->extra.sensor.prev_telem), hasGPS)) return false;
 
   while (i + 2 < c->extra.sensor.min_deltas_len) {
     uint8_t ch = c->extra.sensor.min_deltas[i];    // Get channel #
@@ -270,11 +266,11 @@ uint8_t SensorMesh::handleRequest(ClientInfo* from, uint32_t sender_timestamp, u
     }
   }
   if (req_type == REQ_TYPE_SUBSCRIBE && payload_len >= 8 && (perms & PERM_ACL_ROLE_MASK) >= PERM_ACL_READ_ONLY) {
-    memcpy(&from->extra.sensor.push_tag, &payload[0], 4);
     uint16_t timeout_secs;
     memcpy(&timeout_secs, &payload[4], 2);
     uint8_t  reserved = payload[6];
     uint8_t  min_deltas_len = payload[7];
+    bool hasGPS = false;
     RegionEntry* r;
     if (recv_pkt_region && !recv_pkt_region->isWildcard()) {   // use request scope
       r = recv_pkt_region;
@@ -283,7 +279,11 @@ uint8_t SensorMesh::handleRequest(ClientInfo* from, uint32_t sender_timestamp, u
     }
     uint8_t reply_len;
     if (r && min_deltas_len >= 3 && min_deltas_len <= sizeof(from->extra.sensor.min_deltas)
-        && !(from->shared_login && hasGPSDelta(&payload[8], min_deltas_len))) {   // no movement alerts without location access
+        && payload_len >= 8 + min_deltas_len &&
+        LPPData::validDeltaRecords(&payload[8], min_deltas_len,
+                                   sizeof(from->extra.sensor.prev_telem), hasGPS) &&
+        !(from->shared_login && hasGPS)) {   // no movement alerts without location access
+      memcpy(&from->extra.sensor.push_tag, &payload[0], 4);
       from->extra.sensor.scope_region_id = r->id;
       from->extra.sensor.expiry_timestamp = getRTCClock()->getCurrentTime() + timeout_secs;
       from->extra.sensor.min_deltas_len = min_deltas_len;
@@ -546,22 +546,26 @@ void SensorMesh::handleCommand(ClientInfo* from, uint32_t sender_timestamp, char
     if (sp == NULL) {
       strcpy(reply, "Err - bad params");
     } else {
-      int hex_len = min(sp - hex, PUB_KEY_SIZE*2);
-      uint8_t pubkey[PUB_KEY_SIZE];
-
       *sp++ = 0;   // replace space with null terminator
 
-      if (mesh::Utils::fromHex(pubkey, hex_len / 2, hex)) {
-        uint8_t perms = atoi(sp);
-        if (acl.applyPermissions(self_id, pubkey, hex_len / 2, perms)) {
+      uint8_t pubkey[PUB_KEY_SIZE];
+      const size_t hex_len = strlen(hex);
+      long perms;
+      if (hex_len == 0 || hex_len > PUB_KEY_SIZE * 2 || (hex_len & 1) ||
+          !mesh::Utils::fromHex(pubkey, hex_len / 2, hex)) {
+        strcpy(reply, "Err - bad pubkey");
+      } else if (!settings::parseUnsigned(sp, UINT8_MAX, perms) ||
+          (perms & ~(PERM_ACL_ROLE_MASK | PERM_RECV_ALERTS_LO | PERM_RECV_ALERTS_HI)) ||
+          (perms != 0 && (perms & PERM_ACL_ROLE_MASK) == 0)) {
+        strcpy(reply, "Err - invalid params");
+      } else {
+        if (acl.applyPermissions(self_id, pubkey, hex_len / 2, static_cast<uint8_t>(perms))) {
           const bool saved = acl.save(_fs);
           dirty_contacts_expiry = saved ? 0 : futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
           strcpy(reply, saved ? "OK" : "Err - permissions changed but not saved");
         } else {
           strcpy(reply, "Err - invalid params");
         }
-      } else {
-        strcpy(reply, "Err - bad pubkey");
       }
     }
   } else if (sender_timestamp == 0 && strcmp(command, "get acl") == 0) {
@@ -894,7 +898,6 @@ SensorMesh::SensorMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::Millise
   _prefs.rx_delay_base =   0.0f;
   _prefs.tx_delay_factor = 0.5f;
   _prefs.direct_tx_delay_factor = 0.2f;
-  StrHelper::strncpy(_prefs.node_name, ADVERT_NAME, sizeof(_prefs.node_name));
   _prefs.node_lat = ADVERT_LAT;
   _prefs.node_lon = ADVERT_LON;
   _prefs.password[0] = 0;
@@ -909,23 +912,25 @@ SensorMesh::SensorMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::Millise
   _prefs.flood_max = 64;
   _prefs.interference_threshold = 0;  // disabled
   _prefs.cad_enabled = 0;             // Hardware CAD before TX starts off.
+#ifdef SX126X_RX_BOOSTED_GAIN
+  _prefs.rx_boosted_gain = SX126X_RX_BOOSTED_GAIN;
+#endif
 
   // GPS defaults
   _prefs.gps_enabled = 0;
   _prefs.gps_interval = 0;
   _prefs.advert_loc_policy = ADVERT_LOC_NONE;
-  _prefs.radio_fem_rxgain = 1;
-  _prefs.radio_fem_txgain = 0;
 
   memset(default_scope.key, 0, sizeof(default_scope.key));
 }
 
 void SensorMesh::begin(FILESYSTEM* fs) {
   last_read_ms = static_cast<uint32_t>(_ms->getMillis()) - SENSOR_READ_INTERVAL_SECS * 1000U;
-  mesh::Mesh::begin();
   _fs = fs;
+  makeFactoryNodeName(_prefs.node_name, ADVERT_NAME, self_id.pub_key);
   // load persisted prefs
   const bool restoreTx = _cli.loadPrefs(_fs, radio_driver);
+  mesh::Mesh::begin();
 
   acl.load(_fs, self_id);
   region_map.load(_fs);
@@ -951,6 +956,9 @@ void SensorMesh::begin(FILESYSTEM* fs) {
   }
 
   radio_driver.configure(LoRaProfile::from(_prefs), restoreTx);
+  if (!radio_driver.setRxBoostedGainMode(_prefs.rx_boosted_gain)) {
+    Serial.println("Error: could not apply saved RX gain");
+  }
 
   board.attachDynamicPrefs(_prefs.getCustom());
 
@@ -968,7 +976,7 @@ bool SensorMesh::formatFileSystem() {
 #if defined(NRF52_PLATFORM)
     return m1::reset(InternalFS);
 #elif defined(ESP32)
-    return SPIFFS.format();
+    return LittleFS.format();
 #else
     #error "need to implement file system erase"
     return false;

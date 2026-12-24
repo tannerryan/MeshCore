@@ -177,3 +177,8 @@ uint32_t StrHelper::fromHex(const char* src) {
   }
   return n;
 }
+
+void makeFactoryNodeName(char (&name)[32], const char* role, const uint8_t* publicKey) {
+  snprintf(name, sizeof(name), "%.22s-%02x%02x%02x%02x", role,
+           unsigned(publicKey[0]), unsigned(publicKey[1]), unsigned(publicKey[2]), unsigned(publicKey[3]));
+}

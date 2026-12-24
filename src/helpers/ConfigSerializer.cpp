@@ -1,5 +1,6 @@
 #include "ConfigSerializer.h"
 #include <stdlib.h>   // atoi/atol/atof (Arduino.h pulls this in on-device, native builds do not)
+#include "SettingsValidation.h"
 
 bool ConfigSerializer::saveSerial(Stream& s, bool closeObject) {
   Context context(&s, OP::WRITE);
@@ -318,6 +319,50 @@ void ConfigSerializer::def(const char* key, float& value, int decimals) {
     if (_context->keyMatch(_depth, key)) {
       value = (float) atof(_context->getToken());
     }
+  }
+}
+
+void ConfigSerializer::defRange(const char* key, uint8_t& value, long maximum) {
+  if (_context->op() == OP::WRITE) {
+    if (value <= maximum) def(key, value);
+    else _context->success = false;
+  } else if (_context->keyMatch(_depth, key)) {
+    long parsed;
+    if (settings::parseUnsigned(_context->getToken(), maximum, parsed)) value = parsed;
+    else _context->success = false;
+  }
+}
+
+void ConfigSerializer::defZeroOrRange(const char* key, uint8_t& value, long minimum, long maximum) {
+  if (_context->op() == OP::WRITE) {
+    if (value == 0 || (value >= minimum && value <= maximum)) def(key, value);
+    else _context->success = false;
+  } else if (_context->keyMatch(_depth, key)) {
+    long parsed;
+    if (settings::parseUnsigned(_context->getToken(), maximum, parsed) &&
+        (parsed == 0 || parsed >= minimum)) value = static_cast<uint8_t>(parsed);
+    else _context->success = false;
+  }
+}
+
+void ConfigSerializer::defRange(const char* key, float& value, double minimum, double maximum) {
+  if (_context->op() == OP::WRITE) {
+    if (settings::inRange(value, minimum, maximum)) def(key, value, 6);
+    else _context->success = false;
+  } else if (_context->keyMatch(_depth, key)) {
+    double parsed;
+    if (settings::parseDecimal(_context->getToken(), minimum, maximum, parsed)) value = parsed;
+    else _context->success = false;
+  }
+}
+
+void ConfigSerializer::defRange(const char* key, double& value, double minimum, double maximum) {
+  if (_context->op() == OP::WRITE) {
+    if (settings::inRange(value, minimum, maximum)) def(key, value);
+    else _context->success = false;
+  } else if (_context->keyMatch(_depth, key) &&
+             !settings::parseDecimal(_context->getToken(), minimum, maximum, value)) {
+    _context->success = false;
   }
 }
 

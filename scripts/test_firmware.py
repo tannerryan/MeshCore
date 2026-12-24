@@ -197,12 +197,14 @@ class FirmwareArtifactsTest(unittest.TestCase):
                                     "properties": []}))
             else:
                 members = ("framework/framework-arduinoespressif32/LICENSE.md", "framework/ESP-IDF/LICENSE",
+                           "MeshCore/licenses/esp_littlefs-LICENSE", "MeshCore/licenses/littlefs-LICENSE",
                            "library/ESP32-CH390/LICENSE", "library/ESP32-CH390/NOTICE")
                 archive.writestr(f"MeshCore/{firmware.CH390_PATCH}", Path(firmware.CH390_PATCH).read_bytes())
                 archive.writestr("MeshCore/variants/thinknode_m7/ch390-startup-NOTICE", "patch terms")
                 components.append({"type": "library", "name": "ESP32-CH390", "properties": []})
                 components.extend(({"type": "library", "name": "TLSF", "properties": []},
-                                   {"type": "library", "name": "SPIFFS", "properties": []},
+                                   {"type": "library", "name": "esp_littlefs", "properties": []},
+                                   {"type": "library", "name": "littlefs", "properties": []},
                                    {"type": "library", "name": "wpa_supplicant", "properties": []}))
             for member in members:
                 archive.writestr(member, "terms")
@@ -225,18 +227,24 @@ class FirmwareArtifactsTest(unittest.TestCase):
         symbols = ("00100000 T xTaskGetTickCount\n00010001 t cJSON_Delete\n"
                    "00010002 B lwip_socket\n         U http_parser_parse_url\n"
                    "00010003 T ble_hs_conn_addrs\n00010004 T tlsf_add_pool\n"
-                   "00010005 T SPIFFS_mount\n00010006 T aes_unwrap\n"
+                   "00010005 T esp_littlefs_mount\n00010006 T lfs_mount\n00010007 T aes_unwrap\n"
                    "00010007 T _ZN10CayenneLPP5resetEv\n"
                    "00010008 T tu_fifo_clear\n00010009 T _ZN13BLEConnection6bondedEv")
         with patch.object(firmware, "installed_package", return_value=self.scratch), \
                 patch.object(firmware, "captured", return_value=symbols):
             versions = {"toolchain-xtensa-esp-elf": "1", "toolchain-gccarmnoneeabi": "2"}
             self.assertEqual(firmware.linked_libraries(self.scratch, versions, "thinknode_m7", "app"),
-                             {"FreeRTOS", "cJSON", "NimBLE", "TLSF", "SPIFFS",
+                             {"FreeRTOS", "cJSON", "NimBLE", "TLSF", "esp_littlefs", "littlefs",
                               "wpa_supplicant", "CayenneLPP", "Adafruit TinyUSB Library",
                               "Adafruit Bluefruit nRF52 Libraries"})
             with self.assertRaisesRegex(ValueError, "SDK symbols"):
                 firmware.linked_libraries(self.scratch, versions, "rak4631", "app")
+        with patch.object(firmware, "installed_package", return_value=self.scratch), \
+                patch.object(firmware, "captured", return_value=(
+                    "00010000 T xTaskGetTickCount\n00010001 T CRYS_HASH_Init\n"
+                    "00010002 T lfs_mount\n")):
+            self.assertEqual(firmware.linked_libraries(self.scratch, versions, "rak4631", "app"),
+                             {"FreeRTOS", "ARM CryptoCell CC310"})
 
     def test_sdk_notices_require_members_and_matching_inventory(self):
         for board, target in (("rak4631", "RAK_4631_repeater"), ("thinknode_m7", "ThinkNode_M7_observer")):
@@ -276,7 +284,7 @@ class FirmwareArtifactsTest(unittest.TestCase):
                                "Adafruit TinyUSB Library", "Adafruit Bluefruit nRF52 Libraries",
                                "CayenneLPP")
                               if board == "rak4631" else
-                              ("TLSF", "SPIFFS", "wpa_supplicant", "CayenneLPP"))
+                              ("TLSF", "esp_littlefs", "littlefs", "wpa_supplicant", "CayenneLPP"))
             for omitted in required_parts:
                 with self.subTest(board=board, component=omitted):
                     remaining = [part for part in inventory["components"] if part["name"] != omitted]

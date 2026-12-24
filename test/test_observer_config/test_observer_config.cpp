@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <Arduino.h>
+#include <string>
 
 namespace {
 Stream Serial;
@@ -8,6 +9,8 @@ Stream Serial;
 #include "helpers/observer/ObserverConfig.cpp"
 
 namespace {
+
+constexpr uint8_t NodeKey[PUB_KEY_SIZE] = {0x42};
 
 /// Fixture for observer config cases.
 class ObserverConfigTest : public ::testing::Test {
@@ -18,11 +21,74 @@ protected:
 
   /// Reset fixture state before each test case.
   void SetUp() override {
-    Preferences::clear();
-    ASSERT_TRUE(observer::load(config));
+    Preferences::reset();
+    ASSERT_TRUE(observer::load(config, NodeKey));
     ASSERT_TRUE(observer::configure(config, "mqtt.iata", "TST"));
   }
 };
+
+TEST_F(ObserverConfigTest, WifiCredentialsAcceptPassphrasesAndCompleteHexKeys) {
+  const auto setPassword = [&](const char* value) {
+    return observer::configure(config, "mqtt.wifi.password", value);
+  };
+  EXPECT_TRUE(setPassword(""));
+  EXPECT_FALSE(setPassword("1234567"));
+  EXPECT_TRUE(setPassword("valid passphrase"));
+  EXPECT_TRUE(setPassword(std::string(63, 'p').c_str()));
+  EXPECT_FALSE(setPassword(std::string(64, 'p').c_str()));
+  EXPECT_FALSE(setPassword(std::string(65, 'a').c_str()));
+  EXPECT_FALSE(setPassword("control\ncharacter"));
+  const std::string psk = std::string(32, 'a') + std::string(32, 'B');
+  ASSERT_TRUE(setPassword(psk.c_str()));
+  ASSERT_TRUE(observer::save(config));
+  ASSERT_TRUE(observer::load(config, NodeKey));
+  EXPECT_STREQ(config.wifiPassword, psk.c_str());
+}
+
+/// Keep reporting disabled at provision time, with role-specific per-slot TX preferences.
+TEST_F(ObserverConfigTest, PerSlotTxModesAndFactoryDefaults) {
+  ASSERT_TRUE(observer::load(config, NodeKey, observer::TxAdvert));
+  EXPECT_EQ(broker.tx, observer::TxAdvert);
+  EXPECT_FALSE(observer::endpoint(broker, target));
+  ASSERT_TRUE(observer::configure(config, "mqtt.iata", "TST"));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "analyzer-us"));
+  ASSERT_TRUE(observer::configure(config, "mqtt2.tx", "off"));
+  ASSERT_TRUE(observer::configure(config, "mqtt3.tx", "on"));
+  ASSERT_TRUE(observer::configure(config, "mqtt4.tx", "advert"));
+  EXPECT_FALSE(observer::configure(config, "mqtt4.tx", "other"));
+  ASSERT_TRUE(observer::save(config));
+  observer::Config reloaded;
+  ASSERT_TRUE(observer::load(reloaded, NodeKey));
+  EXPECT_EQ(reloaded.brokers[0].tx, observer::TxAdvert);
+  EXPECT_EQ(reloaded.brokers[1].tx, observer::TxOff);
+  EXPECT_EQ(reloaded.brokers[2].tx, observer::TxOn);
+  EXPECT_EQ(reloaded.brokers[3].tx, observer::TxAdvert);
+}
+
+/// Require local MQTT configuration after an identity change or reset.
+TEST_F(ObserverConfigTest, IdentityChangeAndResetDisableReporting) {
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "analyzer-us"));
+  ASSERT_TRUE(observer::configure(config, "mqtt.wifi.ssid", "fixture-network"));
+  ASSERT_TRUE(observer::configure(config, "mqtt.wifi.password", "fixture-secret"));
+  ASSERT_TRUE(observer::save(config));
+  constexpr uint8_t ReplacementKey[PUB_KEY_SIZE] = {0x42, 0x01};
+  ASSERT_FALSE(observer::load(config, ReplacementKey));
+  EXPECT_FALSE(observer::endpoint(broker, target));
+  EXPECT_STREQ(config.wifiSsid, "");
+  EXPECT_STREQ(config.wifiPassword, "");
+  ASSERT_TRUE(observer::load(config, NodeKey));
+  EXPECT_TRUE(observer::endpoint(broker, target));
+  EXPECT_STREQ(config.wifiPassword, "fixture-secret");
+  Preferences other;
+  ASSERT_TRUE(other.begin("unrelated"));
+  ASSERT_EQ(other.putBytes("record", "x", 1), 1U);
+  ASSERT_TRUE(observer::eraseSavedConfig());
+  ASSERT_TRUE(observer::load(config, NodeKey));
+  EXPECT_FALSE(observer::endpoint(broker, target));
+  EXPECT_STREQ(config.wifiSsid, "");
+  EXPECT_STREQ(config.wifiPassword, "");
+  EXPECT_EQ(other.getBytesLength("record"), 1U);
+}
 
 /// Verify observer config switching presets clears endpoint and credentials for that slot.
 TEST_F(ObserverConfigTest, SwitchingPresetsClearsEndpointAndCredentialsForThatSlot) {
@@ -209,7 +275,7 @@ TEST_F(ObserverConfigTest, PersistsNewSettingsWithoutChangingOtherSlots) {
   ASSERT_TRUE(observer::save(config));
 
   observer::Config saved;
-  ASSERT_TRUE(observer::load(saved));
+  ASSERT_TRUE(observer::load(saved, NodeKey));
   EXPECT_STREQ(saved.options.origin, "North hill");
   EXPECT_EQ(saved.options.statusMinutes, 1);
   EXPECT_EQ(saved.options.neighborHours, 336);
@@ -235,7 +301,7 @@ TEST_F(ObserverConfigTest, RequiresTheCompleteInitialConfiguration) {
   ASSERT_TRUE(prefs.begin("mqtt-observer"));
   const size_t truncatedSize = sizeof(config) - 1;
   ASSERT_EQ(prefs.putBytes("config", &config, truncatedSize), truncatedSize);
-  EXPECT_FALSE(observer::load(config));
+  EXPECT_FALSE(observer::load(config, NodeKey));
   EXPECT_EQ(config.version, 1);
   EXPECT_STREQ(config.region, "");
   EXPECT_STREQ(config.ntp, "time.cloudflare.com");
@@ -251,14 +317,14 @@ TEST_F(ObserverConfigTest, CorruptOptionsUseDefaultsAndRejectedSaveRetainsPrevio
   EXPECT_FALSE(observer::save(config));
 
   observer::Config saved;
-  ASSERT_TRUE(observer::load(saved));
+  ASSERT_TRUE(observer::load(saved, NodeKey));
   EXPECT_STREQ(saved.options.origin, "Original title");
   EXPECT_EQ(saved.options.slots[4].neighbors, observer::NeighborsAuto);
 
   Preferences prefs;
   ASSERT_TRUE(prefs.begin("mqtt-observer"));
   ASSERT_EQ(prefs.putBytes("config", &config, sizeof(config)), sizeof(config));
-  EXPECT_FALSE(observer::load(saved));
+  EXPECT_FALSE(observer::load(saved, NodeKey));
   EXPECT_STREQ(saved.options.origin, "");
   EXPECT_STREQ(saved.ntp, "time.cloudflare.com");
   EXPECT_EQ(saved.brokers[0].filter, 0xffff);
@@ -275,7 +341,7 @@ TEST_F(ObserverConfigTest, PreservesSavedNtpOverride) {
   ASSERT_TRUE(observer::save(config));
 
   observer::Config saved;
-  ASSERT_TRUE(observer::load(saved));
+  ASSERT_TRUE(observer::load(saved, NodeKey));
   EXPECT_STREQ(saved.ntp, "ntp.example.test");
 }
 

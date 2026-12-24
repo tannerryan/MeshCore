@@ -34,9 +34,6 @@ The first build downloads dependencies. Files appear in `out/<target>/`.
 
 ## Run the tests
 
-Give each shared C++ declaration, local definition and test case one concise
-Doxygen sentence about its behavior or invariant.
-
 Use a C++ compiler for native tests. MQTT tests require C99, C++17, OpenSSL
 headers and libcrypto. CI uses Clang 22 with compiler-rt for fuzzing. Set
 `OPENSSL_PREFIX` to the OpenSSL installation directory if the compiler cannot

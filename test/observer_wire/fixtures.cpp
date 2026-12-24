@@ -74,6 +74,8 @@ int checkNeighbors(const mesh::LocalIdentity& sender, const mesh::LocalIdentity&
   observer::Capture ignored = received;
   ignored.transmitted = true;
   if (observer::readNeighbor(ignored, receiver.pub_key, neighbor)) return 13;
+  if (!observer::isSelfAdvert(ignored, sender.pub_key) || observer::isSelfAdvert(ignored, receiver.pub_key) ||
+      observer::isSelfAdvert(received, sender.pub_key)) return 30;
   ignored = received;
   ignored.snr = NAN;
   if (observer::readNeighbor(ignored, receiver.pub_key, neighbor)) return 14;
@@ -88,6 +90,9 @@ int checkNeighbors(const mesh::LocalIdentity& sender, const mesh::LocalIdentity&
   relayed.setPathHashCount(1);
   relayed.path[0] = 0xAD;
   if (observer::readNeighbor(receivedAdvert(relayed), receiver.pub_key, neighbor)) return 17;
+  ignored = receivedAdvert(relayed);
+  ignored.transmitted = true;
+  if (observer::isSelfAdvert(ignored, sender.pub_key)) return 31;
 
   mesh::Packet scoped = advert;
   scoped.header = (PAYLOAD_TYPE_ADVERT << PH_TYPE_SHIFT) | ROUTE_TYPE_TRANSPORT_FLOOD;
@@ -139,6 +144,15 @@ int checkNeighbors(const mesh::LocalIdentity& sender, const mesh::LocalIdentity&
   memset(snapshot.scopes, 'a', sizeof(snapshot.scopes) - 1);
   strcpy(snapshot.defaultScope, "*");
   if (!observer::neighborsJson(snapshot, escapedName, key, timestamp, 10000100000ULL, json, sizeof(json))) return 29;
+
+  snapshot = {};
+  observer::recordNeighbor(snapshot, older);
+  observer::recordNeighbor(snapshot, concurrent);
+  observer::expireNeighbors(snapshot, older.heardAt + 96 * 3600000ULL);
+  if (snapshot.count != 1 || snapshot.entries[0].heardAt != concurrent.heardAt) return 32;
+  observer::expireNeighbors(snapshot, concurrent.heardAt + 96 * 3600000ULL);
+  if (snapshot.count != 0 || !observer::neighborsJson(snapshot, name, key, timestamp, monotonic,
+                     json, sizeof(json)) || !strstr(json, "\"neighbors\":[]")) return 33;
   return 0;
 }
 

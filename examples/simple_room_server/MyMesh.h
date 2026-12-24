@@ -6,7 +6,7 @@
 #if defined(NRF52_PLATFORM)
   #include <InternalFileSystem.h>
 #elif defined(ESP32)
-  #include <SPIFFS.h>
+  #include <LittleFS.h>
 #endif
 
 #include <helpers/ArduinoHelpers.h>
@@ -190,11 +190,7 @@ protected:
 #if ENV_INCLUDE_GPS == 1
   /// Apply saved GPS preferences to the sensor manager.
   void applyGpsPrefs() {
-    if (sensors.getSettingByKey("gps_interval") != nullptr) {
-      char interval[11];
-      snprintf(interval, sizeof(interval), "%lu", (unsigned long)_prefs.gps_interval);
-      sensors.setSettingValue("gps_interval", interval);
-    }
+    sensors.setGpsUpdateInterval(_prefs.gps_interval);
     _prefs.getGpsPrefs()->apply(sensors);
   }
 #endif

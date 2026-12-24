@@ -208,6 +208,4 @@ public:
   /// Report whether boosted receive gain is enabled.
   virtual bool getRxBoostedGainMode() const { return false; }
   
-  /// Configure additional spreading factor detectors if the adapter supports them.
-  virtual bool configSideDetectors(const uint8_t sideDetSFs[], uint8_t num, float bw) { return false; }
 };

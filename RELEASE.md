@@ -9,7 +9,8 @@ build records, inventories, notices and checksums.
 1. [Choose the target](docs/installation.md#choose-a-target) for your board and
    role. Its files are in `out/<target>/`.
 2. Match the target name and commit prefix in the filename and `-build.json`.
-   Check `firmware_version` and `source_dirty`. A local build can be dirty.
+   Check `firmware_version` and `source_dirty`. A dirty-source build includes
+   local changes, so its commit prefix does not identify the exact source.
 3. With the complete local bundle, including its images, run the checksum
    command in that directory with the matching filename.
 
@@ -26,6 +27,10 @@ bundle. Local builds use a `<target>-v1.0.0-<sha8>` filename and a
 
 Use trusted files. Checksums detect changes. The build does not sign images for
 device verification or provide rollback protection.
+
+Local dirty-source artifacts are development builds, not verified releases.
+Their checksums confirm file integrity within the bundle, not the origin or
+review status of the source changes. Review those changes before installing.
 
 The `.cdx.json` file lists identified components. The notices ZIP contains
 available license and attribution files.

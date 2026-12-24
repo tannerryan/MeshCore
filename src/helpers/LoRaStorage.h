@@ -1,7 +1,11 @@
 #pragma once
 
 #include "FileSnapshot.h"
+#include "AirtimePrefs.h"
 #include "LoRaProfile.h"
+#ifdef NRF52_PLATFORM
+#include "nrf52/MountFilesystem.h"
+#endif
 
 namespace lora {
 
@@ -155,21 +159,38 @@ inline void tail(char* out, uint32_t crc, bool enabled) {
            (unsigned long)~checksum(crc, &flag, 1));
 }
 
-#if defined(ARDUINO_ARCH_ESP32)
 constexpr size_t BindingSize = sizeof(",txid:\"\"") - 1 + PUB_KEY_SIZE * 2;
-/// Encode the verified M7 public key. Fail until identityReady succeeds.
-inline bool binding(char (&out)[BindingSize + 1]) {
-  const auto* key = m7::verifiedKey();
+/// Encode the supplied verified public key in the permission record format.
+inline bool binding(char (&out)[BindingSize + 1], const uint8_t* key) {
   if (!key) return false;
   strcpy(out, ",txid:\"");
   for (unsigned i = 0; i < PUB_KEY_SIZE; ++i) sprintf(out + 7 + 2 * i, "%02x", key[i]);
   strcpy(out + BindingSize - 1, "\"");
   return true;
 }
+
+/// Verify that the identity immediately before the permission trailer is the supplied key.
+inline bool matchesBinding(File& file, const uint8_t* key) {
+  char id[BindingSize + 1];
+  uint8_t stored[BindingSize];
+  return binding(id, key) && file.size() >= BindingSize + TailSize &&
+      file.seek(file.size() - BindingSize - TailSize) &&
+      file.read(stored, BindingSize) == BindingSize && memcmp(stored, id, BindingSize) == 0;
+}
+
+#if defined(ARDUINO_ARCH_ESP32) || defined(NRF52_PLATFORM)
+/// Borrow this board's currently verified main identity.
+inline const uint8_t* verifiedKey() {
+#if defined(NRF52_PLATFORM)
+  return m1::verifiedKey();
+#else
+  return m7::verifiedKey();
+#endif
+}
 #endif
 
 /** Classify a complete snapshot without changing it.
- * The M7 On classification also checks the current identity binding.
+ * An On record on either board must match the current identity.
  */
 inline State verify(File& file, uint32_t start) {
   if (!file || file.size() <= TailSize || !file.seek(0)) return State::Unknown;
@@ -185,12 +206,8 @@ inline State verify(File& file, uint32_t start) {
   char expected[TailSize + 1];
   tail(expected, start, true);
   if (memcmp(buf, expected, TailSize) == 0) {
-#if defined(ARDUINO_ARCH_ESP32)
-    char id[BindingSize + 1];
-    uint8_t stored[BindingSize];
-    if (!binding(id) || file.size() < BindingSize + TailSize ||
-        !file.seek(file.size() - BindingSize - TailSize) ||
-        file.read(stored, BindingSize) != BindingSize || memcmp(stored, id, BindingSize)) return State::Unbound;
+#if defined(ARDUINO_ARCH_ESP32) || defined(NRF52_PLATFORM)
+    if (!matchesBinding(file, verifiedKey())) return State::Unbound;
 #endif
     return State::On;
   }
@@ -249,10 +266,10 @@ bool save(FILESYSTEM* fs, const char* path, const char* role, const LoRaProfile&
   const bool saved = file_snapshot::save(fs, path, [&](File& file) {
     Writer writer(file, start);
     if (!serialize(writer) || !writer.good) return false;
-#if defined(ARDUINO_ARCH_ESP32)
+#if defined(ARDUINO_ARCH_ESP32) || defined(NRF52_PLATFORM)
     if (enabled) {
       char id[BindingSize + 1];
-      if (!binding(id) || writer.write(reinterpret_cast<uint8_t*>(id), BindingSize) != BindingSize) return false;
+      if (!binding(id, verifiedKey()) || writer.write(reinterpret_cast<uint8_t*>(id), BindingSize) != BindingSize) return false;
     }
 #endif
     char suffix[TailSize + 1];
@@ -312,6 +329,10 @@ bool loadConfig(FILESYSTEM* fs, const char* role, Prefs& prefs, State& state) {
     file.close();
     if (loaded) {
       state = path == paths[0] ? (revoked(fs, path) ? State::Off : grant) : State::Unknown;
+      if (!airtime::validFactor(prefs.airtime_factor)) {
+        prefs.airtime_factor = airtime::MaxFactor;
+        state = State::Off;
+      }
       return true;
     }
     if (grant != State::Fault) break;

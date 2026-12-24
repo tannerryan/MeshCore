@@ -1,5 +1,7 @@
 #pragma once
 
+#include "SettingsValidation.h"
+
 #include "Mesh.h"
 #include <helpers/IdentityStore.h>
 #include <helpers/SensorManager.h>
@@ -52,7 +54,7 @@ public:
   uint8_t flood_max_unscoped = 0;
   uint8_t flood_max_advert = 0;
   uint8_t interference_threshold = 0;
-  uint8_t agc_reset_interval = 0; // secs / 4
+  uint8_t agc_reset_interval = settings::DefaultAgcResetSeconds / 4;
   // Bridge settings
   uint8_t bridge_enabled = 0; // boolean
   uint16_t bridge_delay = 0;  // milliseconds (default 500 ms)
@@ -73,13 +75,14 @@ public:
   uint32_t discovery_mod_timestamp = 0;
   float adc_multiplier = 0;
   char owner_info[120];
-  uint8_t rx_boosted_gain = 0; // power settings
-  uint8_t radio_fem_rxgain = 0; // LoRa FEM RX gain setting
-  uint8_t radio_fem_txgain = 0; // LoRa FEM TX gain setting
+#ifdef RX_BOOSTED_GAIN
+  uint8_t rx_boosted_gain = RX_BOOSTED_GAIN;
+#else
+  uint8_t rx_boosted_gain = 0;
+#endif
   uint8_t path_hash_mode = 1;   // which path mode to use when sending
   uint8_t loop_detect = 0;
   uint8_t cad_enabled = 0;      // hardware Channel Activity Detection before TX (boolean)
-  uint8_t extra_sf[4];
 
 private:
   /// Radio settings view backed by the parent preference fields.
@@ -93,18 +96,16 @@ private:
       def("sf", _parent->sf);
       def("cr", _parent->cr);
       def("cad", _parent->cad_enabled);
-      def("int_thr", _parent->interference_threshold);
+      defRange("int_thr", _parent->interference_threshold, 255);
       def("rxgain", _parent->rx_boosted_gain);
-      def("fem_rxgain", _parent->radio_fem_rxgain);
-      def("fem_txgain", _parent->radio_fem_txgain);
       def("tx", _parent->tx_power_dbm);
-      def("af", _parent->airtime_factor);
-      def("rxdelay", _parent->rx_delay_base);
+      def("airtime_factor", _parent->airtime_factor, 6);
+      defRange("rxdelay", _parent->rx_delay_base, 0, settings::MaxRxDelay);
       def("f_txdelay", _parent->tx_delay_factor);
       def("d_txdelay", _parent->direct_tx_delay_factor);
       def("agc_int", _parent->agc_reset_interval);
       def("hash_mode", _parent->path_hash_mode);
-      def("multi_ack", _parent->multi_acks);
+      defRange("multi_ack", _parent->multi_acks, 1);
     }
   public:
     /// Borrow the parent settings object.
@@ -169,14 +170,6 @@ private:
     float getDirectTxDelay() const override { return _parent->direct_tx_delay_factor; }
     /// Set saved direct delay factor.
     void setDirectTxDelay(float d) override { _parent->direct_tx_delay_factor = d; markDirty(); }
-    /// Return saved front-end RX gain.
-    uint8_t getFEMRxGain() const override { return _parent->radio_fem_rxgain; }
-    /// Set saved front-end RX gain.
-    void setFEMRxGain(uint8_t g) override { _parent->radio_fem_rxgain = g; markDirty(); }
-    /// Return saved front-end TX gain.
-    uint8_t getFEMTxGain() const override { return _parent->radio_fem_txgain; }
-    /// Set saved front-end TX gain.
-    void setFEMTxGain(uint8_t g) override { _parent->radio_fem_txgain = g; markDirty(); }
   };
   RadioPrefs radio;
 
@@ -280,9 +273,9 @@ private:
     /// Bind repeat fields to their serialized keys.
     void structure() override {
       def("disable", _parent->disable_fwd);
-      def("f_max", _parent->flood_max);
-      def("f_max_uns", _parent->flood_max_unscoped);
-      def("f_max_adv", _parent->flood_max_advert);
+      defRange("f_max", _parent->flood_max, 64);
+      defRange("f_max_uns", _parent->flood_max_unscoped, 64);
+      defRange("f_max_adv", _parent->flood_max_advert, 64);
       def("loop", _parent->loop_detect);
     }
   public:
@@ -317,9 +310,9 @@ protected:
     def("ro_pass", ro_password, sizeof(ro_password));
     def("owner", owner_info, sizeof(owner_info));
     def("adv_int", advert_interval);
-    def("f_adv_int", flood_advert_interval);
-    def("lat", node_lat);
-    def("lon", node_lon);
+    defZeroOrRange("f_adv_int", flood_advert_interval, 3, 168);
+    defRange("lat", node_lat, -90, 90);
+    defRange("lon", node_lon, -180, 180);
     def("radio", radio);
     def("bridge", bridge);
     def("gps", gps);
@@ -331,7 +324,7 @@ protected:
 
 public:
   /// Initialize settings views and empty text fields.
-  NodePrefs() : ConfigSerializer(), bridge(this), gps(this), radio(this), power(this), repeat(this), room(this), custom(&radio) {
+  NodePrefs() : ConfigSerializer(), bridge(this), gps(this), radio(this), power(this), repeat(this), room(this) {
     node_name[0] = 0;
     password[0] = 0;
     guest_password[0] = 0;
@@ -427,12 +420,6 @@ public:
     return false; // CommonCLI reports unsupported if not overridden by wrapper
   };
 
-  #if defined(USE_LR2021)
-  /// Configure optional side-detector spreading factors.
-  virtual bool configSideDetectors(const uint8_t sideDetSFs[], uint8_t num, float bw) {
-    return false; // Override in wrapper
-  } 
-  #endif
 };
 
 class RadioLibWrapper;
@@ -455,6 +442,8 @@ class CommonCLI {
   mesh::RTCClock* getRTCClock() { return _rtc; }
   /// Request role persistence and clear dirty state only on success.
   bool savePrefs();
+  /// Report a failed write through the command reply.
+  bool savePrefs(char* reply, const char* success = nullptr);
   /// Update one password, rolling it back if persistence fails.
   void savePassword(char (&field)[sizeof(NodePrefs::password)], const char* value, char* reply);
 

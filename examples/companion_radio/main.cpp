@@ -77,8 +77,8 @@ MultiSerialInterface interface_manager;
     return contacts;
   }
 #elif defined(ESP32)
-  #include <SPIFFS.h>
-  DataStore store(SPIFFS, rtc_clock);
+  #include <LittleFS.h>
+  DataStore store(LittleFS, rtc_clock);
 #endif
 
 /* GLOBAL OBJECTS */
@@ -160,7 +160,8 @@ void setup() {
 // Join only an explicitly configured network. Preferences take effect at reboot.
 #ifdef ENABLE_WIFI_INTERFACE
   const auto* prefs = the_mesh.getNodePrefs();
-  const bool wifiConfigured = prefs->wifi_enabled && prefs->wifi_ssid[0];
+  const bool wifiConfigured = prefs->wifi_enabled && prefs->wifi_ssid[0] &&
+      settings::validWifiPassword(prefs->wifi_pwd);
   if (wifiConfigured) {
     board.setInhibitSleep(true);
     WiFi.persistent(false);

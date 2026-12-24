@@ -136,6 +136,11 @@ public:
   /// Set current Unix epoch time in seconds.
   virtual void setCurrentTime(uint32_t time) = 0;
 
+  /// Apply an automatic time correction only when it advances the clock.
+  void advanceTo(uint32_t time) {
+    if (time > getCurrentTime()) setCurrentTime(time);
+  }
+
   /// Advance clock-specific state, if needed.
   virtual void tick() { /* no op */}
 

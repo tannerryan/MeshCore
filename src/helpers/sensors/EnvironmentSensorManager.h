@@ -25,10 +25,6 @@ protected:
 
   #if ENV_INCLUDE_GPS
   LocationProvider* _location;
-  /// Request acquisition through the configured location provider.
-  void start_gps();
-  /// Ask the location provider to stop acquisition.
-  void stop_gps();
   /// Run provider detection and retain its result for the GPS setting.
   void initBasicGPS();
   #endif
@@ -41,6 +37,8 @@ public:
   LocationProvider* getLocationProvider() { return _location; }
   /// Report the result of the last GPS detection attempt.
   bool isGPSDetected() const override { return gps_detected; }
+  /// Set the time between coordinate updates. Zero uses the one-second default.
+  void setGpsUpdateInterval(uint32_t seconds) { gps_update_interval_sec = seconds ? seconds : 1; }
   #else
   /// Create a sensor manager without a location provider.
   EnvironmentSensorManager(){};

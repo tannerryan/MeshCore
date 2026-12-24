@@ -4,7 +4,7 @@
 #if defined(NRF52_PLATFORM)
   #include <InternalFileSystem.h>
 #elif defined(ESP32)
-  #include <SPIFFS.h>
+  #include <LittleFS.h>
 #endif
 
 #include <helpers/ArduinoHelpers.h>
@@ -37,6 +37,7 @@
 #endif
 
 #include <helpers/BaseChatMesh.h>
+#include <helpers/SettingsValidation.h>
 #include "TerminalFlood.h"
 
 #define SEND_TIMEOUT_BASE_MILLIS          500
@@ -63,7 +64,7 @@ struct NodePrefs {
   double node_lat, node_lon;  // Decimal degrees.
   float freq;  // MHz.
   int8_t tx_power_dbm;  // Requested dBm.
-  uint8_t unused[3];
+  uint8_t share_location;
 };
 
 /// Run the local terminal, contact store and mesh callbacks.
@@ -75,6 +76,11 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
 
   /// Return the current requested frequency, bandwidth, spreading and power.
   LoRaProfile profile() const { return {_prefs.freq, bandwidth, sf, cr, _prefs.tx_power_dbm}; }
+
+  mesh::Packet* createTerminalAdvert() {
+    if (_prefs.share_location) return createSelfAdvert(_prefs.node_name, _prefs.node_lat, _prefs.node_lon);
+    return createSelfAdvert(_prefs.node_name);
+  }
   uint32_t expected_ack_crc;
   ChannelDetails* _public;
   unsigned long last_msg_sent;
@@ -225,6 +231,8 @@ protected:
     return 0;  // disable rxdelay
   }
 
+  int getAGCResetInterval() const override { return settings::DefaultAgcResetSeconds * 1000; }
+
   /// Allow the terminal to relay otherwise eligible mesh packets.
   bool allowPacketForward(const mesh::Packet* packet) override {
     return true;
@@ -320,7 +328,6 @@ public:
   {
     memset(&_prefs, 0, sizeof(_prefs));
     _prefs.airtime_factor = 1.0;
-    strcpy(_prefs.node_name, "NONAME");
     _prefs.freq = LORA_FREQ;
     _prefs.tx_power_dbm = LORA_TX_POWER;
 
@@ -332,8 +339,6 @@ public:
   void begin(FILESYSTEM& fs) {
     _fs = &fs;
 
-    BaseChatMesh::begin();
-
   #if defined(NRF52_PLATFORM)
     IdentityStore store(fs, "");
   #else
@@ -342,6 +347,8 @@ public:
     if (!store.loadOrCreateMain(self_id, radio_new_identity)) {
       file_snapshot::storageError();
     }
+
+    makeFactoryNodeName(_prefs.node_name, "Terminal", self_id.pub_key);
 
     bool restore = false;
     const char* paths[] = {"/node_prefs", "/node_prefs.bak"};
@@ -361,6 +368,11 @@ public:
       }
     }
     if (damaged) m1::storageError();
+    if (!airtime::validFactor(_prefs.airtime_factor)) {
+      _prefs.airtime_factor = airtime::MaxFactor;
+      restore = false;
+    }
+    BaseChatMesh::begin();
     loadContacts();
     radio_driver.configure(profile(), restore);
     _public = addChannel("Public", PUBLIC_GROUP_PSK);
@@ -368,10 +380,14 @@ public:
 
   /// Classify a complete terminal preference record and its permission trailer.
   static lora::State readPrefs(File& file, NodePrefs& prefs, float& bw, uint8_t& spread, uint8_t& coding) {
-    if (file.size() != sizeof(prefs) + sizeof(bw) + 2 + lora::TailSize ||
+    constexpr size_t OffSize = sizeof(prefs) + sizeof(bw) + 2 + lora::TailSize;
+    if ((file.size() != OffSize && file.size() != OffSize + lora::BindingSize) ||
         file.read(reinterpret_cast<uint8_t*>(&prefs), sizeof(prefs)) != sizeof(prefs) ||
         file.read(reinterpret_cast<uint8_t*>(&bw), sizeof(bw)) != sizeof(bw) ||
-        file.read(&spread, 1) != 1 || file.read(&coding, 1) != 1) return lora::State::Fault;
+        file.read(&spread, 1) != 1 || file.read(&coding, 1) != 1 || prefs.share_location > 1 ||
+        !settings::inRange(prefs.node_lat, -90, 90) || !settings::inRange(prefs.node_lon, -180, 180)) {
+      return lora::State::Fault;
+    }
     LoRaProfile p{prefs.freq, bw, spread, coding, prefs.tx_power_dbm};
     auto state = lora::verify(file, lora::seed("terminal", p));
     return state == lora::State::Unknown ? lora::State::Fault : state;
@@ -487,8 +503,14 @@ public:
       } else {
          Serial.println("   Err: no recipient selected");
       }
+    } else if (strcmp(command, "get advert.loc") == 0) {
+      Serial.println(_prefs.share_location ? "> prefs" : "> none");
+    } else if (strcmp(command, "get dutycycle") == 0) {
+      char reply[24];
+      airtime::formatDutyCycle(reply, "> ", _prefs.airtime_factor);
+      Serial.println(reply);
     } else if (strcmp(command, "advert") == 0) {
-      auto pkt = createSelfAdvert(_prefs.node_name, _prefs.node_lat, _prefs.node_lon);
+      auto pkt = createTerminalAdvert();
       if (pkt) {
         sendZeroHop(pkt);
         Serial.println("   (advert sent, zero hop).");
@@ -502,7 +524,7 @@ public:
       }
     } else if (memcmp(command, "card", 4) == 0) {
       Serial.printf("Hello %s\n", _prefs.node_name);
-      auto pkt = createSelfAdvert(_prefs.node_name, _prefs.node_lat, _prefs.node_lon);
+      auto pkt = createTerminalAdvert();
       if (pkt) {
         uint8_t len =  pkt->writeTo(tmp_buf);
         releasePacket(pkt);  // undo the obtainNewPacket()
@@ -518,18 +540,47 @@ public:
       importCard(&command[7]);
     } else if (memcmp(command, "set ", 4) == 0) {
       const char* config = &command[4];
-      if (memcmp(config, "af ", 3) == 0) {
-        _prefs.airtime_factor = atof(&config[3]);
-        Serial.println(savePrefs() ? "  OK" : "Error: save failed");
+      if (!strncmp(config, "dutycycle ", 10)) {
+        float factor;
+        if (!airtime::parseDutyCycle(config + 10, factor)) {
+          Serial.println("Error: dutycycle must be 0.1-100");
+          return;
+        }
+        _prefs.airtime_factor = factor;
+        if (savePrefs()) {
+          char reply[24];
+          airtime::formatDutyCycle(reply, "OK - ", factor);
+          Serial.println(reply);
+        } else {
+          Serial.println("Error: save failed");
+        }
       } else if (memcmp(config, "name ", 5) == 0) {
         StrHelper::strncpy(_prefs.node_name, &config[5], sizeof(_prefs.node_name));
         Serial.println(savePrefs() ? "  OK" : "Error: save failed");
       } else if (memcmp(config, "lat ", 4) == 0) {
-        _prefs.node_lat = atof(&config[4]);
-        Serial.println(savePrefs() ? "  OK" : "Error: save failed");
+        if (settings::parseDecimal(config + 4, -90, 90, _prefs.node_lat)) {
+          Serial.println(savePrefs() ? "  OK" : "Error: save failed");
+        } else {
+          Serial.println("Error: latitude must be -90 to 90");
+        }
       } else if (memcmp(config, "lon ", 4) == 0) {
-        _prefs.node_lon = atof(&config[4]);
-        Serial.println(savePrefs() ? "  OK" : "Error: save failed");
+        if (settings::parseDecimal(config + 4, -180, 180, _prefs.node_lon)) {
+          Serial.println(savePrefs() ? "  OK" : "Error: save failed");
+        } else {
+          Serial.println("Error: longitude must be -180 to 180");
+        }
+      } else if (!strncmp(config, "advert.loc ", 11)) {
+        const char* policy = config + 11;
+        if (!strcmp(policy, "none") || !strcmp(policy, "prefs")) {
+          const bool share = !strcmp(policy, "prefs");
+          const uint8_t previous = _prefs.share_location;
+          _prefs.share_location = share;
+          const bool saved = savePrefs();
+          if (!saved && share) _prefs.share_location = previous;
+          Serial.println(saved ? "  OK" : "Error: save failed");
+        } else {
+          Serial.println("Error: use none or prefs");
+        }
       } else if (!strncmp(config, "radio ", 6) || !strncmp(config, "freq ", 5) || !strncmp(config, "tx ", 3)) {
         LoRaProfile p = profile();
         char* end;
@@ -561,7 +612,9 @@ public:
       Serial.println(FIRMWARE_VER_TEXT);
     } else if (memcmp(command, "help", 4) == 0) {
       Serial.println("Commands:");
-      Serial.println("   set {name|lat|lon|freq|tx|af} {value}");
+      Serial.println("   set {name|lat|lon|freq|tx} {value}");
+      Serial.println("   get dutycycle | set dutycycle <percent>");
+      Serial.println("   get advert.loc | set advert.loc {none|prefs}");
       Serial.println("   card");
       Serial.println("   import {biz card}");
       Serial.println("   clock");

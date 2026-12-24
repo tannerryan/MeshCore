@@ -87,7 +87,8 @@ LINK_PREFIX = {
     "lwIP": "lwip_", "cJSON": "cJSON_", "http-parser": "http_parser_",
     "ESP32-CH390": "esp_eth_mac_new_ch390", "Arduino_LPS22HB": "_ZN12LPS22HBClass",
     "MicroNMEA": "_ZN9MicroNMEA", "RAK13800-W5100S": "_ZN10W5100Class",
-    "NimBLE": "ble_hs_conn_addrs", "TLSF": "tlsf_", "SPIFFS": "SPIFFS_",
+    "NimBLE": "ble_hs_conn_addrs", "TLSF": "tlsf_",
+    "esp_littlefs": "esp_littlefs_", "littlefs": "lfs_",
     "wpa_supplicant": "aes_unwrap", "CayenneLPP": "_ZN10CayenneLPP",
     "Adafruit TinyUSB Library": "tu_fifo_",
     "Adafruit Bluefruit nRF52 Libraries": "_ZN13BLEConnection",
@@ -252,6 +253,8 @@ def linked_libraries(core, versions, board, executable):
     output = captured(str(nm), "--defined-only", str(executable))
     symbols = re.findall(r"^\w+\s+[Tt]\s+(\S+)", output, re.MULTILINE)
     linked = {name for name, prefix in LINK_PREFIX.items() if any(s.startswith(prefix) for s in symbols)}
+    if board == "rak4631":
+        linked.difference_update(("esp_littlefs", "littlefs"))
     if "FreeRTOS" not in linked or (board == "rak4631" and "ARM CryptoCell CC310" not in linked):
         raise ValueError(f"Missing expected SDK symbols in {executable}")
     return linked
@@ -424,27 +427,33 @@ def write_inventory(directory, stem, board, paths, log, version, target, git_sha
                     ("TLSF",
                      "2867f6883a12920b1969ff9624c0ab0e4185c2ce", "BSD-3-Clause",
                      "https://github.com/espressif/tlsf/tree/2867f6883a12920b1969ff9624c0ab0e4185c2ce"),
-                    ("SPIFFS",
-                     "ad902cadceb39d0825a97e25ecb5867641f606ba", "MIT",
-                     "https://github.com/pellepl/spiffs/tree/ad902cadceb39d0825a97e25ecb5867641f606ba"),
+                    ("esp_littlefs", "1.22.3", "MIT",
+                     "https://github.com/joltwallet/esp_littlefs/tree/v1.22.3"),
+                    ("littlefs", None, "BSD-3-Clause",
+                     "https://github.com/littlefs-project/littlefs"),
                     ("wpa_supplicant",
                      "5.5.5", "BSD-3-Clause",
                      "https://github.com/espressif/esp-idf/tree/v5.5.5/components/wpa_supplicant"),
             ):
                 if name not in linked:
                     continue
-                components.append({
-                    "type": "library", "name": name, "version": sdk_version,
+                sdk_part = {
+                    "type": "library", "name": name,
                     "licenses": [{"license": {"id": license_id}}],
                     "externalReferences": [{"type": "vcs", "url": source}],
                     "properties": [{"name": "meshcore:packaged-in", "value": M7_SDK}],
-                })
+                }
+                if sdk_version:
+                    sdk_part["version"] = sdk_version
+                components.append(sdk_part)
             framework = installed_package(core, M7_SDK, versions[M7_SDK])
             if not re.search(r"^esp-idf: v5\.5\.5 ", (framework / "versions.txt").read_text(), re.MULTILINE):
                 raise ValueError("Unexpected ESP-IDF build")
             for member, path in {
                 "framework/framework-arduinoespressif32/LICENSE.md": "licenses/arduino-esp32-LICENSE.md",
                 "framework/ESP-IDF/LICENSE": "licenses/esp-idf-LICENSE",
+                "MeshCore/licenses/esp_littlefs-LICENSE": "licenses/esp_littlefs-LICENSE",
+                "MeshCore/licenses/littlefs-LICENSE": "licenses/littlefs-LICENSE",
             }.items():
                 if member not in archive.namelist():
                     archive.writestr(stable_zipinfo(member), Path(path).read_bytes())
@@ -737,13 +746,14 @@ def validate_inventory(directory, stem, target, version, commit):
             if role.startswith("companion_radio_"):
                 if "NimBLE" not in parts:
                     raise ValueError("Missing NimBLE inventory")
-            if not {"TLSF", "SPIFFS"} <= set(parts):
+            if not {"TLSF", "esp_littlefs", "littlefs"} <= set(parts):
                 raise ValueError("Missing M7 filesystem or allocator inventory")
             if role in ("companion_radio_ble", "companion_radio_wifi", "observer",
                         "repeater", "room_server"):
                 if "wpa_supplicant" not in parts:
                     raise ValueError("Missing WPA inventory")
-            required.update(("framework/framework-arduinoespressif32/LICENSE.md", "framework/ESP-IDF/LICENSE"))
+            required.update(("framework/framework-arduinoespressif32/LICENSE.md", "framework/ESP-IDF/LICENSE",
+                             "MeshCore/licenses/esp_littlefs-LICENSE", "MeshCore/licenses/littlefs-LICENSE"))
             if target.removeprefix(BOARDS[board]) in ("companion_radio_ble", "companion_radio_ethernet",
                                                       "observer", "repeater", "room_server") or "ESP32-CH390" in parts:
                 required.update(("library/ESP32-CH390/LICENSE", "library/ESP32-CH390/NOTICE",
@@ -758,7 +768,7 @@ def validate_inventory(directory, stem, target, version, commit):
             expected_linked.update(("Adafruit TinyUSB Library",
                                     "Adafruit Bluefruit nRF52 Libraries"))
         if board == "thinknode_m7":
-            expected_linked.update(("TLSF", "SPIFFS"))
+            expected_linked.update(("TLSF", "esp_littlefs", "littlefs"))
             if role.startswith("companion_radio_"):
                 expected_linked.add("NimBLE")
             if role in ("companion_radio_ble", "companion_radio_wifi", "observer",

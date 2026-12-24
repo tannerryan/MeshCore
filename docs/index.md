@@ -1,11 +1,13 @@
 # MeshCore guides and references
 
-## Set up a radio
+## Primary setup guides
 
 - [Atlavox M1 Bluetooth companion](atlavox_m1.md).
 - [ThinkNode M7 repeater with optional MQTT](thinknode_m7.md).
-- [ThinkNode M7 receive-only MQTT observer](mqtt_observer.md).
-- [Other roles, updates and recovery](installation.md).
+
+## More options
+
+- [All roles, updates and recovery](installation.md).
 - [Build tools and tests](../CONTRIBUTING.md),
   [firmware files and notices](../RELEASE.md), [security](../SECURITY.md).
 
@@ -13,7 +15,7 @@
 
 - [Radio settings, defaults and LoRa transmission](radio_presets.md).
 - [Repeater, room server and sensor commands](cli_commands.md).
-- [MQTT settings, reports and diagnostics](mqtt_observer.md).
+- [M7 MQTT settings, reports and observer setup](mqtt_observer.md).
 - [Companion commands](companion_cli.md) and
   [channel and contact QR codes](qr_codes.md).
 - [M1 terminal chat](terminal_chat_cli.md) and

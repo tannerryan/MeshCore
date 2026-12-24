@@ -157,11 +157,12 @@ uint8_t MyMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* secr
   return 13;  // reply length
 }
 
-uint8_t MyMesh::handleAnonRegionsReq(const mesh::Identity& sender, uint32_t sender_timestamp, const uint8_t* data) {
+uint8_t MyMesh::handleAnonRegionsReq(const mesh::Identity& sender, uint32_t sender_timestamp, const uint8_t* data, size_t data_len) {
   if (anon_limiter.allow(rtc_clock.getCurrentTime())) {
     // request data has: {reply-path-len}{reply-path}
+    if (data_len < 1) return 0;
     reply_path_len = *data++;
-    if (!mesh::Packet::isValidPathLen(reply_path_len)) return 0;  // reject - bad encoding
+    if (!mesh::Packet::isValidPathLen(reply_path_len) || mesh::Packet::getPathByteLen(reply_path_len) > data_len - 1) return 0;
 
     mesh::Packet::writePath(reply_path, data, reply_path_len);
 
@@ -174,11 +175,12 @@ uint8_t MyMesh::handleAnonRegionsReq(const mesh::Identity& sender, uint32_t send
   return 0;
 }
 
-uint8_t MyMesh::handleAnonOwnerReq(const mesh::Identity& sender, uint32_t sender_timestamp, const uint8_t* data) {
+uint8_t MyMesh::handleAnonOwnerReq(const mesh::Identity& sender, uint32_t sender_timestamp, const uint8_t* data, size_t data_len) {
   if (anon_limiter.allow(rtc_clock.getCurrentTime())) {
     // request data has: {reply-path-len}{reply-path}
+    if (data_len < 1) return 0;
     reply_path_len = *data++;
-    if (!mesh::Packet::isValidPathLen(reply_path_len)) return 0;  // reject - bad encoding
+    if (!mesh::Packet::isValidPathLen(reply_path_len) || mesh::Packet::getPathByteLen(reply_path_len) > data_len - 1) return 0;
 
     mesh::Packet::writePath(reply_path, data, reply_path_len);
 
@@ -192,11 +194,12 @@ uint8_t MyMesh::handleAnonOwnerReq(const mesh::Identity& sender, uint32_t sender
   return 0;
 }
 
-uint8_t MyMesh::handleAnonClockReq(const mesh::Identity& sender, uint32_t sender_timestamp, const uint8_t* data) {
+uint8_t MyMesh::handleAnonClockReq(const mesh::Identity& sender, uint32_t sender_timestamp, const uint8_t* data, size_t data_len) {
   if (anon_limiter.allow(rtc_clock.getCurrentTime())) {
     // request data has: {reply-path-len}{reply-path}
+    if (data_len < 1) return 0;
     reply_path_len = *data++;
-    if (!mesh::Packet::isValidPathLen(reply_path_len)) return 0;  // reject - bad encoding
+    if (!mesh::Packet::isValidPathLen(reply_path_len) || mesh::Packet::getPathByteLen(reply_path_len) > data_len - 1) return 0;
 
     mesh::Packet::writePath(reply_path, data, reply_path_len);
 
@@ -693,6 +696,7 @@ void MyMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const m
                             uint8_t *data, size_t len) {
   if (packet->getPayloadType() == PAYLOAD_TYPE_ANON_REQ) { // received an initial request by a possible admin
                                                            // client (unknown at this stage)
+    if (len < 5) return;
     uint32_t timestamp;
     memcpy(&timestamp, data, 4);
 
@@ -703,11 +707,11 @@ void MyMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const m
     if (data[4] == 0 || data[4] >= ' ') {   // is password, ie. a login request
       reply_len = handleLoginReq(sender, secret, timestamp, &data[4], packet->isRouteFlood());
     } else if (data[4] == ANON_REQ_TYPE_REGIONS && packet->isRouteDirect()) {
-      reply_len = handleAnonRegionsReq(sender, timestamp, &data[5]);
+      reply_len = handleAnonRegionsReq(sender, timestamp, &data[5], len - 5);
     } else if (data[4] == ANON_REQ_TYPE_OWNER && packet->isRouteDirect()) {
-      reply_len = handleAnonOwnerReq(sender, timestamp, &data[5]);
+      reply_len = handleAnonOwnerReq(sender, timestamp, &data[5], len - 5);
     } else if (data[4] == ANON_REQ_TYPE_BASIC && packet->isRouteDirect()) {
-      reply_len = handleAnonClockReq(sender, timestamp, &data[5]);
+      reply_len = handleAnonClockReq(sender, timestamp, &data[5], len - 5);
     } else {
       reply_len = 0;  // unknown/invalid request type
     }
@@ -1030,11 +1034,6 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   _prefs.rx_delay_base = 0.0f;
   _prefs.tx_delay_factor = 0.5f;
   _prefs.direct_tx_delay_factor = 0.3f;
-#ifdef OBSERVER_ONLY
-  StrHelper::strncpy(_prefs.node_name, "ThinkNode M7 Observer", sizeof(_prefs.node_name));
-#else
-  StrHelper::strncpy(_prefs.node_name, ADVERT_NAME, sizeof(_prefs.node_name));
-#endif
   _prefs.node_lat = ADVERT_LAT;
   _prefs.node_lon = ADVERT_LON;
   _prefs.password[0] = 0;
@@ -1077,8 +1076,6 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   _prefs.rx_boosted_gain = 1; // This role defaults to boosted RX gain.
 #endif
 #endif
-  _prefs.radio_fem_rxgain = 1;
-  _prefs.radio_fem_txgain = 0;
 
   pending_discover_tag = 0;
   pending_discover_until = 0;
@@ -1087,10 +1084,15 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
 }
 
 void MyMesh::begin(FILESYSTEM *fs) {
-  mesh::Mesh::begin();
   _fs = fs;
+#ifdef OBSERVER_ONLY
+  makeFactoryNodeName(_prefs.node_name, "ThinkNode M7 Observer", self_id.pub_key);
+#else
+  makeFactoryNodeName(_prefs.node_name, ADVERT_NAME, self_id.pub_key);
+#endif
   // load persisted prefs
   const bool restoreTx = _cli.loadPrefs(_fs, radio_driver);
+  mesh::Mesh::begin();
   acl.load(_fs, self_id);
 
   region_map.load(_fs);
@@ -1123,7 +1125,9 @@ void MyMesh::begin(FILESYSTEM *fs) {
 
   radio_driver.configure(LoRaProfile::from(_prefs), restoreTx);
 
-  radio_driver.setRxBoostedGainMode(_prefs.rx_boosted_gain);
+  if (!radio_driver.setRxBoostedGainMode(_prefs.rx_boosted_gain)) {
+    Serial.println("Error: could not apply saved RX gain");
+  }
   MESH_DEBUG_PRINTLN("RX Boosted Gain Mode: %s",
                      radio_driver.getRxBoostedGainMode() ? "Enabled" : "Disabled");
 
@@ -1232,12 +1236,6 @@ void MyMesh::setTxPower(int8_t power_dbm) {
 bool MyMesh::setRxBoostedGain(bool enable) {
   return radio_driver.setRxBoostedGainMode(enable);
 }
-
-#if defined(USE_LR2021)
-bool MyMesh::configSideDetectors(const uint8_t sideDetSFs[], uint8_t num, float bw) {
-  return radio_driver.configSideDetectors(sideDetSFs, num, bw);
-}
-#endif
 
 void MyMesh::formatNeighborsReply(char *reply) {
   char *dp = reply;
@@ -1391,18 +1389,21 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
       *sp++ = 0;   // replace space with null terminator
 
       uint8_t pubkey[PUB_KEY_SIZE];
-      int hex_len = min(sp - hex, PUB_KEY_SIZE*2);
-      if (mesh::Utils::fromHex(pubkey, hex_len / 2, hex)) {
-        uint8_t perms = atoi(sp);
-        if (acl.applyPermissions(self_id, pubkey, hex_len / 2, perms)) {
+      const size_t hex_len = strlen(hex);
+      long perms;
+      if (hex_len == 0 || hex_len > PUB_KEY_SIZE * 2 || (hex_len & 1) ||
+          !mesh::Utils::fromHex(pubkey, hex_len / 2, hex)) {
+        strcpy(reply, "Err - bad pubkey");
+      } else if (!settings::parseUnsigned(sp, PERM_ACL_ROLE_MASK, perms)) {
+        strcpy(reply, "Err - invalid params");
+      } else {
+        if (acl.applyPermissions(self_id, pubkey, hex_len / 2, static_cast<uint8_t>(perms))) {
           const bool saved = acl.save(_fs);
           dirty_contacts_expiry = saved ? 0 : futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
           strcpy(reply, saved ? "OK" : "Err - permissions changed but not saved");
         } else {
           strcpy(reply, "Err - invalid params");
         }
-      } else {
-        strcpy(reply, "Err - bad pubkey");
       }
     }
   } else if (sender_timestamp == 0 && strcmp(command, "get acl") == 0) {

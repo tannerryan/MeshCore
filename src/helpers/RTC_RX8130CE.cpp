@@ -20,10 +20,8 @@ bool RTC_RX8130CE::begin(TwoWire *wire) {
     // Disable digital frequency correction.
     write_register(0x30, 0x00);
 
-    // Reset the extension, event flag and control registers.
+    // Leave the voltage-low flag intact until the calendar is set.
     write_register(0x1C, 0x00);
-
-    write_register(0x1D, 0x00);
 
     write_register(0x1E, 0x00);
 

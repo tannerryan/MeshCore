@@ -202,7 +202,7 @@ public:
                     }
                     saveRak12500Fix();
                     if (_time_sync_needed && _clock != nullptr && _lastFix.timestamp > 0) {
-                        _clock->setCurrentTime(_lastFix.timestamp);
+                        _clock->advanceTo(_lastFix.timestamp);
                         _time_sync_needed = false;
                     }
                 }

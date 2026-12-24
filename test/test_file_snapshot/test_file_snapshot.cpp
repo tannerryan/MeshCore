@@ -379,8 +379,8 @@ TEST(FileSnapshot, SavedOffRevokesAnotherRolesOldGrant) {
   EXPECT_FALSE(lora::revoked(&fs, "/node_prefs"));
 }
 
-/// Verify legacy global veto migration finishes before its old grant is exposed.
-TEST(FileSnapshot, LegacyRevocationMigratesBeforeAnotherRoleGrant) {
+/// Verify confirmation preserves a global fallback veto for other firmware roles.
+TEST(FileSnapshot, GlobalFallbackStillVetoesOtherRolesAfterConfirmation) {
   fs::FS fs;
   NodePrefs prefs, loaded;
   prefs.freq = 800.125f;
@@ -408,6 +408,20 @@ TEST(FileSnapshot, LegacyRevocationMigratesBeforeAnotherRoleGrant) {
   EXPECT_FALSE(fs.exists(lora::RevokedBackup));
   ASSERT_TRUE(lora::loadConfig(&fs, "companion", loaded, state));
   EXPECT_EQ(state, lora::State::Off);
+}
+
+/// Require the exact verified identity on the permission record.
+TEST(FileSnapshot, PermissionBindingRequiresTheVerifiedIdentity) {
+  fs::FS fs;
+  uint8_t key[PUB_KEY_SIZE] = {0x71, 0xa2};
+  char encoded[lora::BindingSize + 1];
+  ASSERT_TRUE(lora::binding(encoded, key));
+  write(fs, Path, std::string("settings") + encoded + std::string(lora::TailSize, 'x'));
+  File file = fs.open(Path);
+  ASSERT_TRUE(lora::matchesBinding(file, key));
+  EXPECT_FALSE(lora::matchesBinding(file, nullptr));
+  key[1] ^= 0x80;
+  EXPECT_FALSE(lora::matchesBinding(file, key));
 }
 
 /// Verify file snapshot local off command distinguishes persistent and temporary revocation.

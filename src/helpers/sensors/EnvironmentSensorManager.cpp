@@ -1,4 +1,5 @@
 #include "EnvironmentSensorManager.h"
+#include <helpers/SettingsValidation.h>
 
 #include <Wire.h>
 
@@ -675,17 +676,10 @@ const char* EnvironmentSensorManager::getSettingValue(int i) const {
 
 bool EnvironmentSensorManager::setSettingValue(const char* name, const char* value) {
   #if ENV_INCLUDE_GPS
-  if (gps_detected && strcmp(name, "gps") == 0) {
-    if (strcmp(value, "0") == 0) {
-      stop_gps();
-    } else {
-      start_gps();
-    }
-    return true;
-  }
   if (strcmp(name, "gps_interval") == 0) {
-    uint32_t interval_seconds = atoi(value);
-    gps_update_interval_sec = interval_seconds > 0 ? interval_seconds : 1;
+    long seconds;
+    if (!settings::parseUnsigned(value, 86400, seconds)) return false;
+    setGpsUpdateInterval(seconds);
     return true;
   }
   #endif
@@ -702,21 +696,6 @@ void EnvironmentSensorManager::initBasicGPS() {
   MESH_DEBUG_PRINTLN("%s", gps_detected ? "GPS detected" : "No GPS detected");
 }
 
-void EnvironmentSensorManager::start_gps() {
-  _location->setGpsOn(true);
-
-#ifndef PIN_GPS_EN
-  MESH_DEBUG_PRINTLN("Start GPS is N/A on this board. Actual GPS state unchanged");
-#endif
-}
-
-void EnvironmentSensorManager::stop_gps() {
-  _location->setGpsOn(false);
-
-#ifndef PIN_GPS_EN
-  MESH_DEBUG_PRINTLN("Stop GPS is N/A on this board. Actual GPS state unchanged");
-#endif
-}
 #endif // ENV_INCLUDE_GPS
 
 #if ENV_INCLUDE_GPS || defined(ENV_INCLUDE_BME680_BSEC)

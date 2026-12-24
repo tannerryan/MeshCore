@@ -1,6 +1,7 @@
 #include <cmath>
 #include <gtest/gtest.h>
 #include "../../examples/simple_sensor/TimeSeriesData.h"
+#include "helpers/sensors/LPPDataHelpers.h"
 
 /// Verify sensor history empty storage and missed intervals do not create samples.
 TEST(SensorHistory, EmptyStorageAndMissedIntervalsDoNotCreateSamples) {
@@ -41,6 +42,24 @@ TEST(SensorHistory, ReplacesOldSamplesAndHandlesMillisecondRollover) {
   EXPECT_FLOAT_EQ(result._min, 3.0f);
   EXPECT_FLOAT_EQ(result._max, 4.0f);
   EXPECT_FLOAT_EQ(result._avg, 3.5f);
+}
+
+TEST(SensorHistory, RejectsIncompleteAndOversizedSubscriptionDeltas) {
+  bool hasGPS = false;
+  const uint8_t scalar[] = {1, LPP_TEMPERATURE, 0, 1};
+  EXPECT_TRUE(LPPData::validDeltaRecords(scalar, sizeof(scalar), 14, hasGPS));
+  EXPECT_FALSE(hasGPS);
+  EXPECT_FALSE(LPPData::validDeltaRecords(scalar, sizeof(scalar) - 1, 14, hasGPS));
+
+  const uint8_t overflow[] = {1, 0, 0, 2, 0, 0, 3, 0, 0, 4, LPP_GPS, 0, 0, 0};
+  EXPECT_FALSE(LPPData::validDeltaRecords(overflow, sizeof(overflow), 14, hasGPS));
+  const uint8_t gps[] = {1, LPP_GPS, 0, 0, 0, 1};
+  EXPECT_TRUE(LPPData::validDeltaRecords(gps, sizeof(gps), 14, hasGPS));
+  EXPECT_TRUE(hasGPS);
+  const uint8_t trailing[] = {1, LPP_GPS, 0, 0, 0, 1, 2, 0, 0};
+  EXPECT_FALSE(LPPData::validDeltaRecords(trailing, sizeof(trailing), 14, hasGPS));
+  const uint8_t vector[] = {1, LPP_ACCELEROMETER, 0, 0, 0, 0, 0, 0};
+  EXPECT_FALSE(LPPData::validDeltaRecords(vector, sizeof(vector), 14, hasGPS));
 }
 
 /// Run sample retention and clock rollover checks.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <stddef.h>
 
 #define LPP_DIGITAL_INPUT 0         // 1 byte
 #define LPP_DIGITAL_OUTPUT 1        // 1 byte
@@ -99,6 +100,27 @@ public:
         return 2;
     }
     return 1;
+  }
+
+  /// Check complete sensor delta records and the larger GPS snapshot footprint.
+  static bool validDeltaRecords(const uint8_t* data, size_t length, size_t snapshotCapacity, bool& hasGPS) {
+    hasGPS = false;
+    if (!data || length > snapshotCapacity) return false;
+    for (size_t i = 0; i < length;) {
+      if (length - i < 3) return false;
+      const uint8_t type = data[i + 1];
+      const bool gps = type == LPP_GPS;
+      const size_t deltaSize = gps ? getDataSize(LPP_DISTANCE) : getDataSize(type);
+      const size_t snapshotSize = gps ? getDataSize(LPP_GPS) : deltaSize;
+      if ((!gps && deltaSize > 4) || i + 2 + deltaSize > length ||
+          i + 2 + snapshotSize > snapshotCapacity) return false;
+      if (gps) {
+        if (i + 2 + deltaSize != length) return false;
+        hasGPS = true;
+      }
+      i += 2 + deltaSize;
+    }
+    return true;
   }
 
   /// Return the scale used by the generic scalar writer, defaulting to one.

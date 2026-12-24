@@ -14,11 +14,11 @@
 #include <esp_event.h>
 #include <esp_heap_caps.h>
 #include <esp_netif.h>
+#include <esp_netif_sntp.h>
 #include <esp_timer.h>
 #include <mqtt_client.h>
 #include <mbedtls/platform_util.h>
 #include <mbedtls/ssl.h>
-#include <esp_sntp.h>
 #include <esp_transport_ws.h>
 #include <freertos/semphr.h>
 #include <lwip/dns.h>
@@ -50,14 +50,14 @@ constexpr uint32_t StatusIntervalMs = 300000;
 constexpr uint32_t ConnectTimeoutMs = 16000;
 constexpr uint32_t EthernetWaitMs = 15000;
 constexpr uint32_t EthernetRetryMs = 30000;
+constexpr uint32_t TimeSyncIntervalMs = 3600000;
+constexpr uint32_t TimeSyncTimeoutMs = 30000;
+constexpr uint32_t TimeSyncRetryMs = 300000;
 constexpr uint32_t MinTlsHeap = 48000;
 constexpr uint64_t EarliestTime = 1704067200;
 
-/// Use the configured NTP host with Cloudflare fallback when it differs.
-void configureNetworkTime(const char* primary) {
-  if (strcasecmp(primary, DefaultNtpHost) == 0) configTime(0, 0, primary);
-  else configTime(0, 0, primary, DefaultNtpHost);
-}
+/// Use one SNTP server at a time so lwIP cannot retain a selected secondary across rounds.
+enum class TimeSync : uint8_t { Waiting, Primary, Fallback };
 
 /// Require both the ESP trust bundle result and certificate validity at current UTC.
 int verifyCertificate(void* ctx, mbedtls_x509_crt* cert, int depth, uint32_t* flags) {
@@ -139,12 +139,12 @@ portMUX_TYPE neighborLock = portMUX_INITIALIZER_UNLOCKED;
 uint8_t activeSlots;
 bool captureNeighbors;
 bool running;
-bool canStart;
 std::atomic<bool> linkEnabled{false};
 std::atomic<uint32_t> linkRevision{0};
 std::atomic<bool> ethAddress{false};
 std::atomic<bool> wifiAddress{false};
 std::atomic<bool> clockReady{false};
+std::atomic<bool> timeSyncCompleted{false};
 std::atomic<Transport> transport{NoLink};
 std::atomic<uint32_t> routeGeneration{0};
 std::atomic<uint32_t> resolverRevision{0};
@@ -154,6 +154,7 @@ uint32_t configuredSlots;
 std::atomic_flag handshake = ATOMIC_FLAG_INIT;
 portMUX_TYPE radioLock = portMUX_INITIALIZER_UNLOCKED;
 portMUX_TYPE settingsLock = portMUX_INITIALIZER_UNLOCKED;
+portMUX_TYPE captureQueueLock = portMUX_INITIALIZER_UNLOCKED;
 bool repeatEnabled;
 
 /// Copy slot settings under the configuration lock for a worker.
@@ -230,9 +231,22 @@ void setTransport(Transport next) {
 }
 
 /// Mark network UTC usable and wake brokers waiting for time.
-void timeSynchronized(struct timeval*) {
+void timeSynchronized(struct timeval* utc) {
+  if (utc->tv_sec < static_cast<int64_t>(EarliestTime)) return;
   clockReady.store(true);
+  timeSyncCompleted.store(true);
+  xTaskNotifyGive(networkTask);
   wakeBrokers();
+}
+
+/// Start a single-server SNTP attempt after releasing the previous client.
+void startTimeSync(const char* host) {
+  esp_netif_sntp_deinit();
+  esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG(host);
+  config.wait_for_sync = false;
+  config.sync_cb = timeSynchronized;
+  const esp_err_t result = esp_netif_sntp_init(&config);
+  if (result != ESP_OK) Serial.printf("Observer SNTP start failed: %d\n", result);
 }
 
 /// Read the system UTC clock in Unix milliseconds.
@@ -281,13 +295,14 @@ void ethLostAddress(void*, esp_event_base_t, int32_t, void*) {
 void runNetwork(void*) {
   WiFi.onEvent(linkEvent);
   WiFi.persistent(false);
-  sntp_set_time_sync_notification_cb(timeSynchronized);
   bool ethernetStarted = false;
   bool lossHandlerRegistered = false;
   uint32_t lastEthernetAttempt = millis() - EthernetRetryMs;
   bool wifiOn = false;
   uint32_t wifiWaitStart = millis();
   uint32_t wifiWaitMs = EthernetWaitMs;
+  TimeSync timeSync = TimeSync::Waiting;
+  uint32_t nextTimeSync = 0;
   Transport current = NoLink;
   uint32_t configuration = linkRevision.load();
   uint32_t resolver = resolverRevision.load();
@@ -295,6 +310,7 @@ void runNetwork(void*) {
   getLinkSettings(link);
   for (;;) {
     uint32_t now = millis();
+    bool timeHostChanged = false;
     const uint32_t revision = linkRevision.load();
     if (revision != configuration) {
       LinkSettings nextLink;
@@ -307,13 +323,15 @@ void runNetwork(void*) {
         }
         wifiOn = false;
         wifiAddress.store(false);
-        current = NoLink;
         wifiWaitMs = 0;
       }
-      if (current != NoLink && strcmp(link.ntp, nextLink.ntp)) {
-        configureNetworkTime(nextLink.ntp);
+      timeHostChanged = strcmp(link.ntp, nextLink.ntp) != 0;
+      if (timeHostChanged) {
+        esp_netif_sntp_deinit();
+        memcpy(link.ntp, nextLink.ntp, sizeof(link.ntp));
       }
-      link = nextLink;
+      memcpy(link.ssid, nextLink.ssid, sizeof(link.ssid));
+      memcpy(link.password, nextLink.password, sizeof(link.password));
       configuration = revision;
     }
     if (!linkEnabled.load()) {
@@ -327,7 +345,7 @@ void runNetwork(void*) {
         wifiAddress.store(false);
       }
       current = NoLink;
-      if (esp_sntp_enabled()) esp_sntp_stop();
+      esp_netif_sntp_deinit();
       wifiWaitStart = now;
       wifiWaitMs = EthernetWaitMs;
       ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -351,6 +369,7 @@ void runNetwork(void*) {
       if (wifiOn) {
         setTransport(NoLink);
         if (!WiFi.mode(WIFI_OFF)) {
+          esp_netif_sntp_deinit();
           current = NoLink;
           ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
           continue;
@@ -390,10 +409,44 @@ void runNetwork(void*) {
       esp_netif_tcpip_exec(selectResolver, next == Ethernet ? &ethernetDns : &wifiDns);
     }
     resolver = latestResolver;
-    if (next != current) {
-      if (next != NoLink) configureNetworkTime(link.ntp);
+    if (next != current || timeHostChanged) {
+      esp_netif_sntp_deinit();
+      timeSyncCompleted.store(false);
+      timeSync = TimeSync::Waiting;
+      nextTimeSync = now;
       current = next;
       setTransport(next);
+    }
+    if (current != NoLink) {
+      if (timeSyncCompleted.exchange(false)) {
+        esp_netif_sntp_deinit();
+        timeSync = TimeSync::Waiting;
+        nextTimeSync = now + TimeSyncIntervalMs;
+      }
+      if (reached(now, nextTimeSync)) {
+        switch (timeSync) {
+          case TimeSync::Waiting:
+            startTimeSync(link.ntp);
+            timeSync = TimeSync::Primary;
+            nextTimeSync = now + TimeSyncTimeoutMs;
+            break;
+          case TimeSync::Primary: {
+            constexpr size_t length = sizeof(FallbackNtpHost) - 1;
+            const bool googleIsPrimary = !strncasecmp(link.ntp, FallbackNtpHost, length) &&
+                (!link.ntp[length] || !strcmp(link.ntp + length, "."));
+            startTimeSync(googleIsPrimary ? DefaultNtpHost : FallbackNtpHost);
+            timeSync = TimeSync::Fallback;
+            nextTimeSync = now + TimeSyncTimeoutMs;
+            break;
+          }
+          case TimeSync::Fallback:
+            esp_netif_sntp_deinit();
+            timeSync = TimeSync::Waiting;
+            nextTimeSync = now + TimeSyncRetryMs;
+            break;
+        }
+      }
+      wait = min(wait, pdMS_TO_TICKS(nextTimeSync - now));
     }
     if (const QueueHandle_t queue = neighborQueue.load()) {
       Capture capture;
@@ -624,12 +677,13 @@ void publishCapture(Broker& broker, esp_mqtt_client_handle_t client, const Captu
 
 /// Serialize a passive neighbor snapshot without growing the steady worker stack.
 bool publishNeighbors(esp_mqtt_client_handle_t client, const BrokerSettings& settings,
-                      const BrokerEndpoint& endpoint, uint64_t now) {
+                      const BrokerEndpoint& endpoint, uint64_t now, bool& replaceRetained) {
   NeighborSnapshot snapshot;
   portENTER_CRITICAL(&neighborLock);
   snapshot = neighbors;
   portEXIT_CRITICAL(&neighborLock);
-  if (!snapshot.count) return true;
+  expireNeighbors(snapshot, now);
+  if (!snapshot.count && (!endpoint.retain || !replaceRetained)) return true;
 
   char topic[TopicSize];
   if (!makeTopic(settings, endpoint, "neighbors", topic)) return false;
@@ -639,6 +693,7 @@ bool publishNeighbors(esp_mqtt_client_handle_t client, const BrokerSettings& set
   if (!json) return false;
   const int length = neighborsJson(snapshot, originFor(settings), deviceKey, wallClockMs(), now, json, Capacity);
   const bool queued = publish(client, topic, json, length, 0, endpoint.retain);
+  if (queued) replaceRetained = snapshot.count != 0;
   delete[] json;
   return queued;
 }
@@ -664,6 +719,7 @@ void runBroker(void* arg) {
   bool establish = false;
   bool statusDue = true;
   bool previouslyReady = false;
+  bool replaceRetainedNeighbors = true;
 
   for (;;) {
     const uint32_t now = millis();
@@ -685,7 +741,7 @@ void runBroker(void* arg) {
     }
     const uint32_t nextGeneration = routeGeneration.load();
     const bool moved = generation != nextGeneration;
-    const bool ready = enabled && transport.load() != NoLink && clockReady.load() &&
+    const bool ready = enabled && linkEnabled.load() && transport.load() != NoLink && clockReady.load() &&
                        static_cast<int64_t>(time(nullptr)) >= static_cast<int64_t>(EarliestTime);
     if (moved || reconnect || (ready && !previouslyReady)) {
       retryAt = now;
@@ -748,6 +804,7 @@ void runBroker(void* arg) {
           startedAt = now;
           ++broker.attempts;
           client = connectBroker(broker, settings, target, renewAt);
+          if (client) replaceRetainedNeighbors = true;
           if (!client) {
             ++broker.failures;
             broker.connection.store(Idle);
@@ -778,7 +835,7 @@ void runBroker(void* arg) {
         const uint64_t monotonicNow = esp_timer_get_time() / 1000;
         const uint32_t request = neighborRequest.load();
         if (monotonicNow >= nextNeighbors || request != snapshotRequest) {
-          const bool queued = publishNeighbors(client, settings, target, monotonicNow);
+          const bool queued = publishNeighbors(client, settings, target, monotonicNow, replaceRetainedNeighbors);
           const uint64_t interval = (settings.neighborHours ? settings.neighborHours : 24) * 3600000ULL;
           nextNeighbors = monotonicNow + (queued ? interval : 60000);
           snapshotRequest = request;
@@ -786,7 +843,10 @@ void runBroker(void* arg) {
       }
 
       Capture event;
-      if (xQueueReceive(broker.queue, &event, 0) == pdTRUE) {
+      portENTER_CRITICAL(&captureQueueLock);
+      const bool captured = xQueueReceive(broker.queue, &event, 0) == pdTRUE;
+      portEXIT_CRITICAL(&captureQueueLock);
+      if (captured) {
         if (settings.captureRevision == broker.captureRevision.load()) {
           publishCapture(broker, client, event, settings, target);
         } else {
@@ -916,16 +976,21 @@ static void startConfiguredBrokers() {
   if (networkTask) xTaskNotifyGive(networkTask);
 }
 
-void loadConfig() {
-  if (!load(runtime)) Serial.println("MQTT storage fault. Reporting off. Check configuration before saving.");
+void stop() {
+  running = false;
+  linkEnabled.store(false);
+  setTransport(NoLink);
+  if (networkTask) xTaskNotifyGive(networkTask);
 }
 
-bool start(const mesh::LocalIdentity& localIdentity, const char* name) {
+bool start(const mesh::LocalIdentity& localIdentity, const char* name, bool repeater) {
   identity = localIdentity;
+  if (!load(runtime, identity.pub_key, repeater ? TxAdvert : TxOff)) {
+    Serial.println("MQTT settings rejected. Configure reporting for this identity before saving.");
+  }
   mesh::Utils::toHex(deviceKey, identity.pub_key, PUB_KEY_SIZE);
   snprintf(origin, sizeof(origin), "%s", name);
   for (Broker& broker : brokers) broker.wake = xSemaphoreCreateBinaryStatic(&broker.wakeStorage);
-  canStart = true;
   startConfiguredBrokers();
   return running;
 }
@@ -946,6 +1011,9 @@ void reportRadio(bool repeating) {
 
 void capture(const uint8_t* raw, uint8_t length, float snr, float rssi, float score,
              bool transmitted) {
+#ifdef OBSERVER_ONLY
+  if (transmitted) return;
+#endif
   if (!running || length < 2) return;
   const unsigned type = (raw[0] >> PH_TYPE_SHIFT) & PH_TYPE_MASK;
 
@@ -958,6 +1026,7 @@ void capture(const uint8_t* raw, uint8_t length, float snr, float rssi, float sc
   event.profile = radio_driver.completedProfile();
   event.score = transmitted ? score : radio_driver.receptionScore(snr, length);
   memcpy(event.bytes, raw, length);
+  const bool selfAdvert = transmitted && type == PAYLOAD_TYPE_ADVERT && isSelfAdvert(event, identity.pub_key);
   if (captureNeighbors && !transmitted && type == PAYLOAD_TYPE_ADVERT) {
     const unsigned route = raw[0] & PH_ROUTE_MASK;
     const size_t path = route == ROUTE_TYPE_TRANSPORT_FLOOD || route == ROUTE_TYPE_TRANSPORT_DIRECT ? 5 : 1;
@@ -970,10 +1039,19 @@ void capture(const uint8_t* raw, uint8_t length, float snr, float rssi, float sc
     Broker& broker = brokers[i];
     const auto& config = runtime.brokers[i];
     const auto& options = runtime.options.slots[i];
-    if (!(activeSlots & (1U << i)) || !(config.filter & (1U << type)) ||
-        (transmitted ? !config.tx : options.rxDisabled) || (options.packetsDisabled && !config.raw)) continue;
-    if (xQueueSend(broker.queue, &event, 0) == pdTRUE) xSemaphoreGive(broker.wake);
-    else ++broker.dropped;
+    const bool report = transmitted ? (config.tx == TxOn || (config.tx == TxAdvert && selfAdvert))
+                                    : !options.rxDisabled;
+    if (!(activeSlots & (1U << i)) || !(config.filter & (1U << type)) || !report ||
+        (options.packetsDisabled && !config.raw)) continue;
+    // Keep overflow eviction and replacement together while the worker drains the queue.
+    portENTER_CRITICAL(&captureQueueLock);
+    if (xQueueSend(broker.queue, &event, 0) != pdTRUE) {
+      Capture oldest;
+      if (xQueueReceive(broker.queue, &oldest, 0) == pdTRUE) ++broker.dropped;
+      if (xQueueSend(broker.queue, &event, 0) != pdTRUE) ++broker.dropped;
+    }
+    portEXIT_CRITICAL(&captureQueueLock);
+    xSemaphoreGive(broker.wake);
   }
 }
 
@@ -1020,7 +1098,9 @@ bool handleCommand(const char* command) {
     return true;
   }
   if (strcmp(command, "get mqtt.neighbors") == 0) {
+    const uint64_t now = esp_timer_get_time() / 1000;
     portENTER_CRITICAL(&neighborLock);
+    expireNeighbors(neighbors, now);
     const unsigned count = neighbors.count;
     const bool truncated = neighbors.truncated;
     portEXIT_CRITICAL(&neighborLock);
@@ -1076,13 +1156,9 @@ bool handleCommand(const char* command) {
       mbedtls_platform_zeroize(settings, sizeof(*settings));
       delete settings;
       settings = nullptr;
-      if (canStart) {
-        startConfiguredBrokers();
-        wakeBrokers();
-        Serial.println("Saved and applied");
-      } else {
-        Serial.println("Saved. Observer requires a persistent node identity.");
-      }
+      startConfiguredBrokers();
+      wakeBrokers();
+      Serial.println("Saved and applied");
     }
     return true;
   }

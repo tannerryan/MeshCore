@@ -15,14 +15,10 @@ DataStore::DataStore(FILESYSTEM& fs, mesh::RTCClock& clock) : _fs(&fs), _fsExtra
 
 void DataStore::begin(FILESYSTEM* extra) {
   _fsExtra = extra;
-#if defined(ESP32)
-  // init 'blob store' support
-  _fs->mkdir("/bl");
-#endif
 }
 
 #if defined(ESP32)
-  #include <SPIFFS.h>
+  #include <LittleFS.h>
 #endif
 
 #if defined(NRF52_PLATFORM)
@@ -63,7 +59,7 @@ static uint32_t usedLfsKilobytes(FILESYSTEM* fs) {
 
 uint32_t DataStore::getStorageUsedKb() const {
 #if defined(ESP32)
-  return SPIFFS.usedBytes() / 1024;
+  return LittleFS.usedBytes() / 1024;
 #elif defined(NRF52_PLATFORM)
   return usedLfsKilobytes(_getContactsChannelsFS());
 #else
@@ -73,7 +69,7 @@ uint32_t DataStore::getStorageUsedKb() const {
 
 uint32_t DataStore::getStorageTotalKb() const {
 #if defined(ESP32)
-  return SPIFFS.totalBytes() / 1024;
+  return LittleFS.totalBytes() / 1024;
 #elif defined(NRF52_PLATFORM)
   const lfs_config* config = _getContactsChannelsFS()->_getFS()->cfg;
   int totalBytes = config->block_size * config->block_count;
@@ -140,6 +136,12 @@ bool DataStore::loadMainIdentity(mesh::LocalIdentity &identity) {
 
 bool DataStore::saveMainIdentity(const mesh::LocalIdentity &identity) {
   if (blocked) return false;
+  const uint8_t* previous = lora::verifiedKey();
+  if (previous && memcmp(previous, identity.pub_key, PUB_KEY_SIZE) != 0) {
+    radio_driver.disableTx();
+    // A replacement may be interrupted before the previous identity is removed.
+    if (!lora::saveMarker(_fs, lora::RevokedPath)) return false;
+  }
   return identity_store.save("_main", identity);
 }
 
@@ -221,14 +223,14 @@ bool DataStore::checkAdvBlobFile() {
   });
 }
 
-uint8_t DataStore::getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[]) {
+uint8_t DataStore::getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[], size_t dest_capacity) {
   if (key_len < 7) return 0;
   File file = openRead(_getContactsChannelsFS(), "/adv_blobs");
   uint8_t len = 0;  // 0 = not found
   if (file) {
     BlobRec tmp;
     while (file.read((uint8_t *) &tmp, sizeof(tmp)) == sizeof(tmp)) {
-      if (tmp.len >= PUB_KEY_SIZE + 4 + SIGNATURE_SIZE && tmp.len <= sizeof(tmp.data) &&
+      if (tmp.len >= PUB_KEY_SIZE + 4 + SIGNATURE_SIZE && tmp.len <= sizeof(tmp.data) && tmp.len <= dest_capacity &&
           memcmp(key, tmp.key, sizeof(tmp.key)) == 0) {  // only match by 7 byte prefix
         len = tmp.len;
         memcpy(dest_buf, tmp.data, len);
@@ -305,14 +307,14 @@ inline void makeBlobPath(const uint8_t key[], int key_len, char* path, size_t pa
   sprintf(path, "/bl/%s", fname);
 }
 
-uint8_t DataStore::getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[]) {
+uint8_t DataStore::getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[], size_t dest_capacity) {
   char path[64];
   makeBlobPath(key, key_len, path, sizeof(path));
 
   File f = file_snapshot::open(_fs, path);
   if (!f) return 0;
   const size_t size = f.size();
-  const bool ok = size <= MAX_TRANS_UNIT && f.read(dest_buf, size) == size;
+  const bool ok = size <= MAX_TRANS_UNIT && size <= dest_capacity && f.read(dest_buf, size) == size;
   f.close();
   return ok ? size : 0;
 }

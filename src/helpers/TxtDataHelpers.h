@@ -11,6 +11,9 @@
 #define DATA_TYPE_RESERVED      0x0000 // reserved for future use
 #define DATA_TYPE_DEV           0xFFFF // developer namespace for experimenting with group/channel datagrams and building apps
 
+/// Format a factory name within the node name field using four public key bytes.
+void makeFactoryNodeName(char (&name)[32], const char* role, const uint8_t* publicKey);
+
 /// Copy and format short text fields for mesh messages and commands.
 class StrHelper {
 public:

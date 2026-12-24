@@ -85,8 +85,12 @@ int statusJson(const char* name, const char* key,
 
 /// Accept a verified, received repeater advert from another identity and fill neighbor.
 bool readNeighbor(const Capture& capture, const uint8_t* localKey, Neighbor& neighbor);
+/// Recognize an original local transmission without counting relayed adverts.
+bool isSelfAdvert(const Capture& capture, const uint8_t* localKey);
 /// Move a known neighbor to the front or insert it, marking overflow when full.
 void recordNeighbor(NeighborSnapshot& snapshot, const Neighbor& neighbor);
+/// Discard passive entries older than four days of uptime.
+void expireNeighbors(NeighborSnapshot& snapshot, uint64_t now);
 /** Use Unix milliseconds for the report and monotonic milliseconds for neighbor ages. */
 int neighborsJson(const NeighborSnapshot& snapshot, const char* name, const char* key,
                   uint64_t timestampMs, uint64_t monotonicMs, char* json, size_t capacity);

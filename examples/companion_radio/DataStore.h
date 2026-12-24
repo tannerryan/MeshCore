@@ -87,7 +87,7 @@ public:
   /// Persist and verify all channel slots.
   bool saveChannels(DataStoreHost* host);
   /// Read a stored advert blob by key and return its byte length.
-  uint8_t getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[]);
+  uint8_t getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[], size_t dest_capacity);
   /// Persist an advert blob and report whether verification succeeded.
   bool putBlobByKey(const uint8_t key[], int key_len, const uint8_t src_buf[], uint8_t len);
   /// Remove the advert blob for the supplied public key.

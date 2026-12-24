@@ -33,14 +33,6 @@ the [installation path](installation.md) first.
    and local limits. Save only values that differ. Check **Default Path-Hash
    Size**. Fresh devices use two bytes, while updates keep the saved choice.
 
-## Optional Austin Mesh profile
-
-The [Austin Mesh setup](https://www.austinmesh.org/join/meshcore-setup/) uses
-the USA/Canada Recommended profile: 910.525 MHz, 62.5 kHz, SF7 and CR 4/5.
-Select it in the app if needed. Two-byte paths and 22 dBm requested power are
-fork defaults, not additional Austin profile settings. A fresh device already
-has these values, but saved settings or an app preset may differ.
-
 ## Authorize LoRa transmission over USB
 
 Open **Console** in MeshCore Flasher on the application USB port. The phone app

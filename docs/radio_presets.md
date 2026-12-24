@@ -21,7 +21,7 @@ establish compliance with local limits.
 | Bandwidth | 62.5 kHz | 62.5, 125, 250 or 500 kHz on either board |
 | Spreading factor | 7 | 5 to 12 |
 | Coding rate | 5 (4/5) | 5 to 8 |
-| TX power | 22 dBm | M1 from -9 to 22 dBm, M7 from -17 to 22 dBm |
+| TX power | 22 dBm | M1 from -9 to 22 dBm, M7 text and KISS from −17 to 22 dBm. M7 companion binary commands accept −9 to 22 dBm. |
 
 The M1 also accepts 7.8, 10.4, 15.6, 20.8, 31.25 and 41.7 kHz. These are
 requested settings, not measured RF output. Hardware limits may be lower.
@@ -32,10 +32,14 @@ For frequencies below 400 MHz, SF5, SF6, power below 1 dBm or duty cycles
 above 50%, use the [USB commands](cli_commands.md#radio-and-routing) rather
 than Repeater Setup.
 
-The default airtime factor of 1 gives a 50% firmware duty cycle. For a server
-duty cycle below 10%, use `set dutycycle <percent>` over USB. Companions limit
-the factor to 9 at startup, so lower settings become 10% after restart. Leave
-TX off if this cannot meet your limits.
+The default long-term budget refill rate is 50%. Repeaters, rooms, sensors,
+companions and terminal chat accept and save `set dutycycle <percent>` from
+0.1 to 100. KISS hosts control airtime. The budget starts full, allows bursts
+and holds one hour of refill.
+The scheduler requires at least half the estimated airtime of a maximum-size
+frame before attempting a send. After a send it waits for a reserve of 100 ms
+when needed. A slow radio profile may require more airtime than a very low
+budget can provide, leaving packets queued.
 
 ## Enable transmission
 
@@ -105,14 +109,13 @@ their own encoding.
 | Automatic adverts | Repeaters: 240-minute local and 23-hour flood timers. Companions, rooms, sensors and the observer: off. |
 | Server and companion routing | Two-byte flood paths (mode 1), multiple ACKs off |
 | Delays | RX 0, flood factor 0.5, direct factor 0.3 for repeaters and 0.2 for rooms, sensors and companions |
-| Reception | CAD off, interference threshold 0, AGC reset interval 0. KISS uses 32 seconds. |
-| RX gain preference | On for M1 repeaters, rooms and companions. Off for M7 servers, observer and companions. M7 KISS starts on. M1 sensor preferences start off while its driver starts boosted. |
-| Repeater | Minimal loop detection and power saving off. Home region and default scope unset. |
+| Reception | CAD off and interference threshold 0. AGC reset every 4 seconds on M1 mesh roles, off on M7 mesh roles, and every 32 seconds on both KISS modems. |
+| RX gain | Boosted on both boards, including KISS and the receive-only observer. |
+| Repeater | Minimal loop detection and power saving off. Home region is the wildcard and default scope is unset. |
 | Flood limits | 64 hops overall on repeaters, rooms and sensors. Repeaters and rooms also limit unscoped floods to 64 and adverts to 8. |
 | Server and sensor location | GPS off, coordinates 0, 0, adverts omit position. Use `set advert.loc prefs` or `share` only when intended. |
 | Access | Admin, guest, read-only and Ethernet passwords unset, owner information empty |
-| M1 names | `RAK4631 Repeater`, `RS232 Bridge`, `Test Room` (USB), `RAK4631 Room Server` (Ethernet), `RAK4631 Sensor` |
-| M7 names | `ThinkNode M7 Repeater`, `ThinkNode M7 Room Server`, `ThinkNode M7 Observer` |
+| Factory names | Server, sensor, observer and terminal names use a role label and eight public-key hex digits. Companions use eight public-key hex digits. Saved names take precedence. |
 
 See [server commands and timers](cli_commands.md),
 [companion defaults](companion_cli.md) and [MQTT defaults](mqtt_observer.md).
@@ -127,10 +130,9 @@ backup and restore command. A public key cannot restore the private identity.
 - Server and sensor `erase` removes their identity and settings. M7 restarts
   automatically. Restart M1 after success. M1 companion contacts and channels
   can survive a server erase.
-- M7 server and observer erase leaves MQTT and fallback Wi-Fi settings. A new
-  identity can still report to a saved broker.
-  [Stop all reporting](mqtt_observer.md#stop-all-reporting)
-  before erasing if that is not intended.
+- M7 server and observer erase also clears saved MQTT slots, broker
+  credentials and Wi-Fi fallback settings. Reporting requires local
+  configuration after the reset.
 - Companion factory reset removes contacts, channels, settings and identity.
   A reset is not a secure erase of residual flash data. A full M7 chip erase
   also removes firmware and needs a [merged image](installation.md#m7-recovery).

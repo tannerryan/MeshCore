@@ -88,6 +88,11 @@ protected:
   void def(const char* key, float& value, int decimals = 4);
   /// Define a double serialized to six decimal places.
   void def(const char* key, double& value);
+  /// Define a checked numeric field. Invalid input makes the record fail validation.
+  void defRange(const char* key, uint8_t& value, long maximum);
+  void defZeroOrRange(const char* key, uint8_t& value, long minimum, long maximum);
+  void defRange(const char* key, float& value, double minimum, double maximum);
+  void defRange(const char* key, double& value, double minimum, double maximum);
   /// Define a boolean accepting true or a nonzero number when read.
   void def(const char* key, bool& value);
   /// Recurse into a nested settings object using the same Stream.

@@ -8,8 +8,6 @@
 
 #if defined(NRF52_PLATFORM)
 #include <InternalFileSystem.h>
-#elif defined(ESP32)
-#include <SPIFFS.h>
 #endif
 
 #include "DataStore.h"
@@ -252,12 +250,7 @@ public:
 #if ENV_INCLUDE_GPS == 1
   /// Apply saved GPS interval and sensor preferences.
   void applyGpsPrefs() {
-    if (_prefs.gps_interval > 0 &&
-        sensors.getSettingByKey("gps_interval") != nullptr) {
-      char interval[11];
-      snprintf(interval, sizeof(interval), "%lu", (unsigned long)_prefs.gps_interval);
-      sensors.setSettingValue("gps_interval", interval);
-    }
+    sensors.setGpsUpdateInterval(_prefs.gps_interval);
     _prefs.getGpsPrefs()->apply(sensors);
   }
 #endif
@@ -279,7 +272,7 @@ private:
   /// Buffer a received frame for later client delivery.
   void addToOfflineQueue(const uint8_t frame[], int len);
   /// Read a contact advert from pending changes or durable storage.
-  int getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[]) override;
+  int getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[], size_t dest_capacity) override;
   /// Pending advert cache update for a possible eviction and replacement.
   struct CacheChange {
     uint8_t key[PUB_KEY_SIZE];

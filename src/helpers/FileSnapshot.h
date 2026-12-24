@@ -39,8 +39,10 @@ inline bool missing(FILESYSTEM* fs, const char* path) {
   fs->_unlockFS();
   return status == LFS_ERR_NOENT;
 #elif defined(ARDUINO_ARCH_ESP32)
+  const char* mountpoint = fs->mountpoint();
+  if (!mountpoint) return false;
   char full[80];
-  const int n = snprintf(full, sizeof(full), "/spiffs%s", path);
+  const int n = snprintf(full, sizeof(full), "%s%s", mountpoint, path);
   struct stat info;
   errno = 0;
   return n > 0 && n < int(sizeof(full)) && stat(full, &info) < 0 && errno == ENOENT;

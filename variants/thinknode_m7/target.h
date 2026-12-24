@@ -26,10 +26,10 @@ extern EnvironmentSensorManager sensors;
 
 /// Probe the clock and retry LR1110 startup until the radio responds.
 void radio_init();
-/// Mount SPIFFS or enter serial recovery. Auto-format only an unmarked, erased partition.
+/// Mount LittleFS or enter serial recovery. Auto-format only an unmarked, erased partition.
 void mountM7Filesystem();
 /// @fn bool m7::eraseServerStorage()
-/// Clear SPIFFS and reset provisioning while preserving unrelated NVS data.
+/// Clear LittleFS and reset provisioning while preserving unrelated NVS data.
 namespace m7 { bool eraseServerStorage(); }
 /// Generate a local identity before Wi-Fi, BLE and ADC users start.
 mesh::LocalIdentity radio_new_identity();

@@ -9,6 +9,10 @@
   change. Do not rely on a PIN change to revoke a paired client. Set
   separate passwords for each
   [server access level](docs/cli_commands.md#identity-and-access).
+- Changing an administrator password does not revoke saved administrator ACL
+  grants. Inspect `get acl` over local USB. Remove each unwanted grant with
+  `setperm <public-key> 0`, check that the save succeeds, then inspect the ACL
+  again. Rotate any exposed passwords separately.
 - Keep [companion TCP](docs/companion_cli.md) and the
   [M1 Ethernet console](docs/cli_commands.md#atlavox-m1-ethernet-console) off
   outside a trusted network. Both send plaintext. Companion TCP requires
@@ -27,10 +31,12 @@ slot.
 
 ## Report a problem privately
 
-1. In the repository's **Security** tab, select **Report a vulnerability** if
-   available.
-2. Include the board, role, firmware version and what happened. For a dependency
-   issue, identify the component and version.
-3. Remove private keys, passwords, tokens, channel secrets and personal
-   information, MQTT topics and network identifiers from logs before sharing
-   them.
+Use **Report a vulnerability** in the repository's **Security** tab when it is
+available. If it is unavailable, ask a maintainer for a private reporting
+channel without posting the vulnerability details publicly. Do not use a
+public issue or discussion for an undisclosed vulnerability.
+
+Include the board, role, firmware version and what happened. For a dependency
+issue, identify the component and version. Remove private keys, passwords,
+tokens, channel secrets, personal information, MQTT topics and network
+identifiers from logs before sharing them.

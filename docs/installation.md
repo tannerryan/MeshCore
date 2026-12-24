@@ -54,19 +54,18 @@ Ethernet or RS-232 build to the attached module.
 | Blank device | Use the matching application DFU ZIP. Leave erasure off. | Use the matching `-merged.bin` with **Erase device** on. |
 | Compatible update | Use the application ZIP. Leave erasure off. | Use the application `.bin` with **Erase device** off after checking [compatibility](#m7-application-update). |
 | Unrelated firmware or unknown data | Use the application ZIP without erasure. If startup reports a storage error, see [recovery](#m1-storage-recovery). | Stop if the identity must be kept. For an intentional clean install, use the merged image with **Erase device** on. |
-| Different role | Use the new role's application ZIP without erasure. Check saved settings before TX. | Use the new role's application `.bin` with **Erase device** off only if the partition layout matches. Otherwise stop if the identity must be kept. Check saved settings before TX. |
+| Different role | Use the new role's application ZIP without erasure. Check saved settings before TX. | Use the new role's application `.bin` with **Erase device** off only after confirming partition and stored-data compatibility. Otherwise stop if the identity must be kept. Check saved settings before TX. |
 | Intentional wipe | See [M1 storage recovery](#m1-storage-recovery). | Use the merged image with erasure. See [what a reset removes](radio_presets.md#what-a-reset-removes). |
 | Recovery after failure | See [M1 recovery](#m1-recovery). | See [M7 recovery](#m7-recovery). |
 
-For a first setup, follow the [M1 Bluetooth companion](atlavox_m1.md),
-[M7 repeater](thinknode_m7.md) or [M7 observer](mqtt_observer.md) guide. Builds
-are in `out/<target>/`.
+For first setup, follow the [M1 Bluetooth companion](atlavox_m1.md) or
+[M7 repeater](thinknode_m7.md) guide. The [MQTT reference](mqtt_observer.md)
+covers the observer and reporting. Builds are in `out/<target>/`.
 
 ## Connect after flashing
 
-Close other serial programs and open **Console** in MeshCore
-Flasher. Select the application port. A text terminal can use 115200 baud
-with carriage return.
+Close other serial programs and open **Console** in MeshCore Flasher.
+Select the application port.
 
 - Repeaters, rooms, sensors and the observer accept USB text commands. Check
   `get role`, `get public.key`, `get radio` and `get lora.tx` before enabling
@@ -81,6 +80,19 @@ and the [radio profile](radio_presets.md) after restart. A stored TX grant can
 resume immediately, even without a network connection. If startup reports a
 storage or identity error, stop before erasing.
 
+M7 firmware uses LittleFS in the existing 896 KiB data partition. An
+application update preserves stored data only when the installed and
+replacement firmware use compatible partition layouts and LittleFS, NVS and
+role data formats. A clean installation uses the merged image with chip erase,
+which leaves the firmware to format blank storage.
+
+The M7 repeater, room server and observer use this partition for identity,
+radio settings, access lists and regions. Repeater and room packet logs
+also share that space. MQTT configuration uses a separate NVS partition.
+KISS stores its identity and authorized radio profile in LittleFS.
+[Companion storage](companion_cli.md#storage) also holds contacts, channels
+and cached adverts. Free space is shared within each role's filesystem.
+
 ## Advanced: updates and recovery
 
 Use this section when preserving an existing installation, checking a failed
@@ -94,8 +106,7 @@ Double-press the WisBlock reset control, then open `RAK4631/INFO_UF2.TXT` on
 the bootloader drive. Stop before flashing if the drive is missing or the
 file does not report RAK4631 and S140 6.1.1. ThinkNode M1 and RAK3401 need
 different firmware. Choose the matching application ZIP in **Custom
-Firmware**. Skip **Erase Flash** and wait for restart. A matching application
-`.uf2` can also be copied to the drive.
+Firmware**. Skip **Erase Flash** and wait for restart.
 
 Do not downgrade to firmware that uses an older M1 storage layout while
 keeping current application data. Older firmware may misread or overwrite it.
@@ -134,46 +145,25 @@ repeat it with a different image.
 
 ### M7 application update
 
-The M7 does not roll back a failed application update. Use the intended role's
-application `.bin` only when the installed and new partition layouts match.
-If you cannot confirm that match, preserve the existing device and use the
-advanced check below before flashing.
+The M7 does not roll back a failed application update. Use the intended
+role's application `.bin` only when the installed firmware and replacement
+are known to use compatible partition layouts and LittleFS, NVS and role
+storage formats. Matching partition layouts alone do not establish data
+compatibility. If compatibility is unknown and the identity matters, stop
+before flashing. Check the source and build history of both images.
 
-Prefer **Custom Firmware** for the update. To check compatibility manually,
-first verify the complete local bundle with
-[its checksums](../RELEASE.md#check-the-files). Run the commands in that
-bundle's directory. Replace `FILE.sha256`, `IMAGE-merged.bin` and `PORT` with
-the exact new target files and correct M7 port. These commands read installed
-partition data without erasing anything. Stop on any error.
-
-```sh
-set -eu
-python -m pip install esptool==5.7.0
-shasum -a 256 -c FILE.sha256
-rm -f installed.bin
-python -m esptool --chip esp32s3 --port PORT read-flash 0x8000 0x1000 installed.bin
-python - <<'PY'
-from pathlib import Path
-installed = Path("installed.bin").read_bytes()
-image = Path("IMAGE-merged.bin").read_bytes()
-if len(installed) != 0x1000 or len(image) < 0x8c00:
-    raise SystemExit("Stop. Missing or short partition data.")
-if installed[:0xc00] != image[0x8000:0x8c00]:
-    raise SystemExit("Stop. Partition tables differ.")
-print("Partition tables match.")
-PY
-```
-
-Proceed only after `Partition tables match.` Choose the application `.bin`
-without `-merged` in **Custom Firmware**. Clear **Erase device** after file
-selection, flash and check the key and settings after restart.
+After [checking the files](../RELEASE.md#check-the-files), select the
+application `.bin` without `-merged` in **Custom Firmware**. Clear
+**Erase device** after file selection. Flash, then check the public key,
+settings and TX permission after restart. For an intentional clean install,
+use the matching merged image with **Erase device** on.
 
 ### M7 recovery
 
 For USB trouble, check the front **USB-5V (Console)** port and close other
 serial programs. Reconnect and press **Reload** to reset. If programming still
 fails, hold **BOOT** during reset and release it after the device connects.
-Retry the matching application only if the existing layout is intact.
+Retry the matching application only if stored-data compatibility is known.
 
 To discard saved data at a firmware recovery prompt, use the local USB command
 below and wait for restart. If it is interrupted, keep the device isolated and
@@ -184,22 +174,7 @@ erase m7 storage confirm
 ```
 
 **A full chip erase removes firmware, identity, settings and credentials.**
-Prefer the web flasher. For manual full recovery, first verify the complete
-local bundle with [its checksums](../RELEASE.md#check-the-files). Run the
-commands in that bundle's directory. Identify the correct target, its exact
-merged image and the M7 port. Stop if identity must be kept. Replace
-`FILE.sha256`, `PORT` and `IMAGE-merged.bin` below, then make an explicit wipe
-decision at the prompt. Stop on any error.
-
-```sh
-set -eu
-python -m pip install esptool==5.7.0
-shasum -a 256 -c FILE.sha256
-test -s IMAGE-merged.bin
-python -m esptool --chip esp32s3 --port PORT flash-id
-printf 'Type ERASE to wipe this M7 and lose its identity: '
-read -r wipe_choice
-test "$wipe_choice" = ERASE
-python -m esptool --chip esp32s3 --port PORT erase-flash
-python -m esptool --chip esp32s3 --port PORT write-flash 0x0 IMAGE-merged.bin
-```
+For intentional full recovery, check the matching merged image and its
+[checksums](../RELEASE.md#check-the-files). In the flasher, choose **Custom
+Firmware**, select that image and enable **Erase device**. Recheck the target
+and erase choice before flashing.

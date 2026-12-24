@@ -8,7 +8,7 @@
 #if defined(NRF52_PLATFORM)
   #include <InternalFileSystem.h>
 #elif defined(ESP32)
-  #include <SPIFFS.h>
+  #include <LittleFS.h>
 #else
   #include <InternalFileSystem.h>
 #endif
@@ -79,9 +79,7 @@ static void loadRadio() {
   bool storedGrant = file || !file_snapshot::missing(storage, ProfilePath);
   if (file) {
     if ((file.size() == RadioBytes + lora::TailSize
-#ifdef ARDUINO_ARCH_ESP32
          || file.size() == RadioBytes + lora::BindingSize + lora::TailSize
-#endif
         ) &&
         file.read(reinterpret_cast<uint8_t*>(&config), RadioBytes) == RadioBytes) {
       const auto p = profile(config);
@@ -108,8 +106,8 @@ void loadOrCreateIdentity() {
   IdentityStore store(InternalFS, "");
 #elif defined(ESP32)
   mountM7Filesystem();
-  storage = &SPIFFS;
-  IdentityStore store(SPIFFS, "/identity");
+  storage = &LittleFS;
+  IdentityStore store(LittleFS, "/identity");
 #else
   #error "Filesystem not defined"
 #endif

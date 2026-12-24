@@ -339,7 +339,25 @@ bool readNeighbor(const Capture& capture, const uint8_t* localKey, Neighbor& nei
   return true;
 }
 
+bool isSelfAdvert(const Capture& capture, const uint8_t* localKey) {
+  if (!capture.transmitted) return false;
+  mesh::Packet packet;
+  return packet.readFromRadio(capture.bytes, capture.length) && packet.getPayloadType() == PAYLOAD_TYPE_ADVERT &&
+      packet.getPathHashCount() == 0 && packet.payload_len > PUB_KEY_SIZE + sizeof(uint32_t) + SIGNATURE_SIZE &&
+      memcmp(packet.payload, localKey, PUB_KEY_SIZE) == 0;
+}
+
+void expireNeighbors(NeighborSnapshot& snapshot, uint64_t now) {
+  constexpr uint64_t MaxAgeMs = 96 * 3600000ULL;
+  while (snapshot.count && now >= snapshot.entries[snapshot.count - 1].heardAt &&
+         now - snapshot.entries[snapshot.count - 1].heardAt >= MaxAgeMs) {
+    --snapshot.count;
+    snapshot.truncated = false;
+  }
+}
+
 void recordNeighbor(NeighborSnapshot& snapshot, const Neighbor& neighbor) {
+  expireNeighbors(snapshot, neighbor.heardAt);
   size_t index = 0;
   for (; index < snapshot.count; ++index) {
     if (memcmp(snapshot.entries[index].key, neighbor.key, sizeof(neighbor.key)) == 0) break;

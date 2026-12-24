@@ -65,9 +65,7 @@ void BaseChatMesh::bootstrapRTCfromContacts() {
       latest = contacts[i].lastmod;
     }
   }
-  if (latest != 0) {
-    getRTCClock()->setCurrentTime(latest + 1);
-  }
+  if (latest && latest != UINT32_MAX) getRTCClock()->advanceTo(latest + 1);
 }
 
 ContactInfo* BaseChatMesh::allocateContactSlot(bool transient_only) {
@@ -255,7 +253,8 @@ void BaseChatMesh::onPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender
       uint8_t ack_hash[6];    // calc truncated hash of the message timestamp + text + sender pub_key, to prove to sender that we got it
       mesh::Utils::sha256(ack_hash, 4, data, 5 + text_len, from.id.pub_key, PUB_KEY_SIZE);
       // NEW: append (potential) extended attempt byte (to make packethash unique)
-      ack_hash[4] = data[5 + text_len + 1];
+      const size_t attempt_idx = 5 + text_len + 1;
+      ack_hash[4] = attempt_idx < len ? data[attempt_idx] : 0;
       getRNG()->random(&ack_hash[5], 1);  // make 6th byte random
 
       if (packet->isRouteFlood()) {
@@ -585,7 +584,7 @@ bool BaseChatMesh::sendGroupData(mesh::GroupChannel& channel, uint8_t* path, uin
 }
 
 bool BaseChatMesh::shareContactZeroHop(const ContactInfo& contact) {
-  int plen = getBlobByKey(contact.id.pub_key, PUB_KEY_SIZE, temp_buf);  // retrieve last raw advert packet
+  int plen = getBlobByKey(contact.id.pub_key, PUB_KEY_SIZE, temp_buf, sizeof(temp_buf));  // retrieve last raw advert packet
   if (plen == 0) return false;  // not found
 
   auto packet = obtainNewPacket();
@@ -601,8 +600,8 @@ bool BaseChatMesh::shareContactZeroHop(const ContactInfo& contact) {
   return true;  // success
 }
 
-uint8_t BaseChatMesh::exportContact(const ContactInfo& contact, uint8_t dest_buf[]) {
-  return getBlobByKey(contact.id.pub_key, PUB_KEY_SIZE, dest_buf);  // retrieve last raw advert packet
+uint8_t BaseChatMesh::exportContact(const ContactInfo& contact, uint8_t dest_buf[], size_t dest_capacity) {
+  return getBlobByKey(contact.id.pub_key, PUB_KEY_SIZE, dest_buf, dest_capacity);  // retrieve last raw advert packet
 }
 
 bool BaseChatMesh::importContact(const uint8_t src_buf[], uint8_t len) {

@@ -3,6 +3,8 @@
 Use `RAK_4631_kiss_modem` or `ThinkNode_M7_kiss_modem` with a binary KISS client
 at 115200 baud, 8N1, no flow control. The host sends and receives
 [raw radio packets](packet_format.md). The modem stores its identity in flash.
+KISS link options stay in RAM. SetHardware `09` and `0A` update the working
+profile. Successful TX confirmation saves the profile and permission to flash.
 
 ## Frame format
 
@@ -16,14 +18,16 @@ Escape `C0` as `DB DC` and `DB` as `DB DD`.
 | `01` | TXDELAY | One byte in 10 ms units, initially 50 (500 ms) |
 | `02` | Persistence | One byte from 0 to 255, initially 63 |
 | `03` | SlotTime | One byte in 10 ms units, initially 10 (100 ms) |
-| `04` | TXtail | One byte, initially zero. Stored without an added tail delay. |
+| `04` | Reserved | Accepted and ignored |
 | `05` | FullDuplex | One byte, zero by default. Nonzero bypasses carrier checks. |
 | `06` | SetHardware | Subcommand byte followed by its data |
 | `FF` | Return | Ignored |
 
 In half duplex the modem waits for a clear channel. If a random byte is at most
 the persistence value, transmission follows TXDELAY. Otherwise the modem waits
-one slot and tries again.
+one slot and tries again. If reception stays busy for 1.5 times the estimated
+airtime of a 255-byte frame, the modem proceeds to TXDELAY. The send deadline
+is 1.5 times the estimated airtime of the actual frame.
 
 Send one packet at a time. A second pending packet triggers TxBusy. Keep reading
 the two-slot output queue. Busy errors and completion events can be delayed
@@ -90,7 +94,7 @@ counts. A dash means no data.
 | `19`, `1A` | Set or get signal reporting | Enable (1) or empty | `9A` | Enabled (1) |
 | `1B` | GetCapabilities | - | `9B` | Capability mask (4) |
 | `1C`, `1D` | Set or get AGC interval | Seconds (2) or empty | `9D` | Effective seconds (2) |
-| `1E`, `1F` | Set or get external front-end gain | Apply and value masks (1 each) or empty | `9F` | Capability and state masks (1 each) |
+| `1E`, `1F` | Reserved external gain compatibility | Apply and value masks (1 each) or empty | `9F` | Both masks are zero on these boards. A request to change a gain bit returns error `08`. |
 | `20`, `21` | Set or get boosted RX gain | Enable (1) or empty | `A1` | Effective state (1) |
 | `22` | LoRaTx | ASCII `confirm`, `off` or empty | `A2` | TX allowed (1) |
 
@@ -108,12 +112,10 @@ of logs.
 - The default AGC reset interval is 32 seconds. Values up to 1020 round down to
   a multiple of four. Zero disables resets. Resets wait for idle time and
   preserve RX boost.
-- External gain masks use bit 0 for RX and bit 1 for TX. Only selected bits
-  change. Requests made during a transmission wait behind TxDone, with space for
-  four pending operations. Unsupported bits reject the request.
 - Radio RX boost can return TxBusy while transmitting or when output is blocked.
   A gain change can interrupt reception. Check the returned state. AGC and gain
-  settings revert to board defaults on reboot.
+  settings revert to board defaults on reboot. Boosted RX defaults on for both
+  supported radios.
 
 ## Events and errors
 

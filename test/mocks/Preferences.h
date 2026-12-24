@@ -38,8 +38,18 @@ public:
     return size;
   }
 
-  /// Clear retained host test state.
-  static void clear() { storage.clear(); }
+  /// Clear the selected writable namespace.
+  bool clear() {
+    if (!writable) return false;
+    storage.erase(namespaceName);
+    return true;
+  }
+
+  /// Return whether the selected namespace contains the key.
+  bool isKey(const char* key) const { return find(key) != nullptr; }
+
+  /// Reset host fixture state between cases.
+  static void reset() { storage.clear(); }
 
 private:
   /// Find a stored fixture record by key.

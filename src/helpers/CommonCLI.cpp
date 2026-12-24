@@ -54,6 +54,15 @@ bool CommonCLI::savePrefs() {
   return true;
 }
 
+bool CommonCLI::savePrefs(char* reply, const char* success) {
+  if (savePrefs()) {
+    if (success) strcpy(reply, success);
+    return true;
+  }
+  strcpy(reply, "Error: save failed, check after reboot");
+  return false;
+}
+
 void CommonCLI::savePassword(char (&field)[sizeof(NodePrefs::password)], const char* value, char* reply) {
   char previous[sizeof(field)];
   memcpy(previous, field, sizeof(field));
@@ -69,16 +78,23 @@ void CommonCLI::savePassword(char (&field)[sizeof(NodePrefs::password)], const c
 }
 
 uint8_t CommonCLI::buildAdvertData(uint8_t node_type, uint8_t* app_data) {
-  if (_prefs->advert_loc_policy == ADVERT_LOC_NONE) {
-    AdvertDataBuilder builder(node_type, _prefs->node_name);
-    return builder.encodeTo(app_data);
-  } else if (_prefs->advert_loc_policy == ADVERT_LOC_SHARE) {
+  if (_prefs->advert_loc_policy == ADVERT_LOC_SHARE) {
     AdvertDataBuilder builder(node_type, _prefs->node_name, _sensors->node_lat, _sensors->node_lon);
     return builder.encodeTo(app_data);
-  } else {
+  } else if (_prefs->advert_loc_policy == ADVERT_LOC_PREFS) {
     AdvertDataBuilder builder(node_type, _prefs->node_name, _prefs->node_lat, _prefs->node_lon);
     return builder.encodeTo(app_data);
   }
+  AdvertDataBuilder builder(node_type, _prefs->node_name);
+  return builder.encodeTo(app_data);
+}
+
+/// Recognize both the getter and setter for a setting key.
+static bool settingCommand(const char* command, const char* key) {
+  const size_t len = strlen(key);
+  return (!strncmp(command, "get ", 4) && !strcmp(command + 4, key)) ||
+      (!strncmp(command, "set ", 4) && !strncmp(command + 4, key, len) &&
+       (command[4 + len] == ' ' || command[4 + len] == '\0'));
 }
 
 void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* reply, bool usbConsole) {
@@ -93,13 +109,40 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
       strcpy(reply, "Error: LoRa TX off");
       return;
     }
+#ifdef OBSERVER_ONLY
+    if (!strncmp(command, "set ", 4)) {
+      static constexpr const char* unused[] = {
+          "dutycycle", "cad", "rxdelay", "txdelay", "direct.txdelay", "multi.acks",
+          "path.hash.mode", "flood.max", "flood.max.unscoped", "flood.max.advert",
+      };
+      for (const char* field : unused) {
+        if (settingCommand(command, field)) {
+          strcpy(reply, "Error: unsupported in receive-only observer mode");
+          return;
+        }
+      }
+    }
+#endif
+    const char* role = _callbacks->getRole();
+    const bool sensor = !strcmp(role, "sensor");
+    const bool repeater = !strcmp(role, "repeater");
+    const bool room = !strcmp(role, "room_server");
+    if ((!repeater && settingCommand(command, "loop.detect")) ||
+        (!room && settingCommand(command, "allow.read.only")) ||
+        (room && settingCommand(command, "ro.password")) ||
+        (sensor && (settingCommand(command, "multi.acks") || settingCommand(command, "flood.max.advert") ||
+                    settingCommand(command, "flood.max.unscoped"))) ||
+        ((sensor || room) && !strncmp(command, "powersaving", 11))) {
+      strcpy(reply, "Error: unsupported");
+      return;
+    }
     if (_prefs->getRadioPrefs()->handleCommand(command, sender_timestamp, reply)) {   // is a radio CLI command?
-      if (_prefs->getRadioPrefs()->isDirty() && !savePrefs()) strcpy(reply, "Error: save failed, check after reboot");
+      if (_prefs->getRadioPrefs()->isDirty()) savePrefs(reply);
       return;
     }
     // hook for variant-specific CLI processing
     if (_board->handleCommand(command, sender_timestamp, reply)) {
-      if (_prefs->isDirty()) { savePrefs(); }
+      if (_prefs->isDirty()) savePrefs(reply);
       return;
     }
 
@@ -121,7 +164,7 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
       strcpy(reply, "OK - Advert sent");
     } else if (memcmp(command, "clock sync", 10) == 0) {
       uint32_t curr = getRTCClock()->getCurrentTime();
-      if (sender_timestamp > curr) {
+      if (sender_timestamp > curr && sender_timestamp != UINT32_MAX) {
         getRTCClock()->setCurrentTime(sender_timestamp + 1);
         CommonGpsPrefs::onClockSetManually(*_sensors);
         uint32_t now = getRTCClock()->getCurrentTime();
@@ -143,7 +186,17 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
       DateTime dt = DateTime(now);
       sprintf(reply, "%02d:%02d - %d/%d/%d UTC", dt.hour(), dt.minute(), dt.day(), dt.month(), dt.year());
     } else if (memcmp(command, "time ", 5) == 0) {  // set time (to epoch seconds)
-      uint32_t secs = _atoi(&command[5]);
+      const char* value = command + 5;
+      while (isspace(static_cast<unsigned char>(*value))) ++value;
+      char* end;
+      errno = 0;
+      const unsigned long parsed = strtoul(value, &end, 10);
+      while (isspace(static_cast<unsigned char>(*end))) ++end;
+      if (!*value || *value == '-' || end == value || *end || errno == ERANGE || parsed > UINT32_MAX) {
+        strcpy(reply, "ERR: invalid time");
+        return;
+      }
+      const uint32_t secs = static_cast<uint32_t>(parsed);
       uint32_t curr = getRTCClock()->getCurrentTime();
       if (secs > curr) {
         getRTCClock()->setCurrentTime(secs);
@@ -173,15 +226,13 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
         return;
       }
       strcpy(tmp, &command[10]);
-      const char *parts[5];
-      int num = mesh::Utils::parseTextParts(tmp, parts, 5);
-      float freq  = num > 0 ? strtof(parts[0], nullptr) : 0.0f;
-      float bw    = num > 1 ? strtof(parts[1], nullptr) : 0.0f;
-      uint8_t sf  = num > 2 ? atoi(parts[2]) : 0;
-      uint8_t cr  = num > 3 ? atoi(parts[3]) : 0;
-      int temp_timeout_mins  = num > 4 ? atoi(parts[4]) : 0;
-      if (LoRaProfile::validParams(freq, bw, sf, cr) && temp_timeout_mins > 0 && temp_timeout_mins <= 35791) {
-        const LoRaProfile requested{freq, bw, sf, cr, _prefs->tx_power_dbm};
+      char* minutes = strrchr(tmp, ',');
+      if (minutes) *minutes++ = 0;
+      LoRaProfile requested{};
+      long temp_timeout_mins;
+      if (minutes && requested.parse(tmp) && settings::parseUnsigned(minutes, 35791, temp_timeout_mins) &&
+          temp_timeout_mins > 0) {
+        requested.power = _prefs->tx_power_dbm;
         if (!(requested == LoRaProfile::from(*_prefs))) {
           driver->disableTx();
           if (!savePrefs()) {
@@ -190,8 +241,8 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
           }
         }
         temporary = true;
-        _callbacks->applyTempRadioParams(freq, bw, sf, cr, temp_timeout_mins);
-        sprintf(reply, "OK - temp params for %d mins", temp_timeout_mins);
+        _callbacks->applyTempRadioParams(requested.freq, requested.bw, requested.sf, requested.cr, temp_timeout_mins);
+        sprintf(reply, "OK - temp params for %d mins", static_cast<int>(temp_timeout_mins));
       } else {
         strcpy(reply, "Error, invalid params");
       }
@@ -259,11 +310,27 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
         strcpy(reply, "null");
       }
     } else if (memcmp(command, "sensor set ", 11) == 0) {
+      if (strlen(command + 11) >= sizeof(tmp)) {
+        strcpy(reply, "Error: sensor setting too long");
+        return;
+      }
       strcpy(tmp, &command[11]);
       const char *parts[2];
       int num = mesh::Utils::parseTextParts(tmp, parts, 2, ' ');
       const char *key = (num > 0) ? parts[0] : "";
       const char *value = (num > 1) ? parts[1] : "null";
+#if ENV_INCLUDE_GPS == 1
+      if (!strcmp(key, "gps_interval")) {
+        long seconds;
+        if (settings::parseUnsigned(value, 86400, seconds) && _sensors->setSettingValue(key, value)) {
+          _prefs->gps_interval = seconds;
+          savePrefs(reply, "OK");
+        } else {
+          strcpy(reply, "Error: GPS interval must be 0-86400 seconds");
+        }
+        return;
+      }
+#endif
       if (_sensors->setSettingValue(key, value)) {
         strcpy(reply, "ok");
       } else {
@@ -303,56 +370,28 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
         }
       }
     } else if (_prefs->getGpsPrefs()->handleCommand(command, *_sensors, reply)) {
-      if (_prefs->getGpsPrefs()->isDirty()) savePrefs();
+      if (_prefs->getGpsPrefs()->isDirty()) savePrefs(reply);
     } else if (memcmp(command, "region", 6) == 0) {
       handleRegionCmd(command, reply);
 #if ENV_INCLUDE_GPS == 1
     } else if (memcmp(command, "gps setloc", 10) == 0) {
-      _prefs->node_lat = _sensors->node_lat;
-      _prefs->node_lon = _sensors->node_lon;
-      _prefs->getGpsPrefs()->applyGuardReference(*_sensors);
-      savePrefs();
-      strcpy(reply, "OK");
-    } else if (memcmp(command, "gps advert", 10) == 0) {
-      if (strlen(command) == 10) {
-        switch (_prefs->advert_loc_policy) {
-          case ADVERT_LOC_NONE:
-            strcpy(reply, "> none");
-            break;
-          case ADVERT_LOC_PREFS:
-            strcpy(reply, "> prefs");
-            break;
-          case ADVERT_LOC_SHARE:
-            strcpy(reply, "> share");
-            break;
-          default:
-            strcpy(reply, "Error, invalid policy");
-        }
-      } else if (memcmp(command+11, "none", 4) == 0) {
-        _prefs->advert_loc_policy = ADVERT_LOC_NONE;
-        savePrefs();
-        strcpy(reply, "OK");
-      } else if (memcmp(command+11, "share", 5) == 0) {
-        _prefs->advert_loc_policy = ADVERT_LOC_SHARE;
-        savePrefs();
-        strcpy(reply, "OK");
-      } else if (memcmp(command+11, "prefs", 5) == 0) {
-        _prefs->advert_loc_policy = ADVERT_LOC_PREFS;
-        savePrefs();
-        strcpy(reply, "OK");
+      if (settings::inRange(_sensors->node_lat, -90, 90) &&
+          settings::inRange(_sensors->node_lon, -180, 180)) {
+        _prefs->node_lat = _sensors->node_lat;
+        _prefs->node_lon = _sensors->node_lon;
+        _prefs->getGpsPrefs()->applyGuardReference(*_sensors);
+        savePrefs(reply, "OK");
       } else {
-        strcpy(reply, "Error, invalid policy");
+        strcpy(reply, "Error: invalid GPS coordinates");
       }
 #endif
     } else if (memcmp(command, "powersaving on", 14) == 0) {
 #if defined(NRF52_PLATFORM)
       _prefs->powersaving_enabled = 1;
-      savePrefs();
-      strcpy(reply, "on - Immediate effect");
+      savePrefs(reply, "on - Immediate effect");
 #elif defined(ESP32) && !defined(WITH_BRIDGE)
       _prefs->powersaving_enabled = 1;
-      savePrefs();
-      strcpy(reply, "on - After 2 minutes");
+      savePrefs(reply, "on - After 2 minutes");
 #elif defined(WITH_BRIDGE)
       strcpy(reply, "Bridge not supported");
 #else
@@ -360,8 +399,7 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
 #endif
     } else if (memcmp(command, "powersaving off", 15) == 0) {
       _prefs->powersaving_enabled = 0;
-      savePrefs();
-      strcpy(reply, "off");
+      savePrefs(reply, "off");
     } else if (memcmp(command, "powersaving", 11) == 0) {
       if (_prefs->powersaving_enabled) {
         strcpy(reply, "on");
@@ -395,40 +433,41 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
   const char* config = &command[4];
 
   if (memcmp(config, "allow.read.only ", 16) == 0) {
-    _prefs->allow_read_only = memcmp(&config[16], "on", 2) == 0;
-    savePrefs();
-    strcpy(reply, "OK");
+    if (strcmp(config + 16, "on") == 0 || strcmp(config + 16, "off") == 0) {
+      _prefs->allow_read_only = strcmp(config + 16, "on") == 0;
+      savePrefs(reply, "OK");
+    } else {
+      strcpy(reply, "Error: use on or off");
+    }
   } else if (memcmp(config, "flood.advert.interval ", 22) == 0) {
-    int hours = _atoi(&config[22]);
-    if ((hours > 0 && hours < 3) || (hours > 168)) {
-      strcpy(reply, "Error: interval range is 3-168 hours");
+    long hours;
+    if (!settings::parseUnsigned(config + 22, 168, hours) || (hours > 0 && hours < 3)) {
+      strcpy(reply, "Error: interval must be 0 or 3-168 hours");
     } else {
       _prefs->flood_advert_interval = (uint8_t)(hours);
       _callbacks->updateFloodAdvertTimer();
       strcpy(reply, savePrefs() ? "OK" : "Error: save failed");
     }
   } else if (memcmp(config, "advert.interval ", 16) == 0) {
-    int mins = _atoi(&config[16]);
-    if ((mins > 0 && mins < MIN_LOCAL_ADVERT_INTERVAL) || (mins > 240)) {
-      sprintf(reply, "Error: interval range is %d-240 minutes", MIN_LOCAL_ADVERT_INTERVAL);
+    long mins;
+    if (!settings::parseUnsigned(config + 16, 240, mins) ||
+        (mins > 0 && mins < MIN_LOCAL_ADVERT_INTERVAL) || (mins & 1)) {
+      sprintf(reply, "Error: interval must be 0 or an even %d-240 minutes", MIN_LOCAL_ADVERT_INTERVAL);
     } else {
       _prefs->advert_interval = (uint8_t)(mins / 2);
       _callbacks->updateAdvertTimer();
       strcpy(reply, savePrefs() ? "OK" : "Error: save failed");
     }
   } else if (memcmp(config, "advert.loc ", 11) == 0) {
-    if (memcmp(config+11, "none", 4) == 0) {
+    if (strcmp(config+11, "none") == 0) {
       _prefs->advert_loc_policy = ADVERT_LOC_NONE;
-      savePrefs();
-      strcpy(reply, "OK");
-    } else if (memcmp(config+11, "share", 5) == 0) {
+      savePrefs(reply, "OK");
+    } else if (strcmp(config+11, "share") == 0) {
       _prefs->advert_loc_policy = ADVERT_LOC_SHARE;
-      savePrefs();
-      strcpy(reply, "OK");
-    } else if (memcmp(config+11, "prefs", 5) == 0) {
+      savePrefs(reply, "OK");
+    } else if (strcmp(config+11, "prefs") == 0) {
       _prefs->advert_loc_policy = ADVERT_LOC_PREFS;
-      savePrefs();
-      strcpy(reply, "OK");
+      savePrefs(reply, "OK");
     } else {
       strcpy(reply, "Error, invalid policy");
     }    
@@ -486,49 +525,52 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
   } else if (memcmp(config, "name ", 5) == 0) {
     if (isValidName(&config[5])) {
       StrHelper::strncpy(_prefs->node_name, &config[5], sizeof(_prefs->node_name));
-      savePrefs();
-      strcpy(reply, "OK");
+      savePrefs(reply, "OK");
     } else {
       strcpy(reply, "Error, bad chars");
     }
   } else if (memcmp(config, "repeat ", 7) == 0) {
-    _prefs->disable_fwd = memcmp(&config[7], "off", 3) == 0;
-    savePrefs();
-    strcpy(reply, _prefs->disable_fwd ? "OK - repeat is now OFF" : "OK - repeat is now ON");
+    if (strcmp(config + 7, "on") && strcmp(config + 7, "off")) {
+      strcpy(reply, "Error: use on or off");
+      return;
+    }
+    _prefs->disable_fwd = !strcmp(config + 7, "off");
+    savePrefs(reply, _prefs->disable_fwd ? "OK - repeat is now OFF" : "OK - repeat is now ON");
   } else if (memcmp(config, "lat ", 4) == 0) {
-    _prefs->node_lat = atof(&config[4]);
-    _prefs->getGpsPrefs()->applyGuardReference(*_sensors);
-    savePrefs();
-    strcpy(reply, "OK");
+    if (settings::parseDecimal(config + 4, -90, 90, _prefs->node_lat)) {
+      _prefs->getGpsPrefs()->applyGuardReference(*_sensors);
+      savePrefs(reply, "OK");
+    } else {
+      strcpy(reply, "Error: latitude must be -90 to 90");
+    }
   } else if (memcmp(config, "lon ", 4) == 0) {
-    _prefs->node_lon = atof(&config[4]);
-    _prefs->getGpsPrefs()->applyGuardReference(*_sensors);
-    savePrefs();
-    strcpy(reply, "OK");
+    if (settings::parseDecimal(config + 4, -180, 180, _prefs->node_lon)) {
+      _prefs->getGpsPrefs()->applyGuardReference(*_sensors);
+      savePrefs(reply, "OK");
+    } else {
+      strcpy(reply, "Error: longitude must be -180 to 180");
+    }
   } else if (memcmp(config, "flood.max.unscoped ", 19) == 0) {
-    uint8_t m = atoi(&config[19]);
-    if (m <= 64) {
-      _prefs->flood_max_unscoped = m;
-      savePrefs();
-      strcpy(reply, "OK");
+    long m;
+    if (settings::parseUnsigned(config + 19, 64, m)) {
+      _prefs->flood_max_unscoped = static_cast<uint8_t>(m);
+      savePrefs(reply, "OK");
     } else {
       strcpy(reply, "Error, max 64");
     } 
   } else if (memcmp(config, "flood.max.advert ", 17) == 0) {
-    uint8_t m = atoi(&config[17]);
-    if (m <= 64) {
-      _prefs->flood_max_advert = m;
-      savePrefs();
-      strcpy(reply, "OK");
+    long m;
+    if (settings::parseUnsigned(config + 17, 64, m)) {
+      _prefs->flood_max_advert = static_cast<uint8_t>(m);
+      savePrefs(reply, "OK");
     } else {
       strcpy(reply, "Error, max 64");
     }
   } else if (memcmp(config, "flood.max ", 10) == 0) {
-    uint8_t m = atoi(&config[10]);
-    if (m <= 64) {
-      _prefs->flood_max = m;
-      savePrefs();
-      strcpy(reply, "OK");
+    long m;
+    if (settings::parseUnsigned(config + 10, 64, m)) {
+      _prefs->flood_max = static_cast<uint8_t>(m);
+      savePrefs(reply, "OK");
     } else {
       strcpy(reply, "Error, max 64");
     }
@@ -540,18 +582,17 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
       config++;
     }
     *dp = 0;
-    savePrefs();
-    strcpy(reply, "OK");
+    savePrefs(reply, "OK");
   } else if (memcmp(config, "loop.detect ", 12) == 0) {
     config += 12;
     uint8_t mode;
-    if (memcmp(config, "off", 3) == 0) {
+    if (strcmp(config, "off") == 0) {
       mode = LOOP_DETECT_OFF;
-    } else if (memcmp(config, "minimal", 7) == 0) {
+    } else if (strcmp(config, "minimal") == 0) {
       mode = LOOP_DETECT_MINIMAL;
-    } else if (memcmp(config, "moderate", 8) == 0) {
+    } else if (strcmp(config, "moderate") == 0) {
       mode = LOOP_DETECT_MODERATE;
-    } else if (memcmp(config, "strict", 6) == 0) {
+    } else if (strcmp(config, "strict") == 0) {
       mode = LOOP_DETECT_STRICT;
     } else {
       mode = 0xFF;
@@ -559,8 +600,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
     }
     if (mode != 0xFF) {
       _prefs->loop_detect = mode;
-      savePrefs();
-      strcpy(reply, "OK");
+      savePrefs(reply, "OK");
     }
   } else if (sender_timestamp == 0 && memcmp(config, "freq ", 5) == 0) {
     char* end;
@@ -573,16 +613,18 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
     strcpy(reply, savePrefs() ? "OK - reboot to apply" : "Error: save failed, check after reboot");
 #ifdef WITH_BRIDGE
   } else if (memcmp(config, "bridge.enabled ", 15) == 0) {
-    _prefs->bridge_enabled = memcmp(&config[15], "on", 2) == 0;
-    _callbacks->setBridgeState(_prefs->bridge_enabled);
-    savePrefs();
-    strcpy(reply, "OK");
+    if (strcmp(config + 15, "on") == 0 || strcmp(config + 15, "off") == 0) {
+      _prefs->bridge_enabled = strcmp(config + 15, "on") == 0;
+      _callbacks->setBridgeState(_prefs->bridge_enabled);
+      savePrefs(reply, "OK");
+    } else {
+      strcpy(reply, "Error: use on or off");
+    }
   } else if (memcmp(config, "bridge.delay ", 13) == 0) {
-    int delay = _atoi(&config[13]);
-    if (delay >= 0 && delay <= 10000) {
+    long delay;
+    if (settings::parseUnsigned(config + 13, 10000, delay)) {
       _prefs->bridge_delay = (uint16_t)delay;
-      savePrefs();
-      strcpy(reply, "OK");
+      savePrefs(reply, "OK");
     } else {
       strcpy(reply, "Error: delay must be between 0-10000 ms");
     }
@@ -594,28 +636,27 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
       return;
     }
     _prefs->bridge_pkt_src = rx;
-    savePrefs();
-    strcpy(reply, "OK");
+    savePrefs(reply, "OK");
 #endif
 #ifdef WITH_RS232_BRIDGE
   } else if (memcmp(config, "bridge.baud ", 12) == 0) {
-    uint32_t baud = atoi(&config[12]);
-    if (baud >= 9600 && baud <= BRIDGE_MAX_BAUD) {
+    long baud;
+    if (settings::parseUnsigned(config + 12, BRIDGE_MAX_BAUD, baud) && baud >= 9600) {
       _prefs->bridge_baud = (uint32_t)baud;
       _callbacks->restartBridge();
-      savePrefs();
-      strcpy(reply, "OK");
+      savePrefs(reply, "OK");
     } else {
       sprintf(reply, "Error: baud rate must be between 9600-%d",BRIDGE_MAX_BAUD);
     }
 #endif
   } else if (memcmp(config, "adc.multiplier ", 15) == 0) {
-    const float multiplier = atof(&config[15]);
-    if (!isfinite(multiplier) || multiplier < 0.0f || multiplier > 10.0f) {
+    double parsed;
+    if (!settings::parseDecimal(config + 15, 0.0, 10.0, parsed)) {
       strcpy(reply, "Error, must be from 0 to 10");
-    } else if (_board->setAdcMultiplier(multiplier)) {
+    } else if (_board->setAdcMultiplier(static_cast<float>(parsed))) {
+      const float multiplier = static_cast<float>(parsed);
       _prefs->adc_multiplier = multiplier;
-      savePrefs();
+      if (!savePrefs(reply)) return;
       if (_prefs->adc_multiplier == 0.0f) {
         strcpy(reply, "OK - using default board multiplier");
       } else {
@@ -624,28 +665,6 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
     } else {
       strcpy(reply, "Error: unsupported");
     }
-  #if defined(USE_LR2021)
-  } else if (memcmp(config, "extra.sf ", 9) == 0) {
-    strcpy(tmp, &config[9]);
-    const char *parts[4];
-    uint8_t sideDetSFs[4];
-    int num = mesh::Utils::parseTextParts(tmp, parts, 4);
-    if (num > 3) {
-      sprintf(reply, "Invalid extra SF config");
-    } else {
-      for (int i = 0; i < num; i++) {
-        sideDetSFs[i] = atoi(parts[i]);
-      }
-      sideDetSFs[num] = 0;
-      if (_callbacks->configSideDetectors(sideDetSFs, num, _prefs->bw)) {
-        for (int i = 0; i <= num; i++) _prefs->extra_sf[i] = sideDetSFs[i];
-        savePrefs();
-        sprintf(reply, "OK - extra SFs set");
-      } else {
-        sprintf(reply, "Invalid extra SF config");
-      }
-    }
-  #endif
   } else {
     strcpy(reply, "unknown config: ");
     StrHelper::strncpy(&reply[16], config, 160-17);
@@ -778,14 +797,6 @@ void CommonCLI::handleGetCmd(uint32_t sender_timestamp, char* command, char* rep
 #else
     strcpy(reply, "ERROR: Power management not supported");
 #endif
-  } else if (memcmp(config, "extra.sf", 8) == 0) {
-    char* tmp = reply;
-    for (int i = 0; i < 3 && _prefs->extra_sf[i] != 0; i++) {
-      tmp += sprintf(tmp, "%s%d", (i == 0) ? "" : ",", _prefs->extra_sf[i]);
-    } 
-    if (tmp == reply) {
-      sprintf(reply, "No extra SF configured");
-    }
   } else {
     snprintf(reply, 160, "??: %s", config);
   }
@@ -874,8 +885,8 @@ void CommonCLI::handleRegionCmd(char* command, char* reply) {
     _callbacks->startRegionsLoad();
   } else if (n >= 2 && strcmp(parts[1], "save") == 0) {
     _prefs->discovery_mod_timestamp = getRTCClock()->getCurrentTime();   // this node is now 'modified' (for discovery info)
-    savePrefs();
-    bool success = _callbacks->saveRegions();
+    const bool settingsSaved = savePrefs(reply);
+    const bool success = _callbacks->saveRegions() && settingsSaved;
     strcpy(reply, success ? "OK" : "Err - save failed");
   } else if (n >= 3 && strcmp(parts[1], "allowf") == 0) {
     auto region = _region_map->findByNamePrefix(parts[2]);

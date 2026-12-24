@@ -1,4 +1,6 @@
 #include "CommonGpsPrefs.h"
+#include <errno.h>
+#include <limits.h>
 #include <helpers/sensors/LocationProvider.h>
 #ifdef GPS_GUARD
 #include <helpers/sensors/GpsGuard.h>
@@ -65,14 +67,17 @@ static void formatDuration(char* buf, size_t size, uint32_t seconds) {
 
 /// Parses a duration in seconds with an optional s, m, h or d suffix.
 static bool parseDuration(const char* text, uint32_t& seconds) {
+  if (*text == '-') return false;
   char* end;
+  errno = 0;
   unsigned long value = strtoul(text, &end, 10);
   unsigned long mult = 1;
   if (*end == 'm') mult = 60;
   else if (*end == 'h') mult = 3600;
   else if (*end == 'd') mult = 86400;
   if (mult > 1 || *end == 's') end++;   // skip the suffix char
-  if (text[0] == '\0' || *end != '\0') return false;
+  if (text[0] == '\0' || end == text || errno == ERANGE || *end != '\0' ||
+      value > UINT32_MAX / mult) return false;
   seconds = (uint32_t)(value * mult);
   return true;
 }

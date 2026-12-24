@@ -10,10 +10,10 @@ class NodePrefs;
 namespace observer {
 
 // All calls below are on the firmware loop task. The observer owns its network tasks.
-/// Load persisted reporting settings. Invalid storage leaves all slots disabled.
-void loadConfig();
-/** Copy the identity and name. Returns true when observer workers are running. */
-bool start(const mesh::LocalIdentity& identity, const char* name);
+/// Inhibit capture and new connections before a storage reset.
+void stop();
+/// Load settings for a verified identity. Return true when reporting workers are running.
+bool start(const mesh::LocalIdentity& identity, const char* name, bool repeater);
 /// Service worker requests and refresh radio and packet statistics on the loop task.
 void poll(const mesh::Dispatcher& mesh, uint16_t errors, RegionMap& regions, const NodePrefs& prefs);
 /// Handle local MQTT configuration commands and return whether the command was recognized.

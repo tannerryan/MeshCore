@@ -20,7 +20,9 @@ bool markList(bool terminal);
 /// Allow identity creation only while the persistent provision flag is set.
 bool canProvision();
 /// Clear the provision flag after the main identity is verified.
-bool identityReady();
+bool identityReady(const uint8_t* key);
+/// Return the verified public key until the primary volume is reset.
+const uint8_t* verifiedKey();
 /// Return whether recovery may use the terminal snapshot.
 bool useBackup();
 /// Permit a later terminal recovery snapshot after current data is safe.

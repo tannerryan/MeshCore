@@ -1,4 +1,5 @@
 #include "ObserverConfig.h"
+#include "../SettingsValidation.h"
 
 #include <Arduino.h>
 #include <Preferences.h>
@@ -9,7 +10,7 @@ namespace observer {
 namespace {
 
 constexpr uint32_t ConfigVersion = 1;
-constexpr char Namespace[] = "mqtt-observer";
+constexpr char ConfigNamespace[] = "mqtt-observer";
 
 /// TLS broker preset with signed-login and publication policy.
 struct Preset {
@@ -330,6 +331,7 @@ bool expandTopic(const char* pattern, const char* region, const char* device, co
 static bool valid(const Config& config) {
   if (config.version != ConfigVersion || !terminated(config.region) ||
       !terminated(config.wifiSsid) || !terminated(config.wifiPassword) ||
+      !settings::validWifiPassword(config.wifiPassword) ||
       !terminated(config.owner) || !terminated(config.email) || !terminated(config.ntp) ||
       !topicPart(config.region) || !config.ntp[0] || !terminated(config.options.origin) ||
       config.options.neighbors > NeighborsOff || config.options.statusMinutes > 60 ||
@@ -339,7 +341,7 @@ static bool valid(const Config& config) {
     const auto& options = config.options.slots[i];
     if (!terminated(broker.preset) || !terminated(broker.uri) || !terminated(broker.audience) ||
         !terminated(broker.username) || !terminated(broker.password) || !terminated(broker.token) ||
-        !terminated(broker.region) || broker.raw > 1 || broker.tx > 1 ||
+        !terminated(broker.region) || broker.raw > 1 || broker.tx > TxAdvert ||
         !topicPart(broker.region) || !topicPart(broker.token) || !terminated(options.topic) ||
         options.neighbors > NeighborsOff || options.rxDisabled > 1 || options.packetsDisabled > 1) return false;
     if (!broker.preset[0] || strcmp(broker.preset, "none") == 0) continue;
@@ -363,22 +365,32 @@ static bool valid(const Config& config) {
   return true;
 }
 
-bool load(Config& config) {
+bool load(Config& config, const uint8_t (&identityKey)[PUB_KEY_SIZE], TxMode defaultTx) {
   Preferences prefs;
-  const size_t size = prefs.begin(Namespace, true) ? prefs.getBytesLength("config") : 0;
+  const size_t size = prefs.begin(ConfigNamespace, true) ? prefs.getBytesLength("config") : 0;
   if (size == sizeof(config) &&
-      prefs.getBytes("config", &config, sizeof(config)) == sizeof(config) && valid(config)) return true;
+      prefs.getBytes("config", &config, sizeof(config)) == sizeof(config) &&
+      memcmp(config.identityKey, identityKey, sizeof(identityKey)) == 0 && valid(config)) return true;
   memset(&config, 0, sizeof(config));
   config.version = ConfigVersion;
+  memcpy(config.identityKey, identityKey, sizeof(identityKey));
   assign(config.ntp, DefaultNtpHost);
-  for (auto& broker : config.brokers) broker.filter = 0xffff;
+  for (auto& broker : config.brokers) {
+    broker.filter = 0xffff;
+    broker.tx = defaultTx;
+  }
   return size == 0;
 }
 
 bool save(const Config& config) {
   Preferences prefs;
-  return valid(config) && prefs.begin(Namespace) &&
+  return valid(config) && prefs.begin(ConfigNamespace) &&
          prefs.putBytes("config", &config, sizeof(config)) == sizeof(config);
+}
+
+bool eraseSavedConfig() {
+  Preferences prefs;
+  return prefs.begin(ConfigNamespace) && prefs.clear() && !prefs.isKey("config");
 }
 
 bool configure(Config& config, const char* setting, const char* value) {
@@ -412,8 +424,7 @@ bool configure(Config& config, const char* setting, const char* value) {
     return assign(config.wifiPassword, "");
   }
   if (strcmp(setting, "mqtt.wifi.password") == 0) {
-    const size_t len = strlen(value);
-    return (len == 0 || len >= 8) && assign(config.wifiPassword, value);
+    return settings::validWifiPassword(value) && assign(config.wifiPassword, value);
   }
   if (strncmp(setting, "mqtt", 4) != 0 || setting[4] < '1' ||
       setting[4] > '0' + BrokerCount || setting[5] != '.') return false;
@@ -465,7 +476,16 @@ bool configure(Config& config, const char* setting, const char* value) {
     return true;
   }
   if (strcmp(field, "raw") == 0) return boolean(broker.raw, value);
-  if (strcmp(field, "tx") == 0) return boolean(broker.tx, value);
+  if (strcmp(field, "tx") == 0) {
+#ifdef OBSERVER_ONLY
+    if (strcmp(value, "off") != 0) return false;
+#endif
+    if (!strcmp(value, "advert")) {
+      broker.tx = TxAdvert;
+      return true;
+    }
+    return boolean(broker.tx, value);
+  }
   return false;
 }
 

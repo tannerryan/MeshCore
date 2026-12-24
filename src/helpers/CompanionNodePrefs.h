@@ -1,4 +1,6 @@
 #pragma once
+
+#include "SettingsValidation.h"
 #include <cstdint> // For uint8_t, uint32_t
 #include <helpers/ConfigSerializer.h>
 #include <helpers/CommonRadioPrefs.h>
@@ -43,21 +45,23 @@ public:
   int32_t gps_first_fix = -1;    // first-fix timeout in seconds, 0 = no limit, -1 = build default
   uint8_t gps_guard = 1;         // GPS_GUARD on/off
   uint8_t autoadd_config = 0;    // bitmask for auto-add contacts config
-  uint8_t rx_boosted_gain = 0; // SX126x RX boosted gain mode (0=power saving, 1=boosted)
-  uint8_t radio_fem_rxgain = 0; // external LoRa FEM RX gain (LNA)
-  uint8_t radio_fem_txgain = 0; // external LoRa FEM TX gain (low by default)
+#ifdef RX_BOOSTED_GAIN
+  uint8_t rx_boosted_gain = RX_BOOSTED_GAIN;
+#else
+  uint8_t rx_boosted_gain = 0;
+#endif
   uint8_t path_hash_mode = 1;    // which path mode to use when sending
   uint8_t autoadd_max_hops = 0;  // 0 = no limit, 1 = direct (0 hops), N = up to N-1 hops (max 64)
   uint8_t cad_enabled = 0;
   uint8_t interference_threshold = 0;
-  uint8_t agc_reset_interval = 0;  // secs / 4
+  uint8_t agc_reset_interval = settings::DefaultAgcResetSeconds / 4;
   char default_scope_name[31];
   uint8_t default_scope_key[16];
   float tz_offset = 0;
   float adc_multiplier = 0;   // battery ADC multiplier, 0 = board default
 #ifdef ENABLE_WIFI_INTERFACE
   char wifi_ssid[33] = {0};
-  char wifi_pwd[64] = {0};
+  char wifi_pwd[65] = {0};
   uint8_t wifi_enabled = 0;
 #endif
 #ifdef DISPLAY_CLASS
@@ -106,18 +110,16 @@ private:
       def("sf", _parent->sf);
       def("cr", _parent->cr);
       def("cad", _parent->cad_enabled);
-      def("int_thr", _parent->interference_threshold);
+      defRange("int_thr", _parent->interference_threshold, 255);
       def("rxgain", _parent->rx_boosted_gain);
-      def("fem_rxgain", _parent->radio_fem_rxgain);
-      def("fem_txgain", _parent->radio_fem_txgain);
       def("tx", _parent->tx_power_dbm);
-      def("af", _parent->airtime_factor);
-      def("rxdelay", _parent->rx_delay_base);
+      def("airtime_factor", _parent->airtime_factor, 6);
+      defRange("rxdelay", _parent->rx_delay_base, 0, settings::MaxRxDelay);
       def("f_txdelay", _parent->tx_delay_factor);
       def("d_txdelay", _parent->direct_tx_delay_factor);
       def("agc_int", _parent->agc_reset_interval);
       def("hash_mode", _parent->path_hash_mode);
-      def("multi_ack", _parent->multi_acks);
+      defRange("multi_ack", _parent->multi_acks, 1);
     }
   public:
     /// Borrow the parent settings object.
@@ -183,14 +185,6 @@ private:
     float getDirectTxDelay() const override { return _parent->direct_tx_delay_factor; }
     /// Set saved direct delay factor.
     void setDirectTxDelay(float d) override { _parent->direct_tx_delay_factor = d; markDirty(); }
-    /// Return saved front-end RX gain.
-    uint8_t getFEMRxGain() const override { return _parent->radio_fem_rxgain; }
-    /// Set saved front-end RX gain.
-    void setFEMRxGain(uint8_t g) override { _parent->radio_fem_rxgain = g; markDirty(); }
-    /// Return saved front-end TX gain.
-    uint8_t getFEMTxGain() const override { return _parent->radio_fem_txgain; }
-    /// Set saved front-end TX gain.
-    void setFEMTxGain(uint8_t g) override { _parent->radio_fem_txgain = g; markDirty(); }
   };
   RadioPrefs radio;
 
@@ -335,8 +329,8 @@ protected:
   /// Bind top-level and nested settings to serialized keys.
   void structure() override {
     def("name", node_name, sizeof(node_name));
-    def("lat", node_lat);
-    def("lon", node_lon);
+    defRange("lat", node_lat, -90, 90);
+    defRange("lon", node_lon, -180, 180);
     def("radio", radio);
     def("gps", gps);
     def("repeat", repeat);
@@ -351,7 +345,7 @@ protected:
   }
 public:
   /// Initialize nested views and empty scope fields.
-  NodePrefs() : radio(this), gps(this), companion(this), custom(&radio)
+  NodePrefs() : radio(this), gps(this), companion(this)
 #ifdef ENABLE_WIFI_INTERFACE
     , wifi(this)
 #endif

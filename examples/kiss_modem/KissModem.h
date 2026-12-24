@@ -26,7 +26,7 @@
 #define KISS_CMD_TXDELAY     0x01
 #define KISS_CMD_PERSISTENCE 0x02
 #define KISS_CMD_SLOTTIME    0x03
-#define KISS_CMD_TXTAIL      0x04
+#define KISS_CMD_RESERVED_04 0x04
 #define KISS_CMD_FULLDUPLEX  0x05
 #define KISS_CMD_SETHARDWARE 0x06
 #define KISS_CMD_RETURN      0xFF
@@ -184,7 +184,6 @@ class KissModem {
   uint8_t _txdelay;
   uint8_t _persistence;
   uint8_t _slottime;
-  uint8_t _txtail;
   uint8_t _fullduplex;
 
   TxState _tx_state;

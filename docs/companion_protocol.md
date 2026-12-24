@@ -7,6 +7,11 @@ Frames hold up to 176 bytes including the opcode at offset zero. Parentheses
 give byte counts. Use UTF-8, Unix seconds and little-endian integers except in
 CayenneLPP.
 
+A contact export reply uses one opcode byte and up to 175 advert bytes. A
+larger cached advert cannot be exported in this frame and returns error 2.
+Contact synchronization records remain separate frames within the same
+176-byte limit.
+
 ## Bluetooth
 
 1. Pair with the radio and discover the UART service.
@@ -80,27 +85,49 @@ Serialize ambiguous requests. Restart the session after disconnect.
 | `0x04` | Optional last modification time (4) | `0x02` and total count (4), contact records `0x03`, then `0x04` |
 | `0x05` | None | `0x09` and device time (4) |
 | `0x06` | Current or later time (4) | OK |
+| `0x08` | Advertised name (1 or more bytes, truncated to 31) | OK |
+| `0x09` | Key (32), type (1), flags (1), encoded path length (1), path (64), name (32), advert time (4), optional lat/lon (4 each) and optional modification time (4) | OK |
 | `0x0B` | Frequency in kHz (4), bandwidth in Hz (4), SF (1), CR (1), optional repeat flag (1) | OK |
 | `0x0C` | Signed power in dBm (1) | OK |
-| `0x14` | None | `0x0C`, battery in mV (2), used and total storage in KB (4 each) |
+| `0x0D`, `0x0F` | Contact public key (32) | OK. Resets path or removes the contact, respectively. |
+| `0x0E` | Signed latitude and longitude in millionths of a degree (4 each). An optional four-byte altitude field is ignored. | OK |
+| `0x11` | Empty for self, or a contact public key (32) | `0x0B` and up to 175 advert bytes, or error 2 if unavailable or too large |
+| `0x14` | None | `0x0C`, battery in mV (2), used and total storage in KiB (4 each) |
+| `0x15` | RX delay (4) and airtime factor (4), both scaled by 1000. Ranges 0–20 and 0–999 respectively. | OK |
 | `0x1F` | Channel index (1) | `0x12`, index (1), name (32), secret (16) |
 | `0x20` | Index (1), name (32), secret (16) | OK |
-| `0x26` | Contact mode (1). Send `0` for all or `1` for selected types. Omit trailing settings to leave them unchanged. | OK |
+| `0x25` | PIN (4), zero or 100000 to 999999 | OK. Reboot before pairing with a changed PIN. |
+| `0x26` | Contact mode (1), then optional telemetry modes (1), advert location policy (1) and extra ACKs (1). Extra ACKs accept `0` or `1`. Omit trailing settings to leave them unchanged. | OK |
+| `0x28`, `0x29` | Empty to list custom variables, or `key:value` to set one | Custom variable list or OK |
+| `0x2B` | None | `0x17` and both `0x15` values (4 bytes each), rounded to the nearest thousandth |
+| `0x36` | Mode (1) and optional key (16). Mode 0 sets or clears the override, mode 1 forces unscoped sends. | OK |
 | `0x38` | Statistics subtype (1) | [Statistics frame](stats_binary_frames.md) |
 | `0x3A` | Auto-add mask (1), optional hop limit (1) | OK |
 | `0x3B` | None | `0x19`, mask (1), hop limit (1) |
+| `0x3D` | Reserved zero (1), path hash mode (1) | OK. Use 0, 1 or 2 for one, two or three bytes per hop. |
+| `0x3F`, `0x40` | A scope name padded to 31 bytes plus key (16) to save. An opcode alone clears (`0x3F`) or reads (`0x40`) the default. | OK or default scope |
 
 Profile changes revoke [TX permission](radio_presets.md#enable-transmission). OK
 means the settings were saved. The radio can finish applying them after a
 pending packet. Check `get storage` for `radio applied`. Immediate driver
-rejection returns error 4 and leaves TX off. Repeat defaults off and requires
-433000, 869495 or 918000 kHz.
+rejection returns error 4 and leaves TX off. The binary power command
+accepts −9 through 22 dBm on both boards. Repeat defaults off and requires
+433000, 869495 or 918000 kHz. Omitting its flag clears the repeat preference.
+
+Coordinate values start at zero. Latitude is limited to ±90000000 and
+longitude to ±180000000. For `0x26`, telemetry values for each field are
+0 for deny, 1 for contacts with the corresponding flag, and 2 for all. The
+location policy starts at 0 (omit) and 1 shares current coordinates in
+adverts and exported self contact cards. The local self-information response
+includes current coordinates. Contact flags use bit 0 for favorites and bits
+1 through 3 to permit base, location and environment telemetry respectively.
 
 Mode `0` means Auto Add All (default). Mode `1` with mask `0` means Off. Mask
 bits 1 to 4 select chat, repeater, room and sensor respectively. Bit 0 permits
 overwriting the oldest non-favorite. The hop limit applies in both modes. Zero
 means unlimited (default), 1 means direct and values 2 to 64 allow up to the
-value minus one hops. Both setters save immediately.
+value minus one hops. Both setters save immediately. `0x33` followed by ASCII
+`reset` erases companion storage and restarts the device.
 
 Contact edits return OK when applied in RAM. Check `get storage` for
 `contacts saved` before restarting. A deletion during sync can reduce the number

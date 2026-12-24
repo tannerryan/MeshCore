@@ -19,7 +19,7 @@ bool canProvision();
 bool identityReady(const uint8_t* key);
 /// Borrow the verified public key until the next reset, or return nullptr.
 const uint8_t* verifiedKey();
-/// Clear SPIFFS and NVS. A partial failure requires local recovery.
+/// Clear LittleFS and NVS. A partial failure requires local recovery.
 bool eraseStorage(bool rebuild = false);
 /// Keep TX disabled while accepting an explicit USB storage erase.
 [[noreturn]] void recovery();
