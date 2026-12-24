@@ -64,7 +64,7 @@ TEST(UtilsToHex, NullTerminatesOnEmptyInput) {
     EXPECT_EQ('\0', output[0]);
 }
 
-/// Run this host test suite and return its result.
+/// Run hexadecimal encoding and frequency formatting checks.
 int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

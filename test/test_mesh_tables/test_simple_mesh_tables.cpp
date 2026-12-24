@@ -104,7 +104,7 @@ TEST(SimpleMeshTables, Clear_RemovesSeenPacket) {
     EXPECT_FALSE(t.wasSeen(&p));
 }
 
-/// Run this host test suite and return its result.
+/// Run duplicate tracking and routing table checks.
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

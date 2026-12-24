@@ -370,7 +370,7 @@ bool load(Config& config) {
       prefs.getBytes("config", &config, sizeof(config)) == sizeof(config) && valid(config)) return true;
   memset(&config, 0, sizeof(config));
   config.version = ConfigVersion;
-  assign(config.ntp, "pool.ntp.org");
+  assign(config.ntp, DefaultNtpHost);
   for (auto& broker : config.brokers) broker.filter = 0xffff;
   return size == 0;
 }

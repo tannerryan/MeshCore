@@ -169,7 +169,7 @@ TEST(CompanionNodePrefs, RadioGpsAndRepeaterSettingsSurviveReload) {
   EXPECT_TRUE(loaded.isRepeatEn());
 }
 
-/// Run this host test suite and return its result.
+/// Run preference validation, defaults and reload checks.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

@@ -169,7 +169,7 @@ TEST(FlashRecovery, RequiresExactMapAndVerifiesEveryPage) {
 }
 }
 
-/// Run this host test suite and return its result.
+/// Run flash directory integrity and interruption checks.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

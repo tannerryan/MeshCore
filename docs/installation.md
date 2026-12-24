@@ -1,14 +1,19 @@
 # Install, update and recover
 
-Build the [target for your board and role](#choose-a-target) locally. Open
-[MeshCore Flasher](https://flasher.meshcore.io/) in Chrome or Edge. Use
-**Custom Firmware** to install and **Console** for USB setup. Attach the LoRa
-antenna before power.
+Open [MeshCore Flasher](https://flasher.meshcore.io/) in Chrome or Edge. Use
+**Custom Firmware** to install and **Console** for USB setup. Build the
+[target for your board and role](#choose-a-target) locally.
+Attach the LoRa antenna before power.
 
-**Back up your identity before erasing or resetting your device.** An erase
-removes saved data. Check the **Erase device** choice after selecting a file.
-The public key identifies the device but cannot restore its private identity.
-The firmware has no USB command to export or restore that identity.
+Fresh radio roles use the USA/Canada Recommended MeshCore profile: 910.525 MHz,
+62.5 kHz, SF7 and CR5. Before authorizing transmission, check the settings,
+antenna, requested power and duty cycle for your location and device. KISS
+radio settings remain host controlled. Compatible updates retain saved values.
+
+An erase removes saved identity and settings. A compatible update can preserve
+them. The public key cannot restore the private identity. These builds offer
+no supported identity backup and restore command, so do not erase a device
+whose identity you need to keep. Check the erase choice after selecting a file.
 
 ## Choose a target
 
@@ -46,9 +51,10 @@ Ethernet or RS-232 build to the attached module.
 
 | Situation | Atlavox M1 | ThinkNode M7 |
 | --- | --- | --- |
-| Blank device | Use the matching application ZIP. Leave erasure off. | Use the matching `-merged.bin` with **Erase device** on. |
+| Blank device | Use the matching application DFU ZIP. Leave erasure off. | Use the matching `-merged.bin` with **Erase device** on. |
 | Compatible update | Use the application ZIP. Leave erasure off. | Use the application `.bin` with **Erase device** off after checking [compatibility](#m7-application-update). |
-| Prior firmware or unknown data | Use the application ZIP with erasure off. If startup reports a storage error, see [recovery](#m1-storage-recovery). | Use the merged image with **Erase device** on after backing up. This wipes saved data. |
+| Unrelated firmware or unknown data | Use the application ZIP without erasure. If startup reports a storage error, see [recovery](#m1-storage-recovery). | Stop if the identity must be kept. For an intentional clean install, use the merged image with **Erase device** on. |
+| Different role | Use the new role's application ZIP without erasure. Check saved settings before TX. | Use the new role's application `.bin` with **Erase device** off only if the partition layout matches. Otherwise stop if the identity must be kept. Check saved settings before TX. |
 | Intentional wipe | See [M1 storage recovery](#m1-storage-recovery). | Use the merged image with erasure. See [what a reset removes](radio_presets.md#what-a-reset-removes). |
 | Recovery after failure | See [M1 recovery](#m1-recovery). | See [M7 recovery](#m7-recovery). |
 
@@ -58,8 +64,9 @@ are in `out/<target>/`.
 
 ## Connect after flashing
 
-Close other serial programs and open **Console** in MeshCore Flasher. Select the
-application port. A text terminal can use 115200 baud with carriage return.
+Close other serial programs and open **Console** in MeshCore
+Flasher. Select the application port. A text terminal can use 115200 baud
+with carriage return.
 
 - Repeaters, rooms, sensors and the observer accept USB text commands. Check
   `get role`, `get public.key`, `get radio` and `get lora.tx` before enabling
@@ -83,15 +90,18 @@ during an update.
 
 ### M1 update
 
-Check `RAK4631/INFO_UF2.TXT` on the bootloader drive for RAK4631 and S140
-6.1.1. ThinkNode M1 and RAK3401 need different firmware. Double-press the
-WisBlock reset control to open the drive. Choose the matching application ZIP
-in **Custom Firmware**, leave erasure off and wait for restart. A matching
-application `.uf2` can also be copied to the drive.
+Double-press the WisBlock reset control, then open `RAK4631/INFO_UF2.TXT` on
+the bootloader drive. Stop before flashing if the drive is missing or the
+file does not report RAK4631 and S140 6.1.1. ThinkNode M1 and RAK3401 need
+different firmware. Choose the matching application ZIP in **Custom
+Firmware**. Skip **Erase Flash** and wait for restart. A matching application
+`.uf2` can also be copied to the drive.
 
-After restart, check the public key, saved data and TX permission. If the drive
-is missing or reports a different board or S140 version, stop and use
-[M1 recovery](#m1-recovery).
+Do not downgrade to firmware that uses an older M1 storage layout while
+keeping current application data. Older firmware may misread or overwrite it.
+
+After restart, check the public key, saved data and TX permission. For a
+missing or mismatched bootloader drive, see [M1 recovery](#m1-recovery).
 
 ### M1 recovery
 
@@ -109,8 +119,10 @@ is optional. Skip it if the board or installed bootloader is uncertain.
 ### M1 storage recovery
 
 On a first installation over other firmware, a storage fault can stop startup.
-If you intend to discard all application data, enter the following in the USB
-Serial Console. This works even when ordinary storage cannot open.
+If you intend to discard all application data, enter the following in the
+flasher's **Console**. This works even when ordinary storage cannot open. The
+flasher's nRF52 **Erase Flash** action is a separate full erase and also
+removes the identity.
 
 ```text
 erase m1 storage confirm
@@ -122,23 +134,31 @@ repeat it with a different image.
 
 ### M7 application update
 
-The M7 does not roll back a failed application update. Use the same role's
+The M7 does not roll back a failed application update. Use the intended role's
 application `.bin` only when the installed and new partition layouts match.
 If you cannot confirm that match, preserve the existing device and use the
 advanced check below before flashing.
 
-In a separate Python environment, substitute your port and matching new
-merged image. The command checks the installed partition data against the new
-image without erasing anything.
+Prefer **Custom Firmware** for the update. To check compatibility manually,
+first verify the complete local bundle with
+[its checksums](../RELEASE.md#check-the-files). Run the commands in that
+bundle's directory. Replace `FILE.sha256`, `IMAGE-merged.bin` and `PORT` with
+the exact new target files and correct M7 port. These commands read installed
+partition data without erasing anything. Stop on any error.
 
 ```sh
+set -eu
 python -m pip install esptool==5.7.0
+shasum -a 256 -c FILE.sha256
+rm -f installed.bin
 python -m esptool --chip esp32s3 --port PORT read-flash 0x8000 0x1000 installed.bin
 python - <<'PY'
 from pathlib import Path
-installed = Path("installed.bin").read_bytes()[:0xc00]
-expected = Path("IMAGE-merged.bin").read_bytes()[0x8000:0x8c00]
-if len(installed) != 0xc00 or installed != expected:
+installed = Path("installed.bin").read_bytes()
+image = Path("IMAGE-merged.bin").read_bytes()
+if len(installed) != 0x1000 or len(image) < 0x8c00:
+    raise SystemExit("Stop. Missing or short partition data.")
+if installed[:0xc00] != image[0x8000:0x8c00]:
     raise SystemExit("Stop. Partition tables differ.")
 print("Partition tables match.")
 PY
@@ -163,13 +183,23 @@ retry recovery.
 erase m7 storage confirm
 ```
 
-**A full chip erase removes firmware, identity, settings and credentials.** For
-manual full recovery, substitute your port and verified merged image. Stop on
-any error. This command block is only for an intentional wipe.
+**A full chip erase removes firmware, identity, settings and credentials.**
+Prefer the web flasher. For manual full recovery, first verify the complete
+local bundle with [its checksums](../RELEASE.md#check-the-files). Run the
+commands in that bundle's directory. Identify the correct target, its exact
+merged image and the M7 port. Stop if identity must be kept. Replace
+`FILE.sha256`, `PORT` and `IMAGE-merged.bin` below, then make an explicit wipe
+decision at the prompt. Stop on any error.
 
 ```sh
+set -eu
 python -m pip install esptool==5.7.0
+shasum -a 256 -c FILE.sha256
+test -s IMAGE-merged.bin
 python -m esptool --chip esp32s3 --port PORT flash-id
+printf 'Type ERASE to wipe this M7 and lose its identity: '
+read -r wipe_choice
+test "$wipe_choice" = ERASE
 python -m esptool --chip esp32s3 --port PORT erase-flash
 python -m esptool --chip esp32s3 --port PORT write-flash 0x0 IMAGE-merged.bin
 ```

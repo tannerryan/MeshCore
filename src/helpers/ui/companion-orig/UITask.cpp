@@ -1,4 +1,5 @@
 #include "UITask.h"
+#include <helpers/ui/UITiming.h>
 #include <Arduino.h>
 #include <helpers/TxtDataHelpers.h>
 #include "target.h"
@@ -154,6 +155,7 @@ void UITask::onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t t
   if (_display != NULL) {
     if (!_display->isOn() && !hasConnection()) {
       _display->turnOn();
+      _next_refresh = millis();
     }
     if (_display->isOn()) {
       _auto_off = millis() + AUTO_OFF_MILLIS;  // extend the auto-off timer
@@ -181,6 +183,7 @@ void UITask::onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_det
   if (_display != NULL) {
     if (!_display->isOn() && !hasConnection()) {
       _display->turnOn();
+      _next_refresh = millis();
     }
     if (_display->isOn()) {
       _auto_off = millis() + AUTO_OFF_MILLIS;  // extend the auto-off timer
@@ -443,9 +446,6 @@ void UITask::userLedHandler() {
 #endif
 }
 
-/* 
-  hardware-agnostic pre-shutdown activity should be done here 
-*/
 void UITask::shutdown(bool restart){
 
   #ifdef PIN_BUZZER
@@ -493,7 +493,7 @@ void UITask::loop() {
       _need_refresh = true;
       _firstBoot = false;
     }
-    if (millis() >= _next_refresh && _need_refresh) {
+    if (uiDeadlineReached(millis(), _next_refresh) && _need_refresh) {
       _display->startFrame();
       renderCurrScreen();
       _display->endFrame();
@@ -509,7 +509,7 @@ void UITask::loop() {
       _auto_off = millis() + AUTO_OFF_MILLIS;
     }
 #endif
-    if (millis() > _auto_off) {
+    if (uiDeadlinePassed(millis(), _auto_off)) {
       _display->turnOff();
     }
   }
@@ -523,6 +523,7 @@ void UITask::handleButtonAnyPress() {
     _displayWasOn = _display->isOn();  // Track display state before any action
     if (!_displayWasOn) {
       _display->turnOn();
+      _next_refresh = millis();
     }
     _auto_off = millis() + AUTO_OFF_MILLIS;   // extend auto-off timer
   }

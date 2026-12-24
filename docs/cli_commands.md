@@ -1,6 +1,6 @@
 # Repeater, room server and sensor commands
 
-Use the [USB Serial Console](installation.md#connect-after-flashing) or
+Use the [flasher's **Console**](installation.md#connect-after-flashing) or
 **Console** in [Repeater Setup](https://config.meshcore.io/) for repeaters and
 rooms. Enter one command per line.
 
@@ -16,12 +16,18 @@ power loss, check `clock` and use `time <epoch-seconds>` before remote
 administration. Passwords start unset. Set distinct values over USB, up to
 15 bytes each.
 
+Fresh repeaters and sensors allow no guest or read-only login. Fresh rooms
+allow neither guest posting nor passwordless read-only access. A room guest
+password permits posting. `set allow.read.only on` permits read-only access.
+An unset admin password blocks new password-based admin logins. A saved admin
+access-list grant can still log in after a compatible update.
+
 | Command | Purpose |
 | --- | --- |
 | `set name <name>` | Use up to 31 UTF-8 bytes, 23 with coordinates. |
 | `get owner.info`, `set owner.info <text>` | Public owner information, up to 119 bytes, initially empty. |
 | `set lat <degrees>`, `set lon <degrees>` | Both default to 0 degrees. Use latitude within ±90 and longitude within ±180. |
-| `get advert.loc`, `set advert.loc <policy>` | Use `prefs` (saved coordinates, default), `none` (omit) or `share` (GPS). |
+| `get advert.loc`, `set advert.loc <policy>` | Use `none` (default, omit position), `prefs` (saved coordinates) or `share` (GPS). |
 | `password <value>` | Set the remote administrator password. |
 | `get guest.password`, `set guest.password <value>` | Check status or set guest access. Room guests can post. Omit the value to clear. |
 | `get ro.password`, `set ro.password <value>` | Check or set repeater or sensor read-only access. Omit the value to clear. |
@@ -39,7 +45,7 @@ inspect it or `set <field> <value>` to change it.
 
 | Field | Values and effect | Fresh default |
 | --- | --- | --- |
-| `radio`, `freq` | `<MHz>,<kHz>,<SF>,<CR>` or just MHz for local `freq`. Reboot to apply. | 869.618 MHz, 62.5 kHz, SF8, CR5 |
+| `radio`, `freq` | `<MHz>,<kHz>,<SF>,<CR>` or just MHz for local `freq`. Reboot to apply. | USA/Canada Recommended: 910.525 MHz, 62.5 kHz, SF7, CR5 |
 | `tx` | Power in dBm. Check TX status after a change. | 22 dBm requested |
 | `dutycycle`, `af` | Duty cycle from 1 to 100%, or airtime factor from 0 to 9. | 50%, factor 1 |
 | `repeat` | Forwarding `on` or `off`. Rooms reject `on`. | On for repeaters. Off for rooms and sensors. |
@@ -99,7 +105,7 @@ matching allowed region.
 | `region def <tokens>` | Create nested regions with flooding allowed. |
 
 Before `region load`, record the current map. A blank line replaces it and
-omitted regions are removed. Use the USB Serial Console to preserve leading
+omitted regions are removed. Use the flasher's **Console** to preserve leading
 spaces. Start with one space and add one per level, up to seven. Append ` F`
 to allow flooding on a new entry. Existing names retain their flags.
 
@@ -129,8 +135,7 @@ that region after each insertion.
   the correct time again.
 - Use `reboot` to restart or `poweroff` or `shutdown` to request shutdown. On
   M1, `start ota` over USB opens a two-minute BLE DFU connection window.
-- **Back up your identity before erasing or resetting your device.** The USB
-  command `erase` removes the role's identity and settings. Check
+- The USB command `erase` removes the role's identity and settings. Check
   [what survives](radio_presets.md#what-a-reset-removes). M7 restarts
   automatically. Restart M1 after success.
 

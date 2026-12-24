@@ -36,7 +36,7 @@ TEST(UTF8Helpers, RejectsUnexpectedContinuationByte) {
   EXPECT_EQ(1u, mesh::validUtf8PrefixLength(invalid, sizeof(invalid)));
 }
 
-/// Run this host test suite and return its result.
+/// Run UTF-8 length and malformed input checks.
 int main(int argc, char **argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

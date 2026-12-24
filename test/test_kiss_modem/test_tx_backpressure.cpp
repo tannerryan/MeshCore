@@ -360,7 +360,7 @@ TEST_F(KissModemFixture, MaxPacketWorstCaseEscapingFitsQueuedFrame) {
   EXPECT_EQ(serial.writesSnapshot(), expected);
 }
 
-/// Run this host test suite and return its result.
+/// Run KISS framing and backpressure checks.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

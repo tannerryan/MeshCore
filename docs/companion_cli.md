@@ -5,6 +5,9 @@ slots and 40 channel slots. Slot 0 is **Public**. The default name is the first
 four public key bytes in hex. Forwarding, location sharing, GPS and telemetry
 access start off. No default scope is set.
 
+The fresh radio profile is USA/Canada Recommended. Saved settings take
+precedence on a compatible update.
+
 Contact edits take effect immediately and save about five seconds after the
 first change. A failed save retries after five minutes. Check `get storage`
 before restarting with unsaved edits.
@@ -59,12 +62,11 @@ Display commands apply only to builds with a screen.
 The headless BLE PIN defaults to `123456`. With a detected M1 display and no
 saved PIN, use the random PIN shown at startup. See the
 [M1 pairing steps](atlavox_m1.md#pair-and-configure).
-Changing the PIN does not clear saved Bluetooth bonds: previously paired
-clients may reconnect without entering the new PIN. A PIN change alone does
-not revoke their access.
+Changing the PIN leaves existing Bluetooth bonds valid, so previously paired
+clients may reconnect without entering the new PIN.
 
-**M7 BLE companion only:** After a legacy Bluetooth pairing, forget the M7 in
-the phone's Bluetooth settings once, then pair again in the MeshCore app.
+**M7 BLE companion only:** If pairing fails, forget the M7 in the phone's
+Bluetooth settings, then pair again in the MeshCore app.
 
 The offline queue holds 256 messages on M7 and M1 BLE, or 16 on M1 USB and
 Ethernet.
@@ -77,7 +79,7 @@ client.
 ## Provision M7 companion Wi-Fi
 
 Wi-Fi starts off with no credentials. For `ThinkNode_M7_companion_radio_wifi`,
-use the USB Serial Console. For `ThinkNode_M7_companion_radio_ble`, use the
+use the flasher's **Console**. For `ThinkNode_M7_companion_radio_ble`, use the
 connected Bluetooth or Ethernet client.
 
 When changing networks, run `set wifi.clear` first. Changing only the SSID

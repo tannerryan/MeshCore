@@ -43,7 +43,7 @@ TEST(SensorHistory, ReplacesOldSamplesAndHandlesMillisecondRollover) {
   EXPECT_FLOAT_EQ(result._avg, 3.5f);
 }
 
-/// Run this host test suite and return its result.
+/// Run sample retention and clock rollover checks.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

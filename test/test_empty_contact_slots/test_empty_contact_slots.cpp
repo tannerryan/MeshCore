@@ -291,7 +291,7 @@ TEST(EmptyContactSlots, ResetRemovesPopulatedTransientAndPermanentContacts) {
   EXPECT_EQ(nullptr, fx.chat.searchContactsByPrefix("Ali"));
 }
 
-/// Run this host test suite and return its result.
+/// Run empty-slot lookup and contact state checks.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

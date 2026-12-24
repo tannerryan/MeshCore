@@ -9,6 +9,7 @@
 namespace observer {
 /// Keep MQTT transport disabled while exercising its receive-time profile snapshot.
 bool active() { return false; }
+/// Ignore observer captures so radio tests can exercise the receive path offline.
 void capture(const uint8_t*, uint8_t, float, float, float, bool) {}
 }
 
@@ -274,9 +275,10 @@ TEST_F(RadioWrapperTest, RetunePreservesCompletedReceiveAndAppliesLatestRequest)
   }
 }
 
-/// Both chip adapters use this retune path: a missed callback during standby
-/// must preserve one frame and its reception-time profile.
+/// Exercise the shared wrapper retune path with two profiles and a fake radio.
+/// A missed standby callback must preserve the frame and its receive profile.
 TEST_F(RadioWrapperTest, MissedCompletionDuringRetuneStandbyKeepsOldProfile) {
+  /// Label each profile used to exercise missed retune completion.
   struct Scenario { const char* family; LoRaProfile profile; };
   for (const auto& scenario : {Scenario{"SX1262", {869.618f, 62.5f, 8, 5, 4}},
                                Scenario{"LR1110", {915.0f, 125.0f, 9, 5, 4}}}) {
@@ -309,9 +311,10 @@ TEST_F(RadioWrapperTest, MissedCompletionDuringRetuneStandbyKeepsOldProfile) {
   }
 }
 
-/// Both chip adapters query receive activity before an AGC reset. A frame
-/// completing inside that query must be read before the reset can clear it.
+/// Exercise the shared wrapper AGC path with two profiles and a fake radio.
+/// Read a frame completed during the activity query before resetting the radio.
 TEST_F(RadioWrapperTest, MissedCompletionDuringAgcProbeSurvives) {
+  /// Label each profile used to exercise missed AGC completion.
   struct Scenario { const char* family; LoRaProfile profile; };
   for (const auto& scenario : {Scenario{"SX1262", {869.618f, 62.5f, 8, 5, 4}},
                                Scenario{"LR1110", {915.0f, 125.0f, 9, 5, 4}}}) {
@@ -525,8 +528,7 @@ TEST_F(RadioWrapperTest, HeaderRecoveryPreservesMissedCompletion) {
   EXPECT_EQ(wrapper.getPacketsRecvErrors(), 0U);
 }
 
-/// LR1110 damaged-header recovery must keep a frame that finishes in standby
-/// even when the completion callback is missed.
+/// Shared wrapper recovery keeps a frame finishing in standby when its callback is missed.
 TEST_F(RadioWrapperTest, MissedCompletionDuringHeaderRecoveryStandbySurvives) {
   wrapper.configure({800, 125, 8, 5, 4}, true);
   ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
@@ -867,7 +869,7 @@ TEST_F(RadioWrapperTest, ReceiverAgeUsesWideMonotonicTimeWithoutIdleWork) {
 }
 }
 
-/// Run this host test suite and return its result.
+/// Run receive recovery and radio permission checks.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

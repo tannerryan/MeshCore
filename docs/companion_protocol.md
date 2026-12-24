@@ -12,8 +12,12 @@ CayenneLPP.
 1. Pair with the radio and discover the UART service.
 2. Subscribe to TX notifications. Write one command per RX write, using a
    response where supported.
-3. Treat each notification as one frame. A full frame needs an ATT MTU of at
-   least 179.
+3. Treat each notification as one frame. A 176-byte frame needs a negotiated
+   ATT MTU of at least 179 to fit in one notification.
+
+On M1, a smaller negotiated MTU can split a reply across notifications that
+clients may read as separate frames. On M7, a refused notification can consume
+a queued reply even when the frame fits the negotiated MTU.
 
 | Attribute | UUID |
 | --- | --- |

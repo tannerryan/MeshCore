@@ -7,6 +7,7 @@ namespace observer {
 
 constexpr size_t BrokerCount = 6;
 constexpr size_t TopicSize = 256;
+constexpr char DefaultNtpHost[] = "time.cloudflare.com";
 
 /// Selection policy for passive neighbor reports.
 enum NeighborMode : uint8_t { NeighborsAuto, NeighborsOn, NeighborsOff };

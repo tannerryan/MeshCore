@@ -97,7 +97,7 @@ class TestStruct : public ConfigSerializer {
 
 // ── saveSerial: basic ───────────────────────────────────────────────────────
 
-/// Verify config serializer save serial basic.
+/// Preserve scalar and text fields in the serialized byte sequence.
 TEST(ConfigSerializer, SaveSerial_Basic) {
     MockPrintStream s;
     TestStruct data;
@@ -118,7 +118,7 @@ TEST(ConfigSerializer, SaveSerial_Basic) {
 }
 
 
-/// Verify config serializer save serial esc chars.
+/// Escape quotes and newlines without changing other serialized fields.
 TEST(ConfigSerializer, SaveSerial_EscChars) {
     MockPrintStream s;
     TestStruct data;
@@ -140,7 +140,7 @@ TEST(ConfigSerializer, SaveSerial_EscChars) {
 
 // ── loadSerial: basic ───────────────────────────────────────────────────────
 
-/// Verify config serializer load serial basic.
+/// Restore scalar and text fields from a complete object.
 TEST(ConfigSerializer, LoadSerial_Basic) {
     MockInputStream s("{age:" TEST_INT_S ",flags:" TEST_INT_S ",name:\"Scott\"}");
     TestStruct data;
@@ -154,7 +154,7 @@ TEST(ConfigSerializer, LoadSerial_Basic) {
     EXPECT_TRUE(match);
 }
 
-/// Verify config serializer load serial handle whitespace.
+/// Accept whitespace around object fields and separators.
 TEST(ConfigSerializer, LoadSerial_HandleWhitespace) {
     MockInputStream s("  { age:  " TEST_INT_S " ,  flags:  " TEST_INT_S " ,  name:  \"Scott\" }  ");
     TestStruct data;
@@ -168,7 +168,7 @@ TEST(ConfigSerializer, LoadSerial_HandleWhitespace) {
     EXPECT_TRUE(match);
 }
 
-/// Verify config serializer load serial esc chars.
+/// Decode escaped quotes and newlines in a text field.
 TEST(ConfigSerializer, LoadSerial_EscChars) {
     MockInputStream s("{age:" TEST_INT_S ",flags:" TEST_INT_S ",name:\"\\\"Scott\\\"\\n\"}");
     TestStruct data;
@@ -180,7 +180,7 @@ TEST(ConfigSerializer, LoadSerial_EscChars) {
     EXPECT_TRUE(match);
 }
 
-/// Verify config serializer load serial unmatched braces.
+/// Reject an object without its closing brace.
 TEST(ConfigSerializer, LoadSerial_UnmatchedBraces) {
     MockInputStream s("{age:" TEST_INT_S ",flags:" TEST_INT_S ",name:\"Scott\"");
     TestStruct data;
@@ -189,7 +189,7 @@ TEST(ConfigSerializer, LoadSerial_UnmatchedBraces) {
     EXPECT_FALSE(success);
 }
 
-/// Verify config serializer load serial missing commas.
+/// Reject adjacent fields without comma separators.
 TEST(ConfigSerializer, LoadSerial_MissingCommas) {
     MockInputStream s("{age:" TEST_INT_S " flags:" TEST_INT_S " name:\"Scott\"}");
     TestStruct data;
@@ -198,7 +198,7 @@ TEST(ConfigSerializer, LoadSerial_MissingCommas) {
     EXPECT_FALSE(success);
 }
 
-/// Verify config serializer load serial ignore unknowns.
+/// Ignore unknown fields without changing omitted known fields.
 TEST(ConfigSerializer, LoadSerial_IgnoreUnknowns) {
     MockInputStream s("{age:" TEST_INT_S ",xxx:" TEST_INT_S ",name:\"Scott\"}");
     TestStruct data;
@@ -235,7 +235,7 @@ class TestNested : public ConfigSerializer {
     char    name[16];
 };
 
-/// Verify config serializer load serial empty object.
+/// Continue loading fields after an empty nested object.
 TEST(ConfigSerializer, LoadSerial_EmptyObject) {
     MockInputStream s("{age:" TEST_INT_S ",inner:{},name:\"Scott\"}");
     TestNested data;
@@ -249,7 +249,7 @@ TEST(ConfigSerializer, LoadSerial_EmptyObject) {
     EXPECT_TRUE(match);   // properties after an empty object must still load
 }
 
-/// Verify config serializer load serial empty object with whitespace.
+/// Continue loading fields after a whitespace-only nested object.
 TEST(ConfigSerializer, LoadSerial_EmptyObjectWithWhitespace) {
     MockInputStream s("{age:" TEST_INT_S ",inner:{  },name:\"Scott\"}");
     TestNested data;
@@ -261,7 +261,7 @@ TEST(ConfigSerializer, LoadSerial_EmptyObjectWithWhitespace) {
     EXPECT_TRUE(match);
 }
 
-/// Verify dynamic config serializer get set basic.
+/// Return stored values under their own keys.
 TEST(DynamicConfigSerializer, GetSet_Basic) {
     DynamicConfigSerializer data;
 
@@ -279,7 +279,7 @@ TEST(DynamicConfigSerializer, GetSet_Basic) {
     EXPECT_STREQ("Scott", tmp);
 }
 
-/// Verify dynamic config serializer set replaces.
+/// Replace one value without changing another stored key.
 TEST(DynamicConfigSerializer, Set_Replaces) {
     DynamicConfigSerializer data;
 
@@ -300,7 +300,7 @@ TEST(DynamicConfigSerializer, Set_Replaces) {
     EXPECT_STREQ("Scott", tmp);
 }
 
-/// Verify dynamic config serializer get unknown fail.
+/// Report a missing key without treating it as a stored value.
 TEST(DynamicConfigSerializer, GetUnknown_Fail) {
     DynamicConfigSerializer data;
 
@@ -312,7 +312,7 @@ TEST(DynamicConfigSerializer, GetUnknown_Fail) {
     EXPECT_FALSE(g2);
 }
 
-/// Verify dynamic config serializer save custom basic.
+/// Serialize dynamic string values with their keys in insertion order.
 TEST(DynamicConfigSerializer, SaveCustom_Basic) {
     MockPrintStream s;
     DynamicConfigSerializer data;
@@ -333,7 +333,7 @@ TEST(DynamicConfigSerializer, SaveCustom_Basic) {
     EXPECT_STREQ(expect, tmp);
 }
 
-/// Verify dynamic config serializer load custom basic.
+/// Restore keyed string values from a serialized object.
 TEST(DynamicConfigSerializer, LoadCustom_Basic) {
     MockInputStream s("{age:\"" TEST_INT_S "\",name:\"Scott\"}");
     DynamicConfigSerializer data;
@@ -353,7 +353,7 @@ TEST(DynamicConfigSerializer, LoadCustom_Basic) {
 
 // ── main ───────────────────────────────────────────────────────
 
-/// Run this host test suite and return its result.
+/// Run configuration serialization and parsing checks.
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

@@ -23,6 +23,7 @@
 #include <freertos/semphr.h>
 #include <lwip/dns.h>
 #include <new>
+#include <strings.h>
 #include <sys/time.h>
 
 // Arduino's WiFiClientSecure header shadows the ESP-IDF bundle header.
@@ -51,6 +52,12 @@ constexpr uint32_t EthernetWaitMs = 15000;
 constexpr uint32_t EthernetRetryMs = 30000;
 constexpr uint32_t MinTlsHeap = 48000;
 constexpr uint64_t EarliestTime = 1704067200;
+
+/// Use the configured NTP host with Cloudflare fallback when it differs.
+void configureNetworkTime(const char* primary) {
+  if (strcasecmp(primary, DefaultNtpHost) == 0) configTime(0, 0, primary);
+  else configTime(0, 0, primary, DefaultNtpHost);
+}
 
 /// Require both the ESP trust bundle result and certificate validity at current UTC.
 int verifyCertificate(void* ctx, mbedtls_x509_crt* cert, int depth, uint32_t* flags) {
@@ -304,7 +311,7 @@ void runNetwork(void*) {
         wifiWaitMs = 0;
       }
       if (current != NoLink && strcmp(link.ntp, nextLink.ntp)) {
-        configTime(0, 0, nextLink.ntp, "time.cloudflare.com");
+        configureNetworkTime(nextLink.ntp);
       }
       link = nextLink;
       configuration = revision;
@@ -384,7 +391,7 @@ void runNetwork(void*) {
     }
     resolver = latestResolver;
     if (next != current) {
-      if (next != NoLink) configTime(0, 0, link.ntp, "time.cloudflare.com");
+      if (next != NoLink) configureNetworkTime(link.ntp);
       current = next;
       setTransport(next);
     }

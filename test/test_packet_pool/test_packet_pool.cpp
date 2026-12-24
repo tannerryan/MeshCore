@@ -70,7 +70,7 @@ TEST(PacketPool, SchedulesInboundAndSupportsOutboundCancellation) {
   EXPECT_EQ(pool.getFreeCount(), 2);
 }
 
-/// Run this host test suite and return its result.
+/// Run packet pool allocation and scheduling checks.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

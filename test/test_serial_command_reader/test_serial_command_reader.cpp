@@ -104,7 +104,7 @@ TEST(SerialCommandReader, EmitsOneBlankLineForRegionImportWithCrLf) {
 
 } // namespace
 
-/// Run this host test suite and return its result.
+/// Run fragmented, oversized and blank command checks.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

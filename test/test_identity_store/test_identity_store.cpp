@@ -172,7 +172,7 @@ TEST(IdentityStore, FailedFirstSaveCannotStartWithATemporaryIdentity) {
   EXPECT_FALSE(store.load("_main", id));
 }
 
-/// Run this host test suite and return its result.
+/// Run identity persistence and recovery checks.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

@@ -69,8 +69,12 @@ bool ethernet_local(const char* command, char* reply, const char* role) {
   const bool on = !strcmp(command, "set eth.console on");
   ethernet_enable(false);
   const bool saved = LocalListener("/admin", role).set(&InternalFS, on);
-  if (saved && on) ethernet_enable(true);
-  strcpy(reply, saved ? "OK" : "Error: console off locally, save failed. Check after reboot");
+  if (saved && on && ethernetCommands && ethernetReplies) ethernet_enable(true);
+  if (!saved) strcpy(reply, "Error: console off locally, save failed. Check after reboot");
+  else if (on && (!ethernetCommands || !ethernetReplies)) {
+    strcpy(reply, "Error: console saved, task unavailable. Reboot to retry");
+  }
+  else strcpy(reply, "OK");
   return true;
 }
 
@@ -192,6 +196,7 @@ void ethernet_start_task(const char* password, const char* role) {
   if (ethernetReplies) vQueueDelete(ethernetReplies);
   ethernetCommands = nullptr;
   ethernetReplies = nullptr;
+  ethernet_enable(false);
   Serial.println("Ethernet CLI task allocation failed");
 }
 

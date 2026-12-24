@@ -10,17 +10,19 @@ build records, inventories, notices and checksums.
    role. Its files are in `out/<target>/`.
 2. Match the target name and commit prefix in the filename and `-build.json`.
    Check `firmware_version` and `source_dirty`. A local build can be dirty.
-3. In that directory, run the checksum command with the matching filename.
+3. With the complete local bundle, including its images, run the checksum
+   command in that directory with the matching filename.
 
 ```sh
 shasum -a 256 -c FILE.sha256
 ```
 
-Every listed file should report `OK`. Metadata-only downloads contain no
-flashable image. Local builds use a `<target>-v1.0.0-<sha8>` filename and a
+Every listed file should report `OK`. Metadata-only downloads lack the
+flashable images listed in the checksum file, so the full check needs a local
+bundle. Local builds use a `<target>-v1.0.0-<sha8>` filename and a
 `v1.0.0+tr.<sha8>` firmware identifier unless `FIRMWARE_VERSION` is set.
 
-[Choose the file and erase setting](docs/installation.md) after backing up.
+[Choose the file and erase setting](docs/installation.md) before flashing.
 
 Use trusted files. Checksums detect changes. The build does not sign images for
 device verification or provide rollback protection.

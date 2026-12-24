@@ -1,4 +1,5 @@
 #include "UITask.h"
+#include <helpers/ui/UITiming.h>
 #include <helpers/TxtDataHelpers.h>
 #include "target.h"
 #include <time.h>
@@ -90,7 +91,7 @@ public:
 
   /// Advance screen timers without blocking the main loop.
   void poll() override {
-    if (millis() >= dismiss_after) {
+    if (uiDeadlineReached(millis(), dismiss_after)) {
       _task->gotoHomeScreen();
     }
   }
@@ -237,11 +238,11 @@ class HomeScreen : public UIScreen {
   int sensors_nb = 0;
   bool sensors_scroll = false;
   int sensors_scroll_offset = 0;
-  int next_sensors_refresh = 0;
+  uint32_t next_sensors_refresh = 0;
 
   /// Refresh sensor values shown on the home screen.
   void refresh_sensors() {
-    if (millis() > next_sensors_refresh) {
+    if (next_sensors_refresh == 0 || uiDeadlinePassed(millis(), next_sensors_refresh)) {
       sensors_lpp.reset();
       sensors_nb = 0;
       sensors_lpp.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);
@@ -681,7 +682,7 @@ public:
         display.setCursor(display.width() - snr_width - 1, y);
         display.print(snr_s);
       }
-      if (millis() < discovery_req_time + 5000) {
+      if ((uint32_t)(millis() - discovery_req_time) < 5000) {
         return 1000; // more frequent updates just after req
       } else if (count < DISCOVERED_NODES_TABLE_SIZE -1) { // show only 5 sec after last disc
         y = 10 + 11 * DISCOVERED_NODES_TABLE_SIZE;
@@ -773,7 +774,7 @@ public:
         _task->showAlert("LoRa TX off", 1000);
         return true;
       }
-      if (millis() > discovery_req_time + 5000) { // rate limiter
+      if ((uint32_t)(millis() - discovery_req_time) > 5000) { // rate limiter
         sendDiscoverRequest();
       }
       return true;
@@ -984,7 +985,7 @@ void UITask::onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t t
     }
     if (_display->isOn()) {
       _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;  // extend the auto-off timer
-      _next_refresh = 100;  // trigger refresh
+      _next_refresh = millis();  // trigger refresh
       if (_node_prefs->ui_backlight_on_msgs) {
         _backlight_off = millis() + _node_prefs->ui_backlight_delay * 1000;
       }
@@ -1007,7 +1008,7 @@ void UITask::onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_det
     }
     if (_display->isOn()) {
     _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;  // extend the auto-off timer
-    _next_refresh = 100;  // trigger refresh
+    _next_refresh = millis();  // trigger refresh
     }
   }
 
@@ -1062,12 +1063,9 @@ void UITask::userLedHandler() {
 
 void UITask::setCurrScreen(UIScreen* c) {
   curr = c;
-  _next_refresh = 100;
+  _next_refresh = millis();
 }
 
-/*
-  hardware-agnostic pre-shutdown activity should be done here
-*/
 void UITask::shutdown(bool restart){
 
   #ifdef PIN_BUZZER
@@ -1176,7 +1174,7 @@ void UITask::loop() {
   }
 #endif
 #if defined(PIN_USER_BTN_ANA)
-  if (abs(millis() - _analogue_pin_read_millis) > 10) {
+  if ((uint32_t)(millis() - _analogue_pin_read_millis) > 10) {
     int ev = analog_btn.check();
     if (ev == BUTTON_EVENT_CLICK) {
       c = checkDisplayOn(KEY_NEXT);
@@ -1192,11 +1190,11 @@ void UITask::loop() {
 #endif
 #if defined(DISP_BACKLIGHT) || defined(EXP_PIN_BACKLIGHT)
 #if defined(BACKLIGHT_BTN)
-  if (millis() > next_backlight_btn_check) {
+  if (next_backlight_btn_check == 0 || uiDeadlinePassed(millis(), next_backlight_btn_check)) {
     if (backlight_btn.isPressed()) {
       if (!_display->isOn()) {
         _display->turnOn(_node_prefs->ui_max_partial);
-        _next_refresh = 0;
+        _next_refresh = millis();
       }
       _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;   // extend auto-off timer
       _backlight_off = millis() + _node_prefs->ui_backlight_delay * 1000; // extend auto_off for backlight
@@ -1223,7 +1221,7 @@ void UITask::loop() {
       backlight_state = backlight_btn.isPressed();
     #endif
   } else {
-    backlight_state = (millis() < _backlight_off);
+    backlight_state = uiDeadlinePending(millis(), _backlight_off);
   }
 
 #if defined(DISP_BACKLIGHT)
@@ -1236,7 +1234,7 @@ void UITask::loop() {
   if (c != 0 && curr) {
     curr->handleInput(c);
     _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;   // extend auto-off timer
-    _next_refresh = 100;  // trigger refresh
+    _next_refresh = millis();  // trigger refresh
   }
 
   userLedHandler();
@@ -1249,10 +1247,10 @@ void UITask::loop() {
   if (curr) curr->poll();
 
   if (_display != NULL && _display->isOn()) {
-    if (millis() >= _next_refresh && curr) {
+    if (uiDeadlineReached(millis(), _next_refresh) && curr) {
       _display->startFrame();
       int delay_millis = curr->render(*_display);
-      if (millis() < _alert_expiry) {  // render alert popup
+      if (uiDeadlinePending(millis(), _alert_expiry)) {  // render alert popup
         _display->setTextSize(1);
         int y = _display->height() / 3;
         int p = _display->height() / 32;
@@ -1277,7 +1275,7 @@ void UITask::loop() {
         _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;
       }
 #endif
-      if (millis() > _auto_off) {
+      if (uiDeadlinePassed(millis(), _auto_off)) {
         if (_node_prefs->ui_auto_off_blank &&
               !(_node_prefs->ui_auto_off_keep_msgs 
                           && curr == msg_preview)) { 
@@ -1295,7 +1293,7 @@ void UITask::loop() {
 #endif
 
 #ifdef AUTO_SHUTDOWN_MILLIVOLTS
-  if (millis() > next_batt_chck) {
+  if (uiDeadlinePassed(millis(), next_batt_chck)) {
     uint16_t milliVolts = getBattMilliVolts();
     if (milliVolts > 0 && milliVolts < AUTO_SHUTDOWN_MILLIVOLTS) {
       if(!board.isExternalPowered()) {
@@ -1326,7 +1324,7 @@ char UITask::checkDisplayOn(char c) {
     if (_node_prefs->ui_backlight_on_keys) {
       _backlight_off = millis() + _node_prefs->ui_backlight_delay * 1000;
     }
-    _next_refresh = 0;  // trigger refresh
+    _next_refresh = millis();  // trigger refresh
   }
   return c;
 }
@@ -1360,7 +1358,7 @@ int UITask::handleLocked(int ev, char key) {
   if (ev == BUTTON_EVENT_LONG_PRESS && millis() - ui_started_at < 8000) return ev;  // keep CLI/rescue
 
   if (_display != NULL && _display->isOn()) {   // if screen is off, leave it off
-    if (key == KEY_ENTER && ev == BUTTON_EVENT_CLICK && millis() < _unlock_until) {
+    if (key == KEY_ENTER && ev == BUTTON_EVENT_CLICK && uiDeadlinePending(millis(), _unlock_until)) {
       lockButtons(false);
     } else {
       checkDisplayOn(0);
@@ -1405,7 +1403,7 @@ void UITask::toggleGPS() {
         }
         the_mesh->savePrefs();
         showAlert(_node_prefs->getGpsPrefs()->isGpsEnabled() ? "GPS: Enabled" : "GPS: Disabled", 800);
-        _next_refresh = 0;
+        _next_refresh = millis();
         break;
       }
     }
@@ -1418,7 +1416,7 @@ void UITask::triggerGPS() {
       && location->startOnce()) {
     notify(UIEventType::ack);
   }
-  _next_refresh = 0;
+  _next_refresh = millis();
 }
 
 void UITask::toggleBuzzer() {
@@ -1433,6 +1431,6 @@ void UITask::toggleBuzzer() {
     _node_prefs->buzzer_quiet = buzzer.isQuiet();
     the_mesh->savePrefs();
     showAlert(buzzer.isQuiet() ? "Buzzer: OFF" : "Buzzer: ON", 800);
-    _next_refresh = 0;  // trigger refresh
+    _next_refresh = millis();  // trigger refresh
   #endif
 }

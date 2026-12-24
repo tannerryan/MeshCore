@@ -1,4 +1,5 @@
 #include "UITask.h"
+#include <helpers/ui/UITiming.h>
 #include "target.h"
 #include <Arduino.h>
 #include <helpers/CommonCLI.h>
@@ -33,6 +34,7 @@ void UITask::begin(NodePrefs* node_prefs, const char* build_date, const char* fi
   _prevBtnState = HIGH;
   _auto_off = millis() + AUTO_OFF_MILLIS;
   _started_at = millis();
+  _boot_screen_done = false;
   _node_prefs = node_prefs;
   _display->turnOn();
 
@@ -48,7 +50,10 @@ void UITask::begin(NodePrefs* node_prefs, const char* build_date, const char* fi
 
 long UITask::renderCurrScreen() {
   char tmp[80];
-  if (millis() < _started_at + BOOT_SCREEN_MILLIS) { // boot screen
+  if ((uint32_t)(millis() - _started_at) >= BOOT_SCREEN_MILLIS) {
+    _boot_screen_done = true;
+  }
+  if (!_boot_screen_done) { // boot screen
     // meshcore logo
     _display->setColor(UIColor::corp_blue);
     int logoWidth = 128;
@@ -110,10 +115,13 @@ void UITask::loop() {
 
     } else {
       _display->turnOn();
+      _next_refresh = millis();
     }
     _auto_off = millis() + AUTO_OFF_MILLIS;   // extend auto-off timer
   } else if (ev == BUTTON_EVENT_LONG_PRESS) {
+      const bool wasOff = !_display->isOn();
       _display->turnOn();
+      if (wasOff) _next_refresh = millis();
       Serial.println("Powering Off");
       _powering_off_at = millis() + POWEROFF_DELAY; 
   }
@@ -127,7 +135,7 @@ void UITask::loop() {
     delay(1000);
     digitalWrite(LED_PIN, !LED_STATE_ON); // off LED
 #endif
-    if (millis() > _powering_off_at) {
+    if (uiDeadlinePassed(millis(), _powering_off_at)) {
       _board->powerOff();  // should not return
     }
   }

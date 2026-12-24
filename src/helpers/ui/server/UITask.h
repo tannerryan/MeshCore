@@ -12,6 +12,7 @@ class UITask : public BaseUITask {
   const char* _role_label;
   unsigned long _powering_off_at = 0;
   unsigned long _started_at = 0;
+  bool _boot_screen_done = false;
 
 protected:
   /// Render the selected screen and return milliseconds until its next refresh.

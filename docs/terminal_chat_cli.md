@@ -2,9 +2,11 @@
 
 **Keep a copy of each contact card.** The terminal holds 100 contacts. It
 saves changes after five seconds and retries failed saves after five minutes.
+Fresh radio settings use the USA/Canada Recommended profile. Confirm the
+profile, antenna, power and duty cycle before authorizing transmission.
 
 1. Install `RAK_4631_terminal_chat`. Open the
-   [USB Serial Console](installation.md#connect-after-flashing) and enter
+   [flasher's **Console**](installation.md#connect-after-flashing) and enter
    `help`. If the web console holds back a reply, enter `ver` or use a 115200
    baud terminal.
 2. Check `clock` and advance it with `time <epoch-seconds>` if needed. Set your

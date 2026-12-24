@@ -85,7 +85,7 @@ information and basic clock and status information respectively.
 ### Group data types
 
 The two-byte type identifies the receiving application. Check the
-[allocation registry](https://github.com/meshcore-dev/MeshCore/blob/main/docs/number_allocations.md)
+[allocation registry](https://docs.meshcore.io/number_allocations/)
 for registered values.
 
 | Hex range | Use |

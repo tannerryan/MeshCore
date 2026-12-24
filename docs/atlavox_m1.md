@@ -1,46 +1,51 @@
 # Set up an Atlavox M1 Bluetooth companion
 
-Build `RAK_4631_companion_radio_ble` using the
-[local build instructions](../CONTRIBUTING.md#prepare-the-build-tools). Choose
-`out/RAK_4631_companion_radio_ble/RAK_4631_companion_radio_ble-<tag>-<sha8>.zip`
-and leave it zipped. For a used device, check the
-[installation path](installation.md) first.
+Open [MeshCore Flasher](https://flasher.meshcore.io/) and choose **Custom
+Firmware**. Build `RAK_4631_companion_radio_ble` using the
+[local build instructions](../CONTRIBUTING.md#prepare-the-build-tools). Select
+its application ZIP from `out/RAK_4631_companion_radio_ble/` without unzipping
+it. Use **Console** for the USB checks after flashing. For a used device, check
+the [installation path](installation.md) first.
 
 ## Flash the companion
 
-1. Attach the correct band antenna to the RAK4631 LoRa port before power.
-   Connect a USB data cable and double-press the WisBlock reset control.
-2. Check `RAK4631/INFO_UF2.TXT` for RAK4631 and S140 6.1.1. If either differs
-   or the drive is missing, use [M1 recovery](installation.md#m1-recovery).
-3. In [MeshCore Flasher](https://flasher.meshcore.io/), choose **Custom
-   Firmware** and the application ZIP. Leave erasure off. Click **Flash!**,
-   select the bootloader port and wait for **Flashing complete!** and restart.
-4. Click **Close**. If startup reports a storage error, stop before erasing and
-   see [M1 storage recovery](installation.md#m1-storage-recovery).
-
-Pair the device, then choose your own radio profile or the optional Austin
-example before enabling transmission.
+1. Attach a suitable LoRa antenna before power. Connect a USB data cable and
+   double-press the WisBlock reset control.
+2. Open `INFO_UF2.TXT` on the `RAK4631` drive. Stop before flashing if the
+   drive is missing, the board is not RAK4631 or S140 is not 6.1.1. See
+   [M1 recovery](installation.md#m1-recovery).
+3. In **Custom Firmware**, choose the matching application ZIP. Skip **Erase
+   Flash**. Click **Flash!**, select the bootloader port and wait for
+   **Flashing complete!** and restart.
+4. Click **Close**. If startup reports a storage error, stop before erasing
+   and see [M1 storage recovery](installation.md#m1-storage-recovery).
 
 ## Pair and configure
 
 1. In a MeshCore phone app, choose **Connect**, then Bluetooth. A fresh radio
    advertises `MeshCore-` followed by eight hex digits.
-2. Enter the saved PIN, the PIN on the detected display or `123456` on a fresh
+2. Enter the saved PIN, the PIN on a detected display or `123456` on a fresh
    headless unit. In **Bluetooth Settings**, save a unique PIN from 100000 to
-   999999, reboot and reconnect. If pairing fails after a PIN change, forget
-   the old pairing on the phone first.
-3. Set a public name and sync the clock. Leave precise location sharing off
-   unless intended. **Auto Add All** and delayed autosave start enabled.
-4. For your own mesh, choose its profile and permitted power in **Radio
-   Settings**. Save, then check **Default Path-Hash Size**. A fresh device uses
-   two bytes. A compatible update keeps its saved choice. For Austin, follow
-   the [optional example](#optional-austin-mesh-example) instead.
+   999999, reboot and reconnect. If pairing fails, forget the old phone pairing.
+3. Set a public name and sync the clock in the app. Leave precise location
+   sharing off unless intended. **Auto Add All** and delayed autosave start on.
+4. In **Radio Settings**, select the profile and power appropriate to your mesh
+   and local limits. Save only values that differ. Check **Default Path-Hash
+   Size**. Fresh devices use two bytes, while updates keep the saved choice.
 
-## Enable LoRa transmission
+## Optional Austin Mesh profile
 
-For your own mesh profile, open **Console** in MeshCore Flasher on the
-application USB port. The phone app cannot grant TX permission. Check the
-applied profile and TX state before confirming locally.
+The [Austin Mesh setup](https://www.austinmesh.org/join/meshcore-setup/) uses
+the USA/Canada Recommended profile: 910.525 MHz, 62.5 kHz, SF7 and CR 4/5.
+Select it in the app if needed. Two-byte paths and 22 dBm requested power are
+fork defaults, not additional Austin profile settings. A fresh device already
+has these values, but saved settings or an app preset may differ.
+
+## Authorize LoRa transmission over USB
+
+Open **Console** in MeshCore Flasher on the application USB port. The phone app
+cannot grant TX permission. Check storage, applied radio settings, requested
+power and TX state together.
 
 ```text
 get storage
@@ -49,8 +54,19 @@ get tx
 get lora.tx
 ```
 
-Check the antenna, radio values and [local limits](radio_presets.md). If a save
-failed, stop and check storage before restarting. Then authorize the profile.
+Pause here. Verify the antenna, profile, power and
+[local limits](radio_presets.md). Confirm storage reports no error, the radio
+has applied the chosen settings and `get lora.tx` returns `> off`. If TX is on
+on a used device, turn it off locally and recheck before proceeding.
+
+```text
+lora tx off
+get lora.tx
+```
+
+Stop if Off cannot be saved.
+
+Only after these checks, authorize the profile locally.
 
 ```text
 lora tx confirm
@@ -60,41 +76,11 @@ get lora.tx
 Expect `OK - LoRa TX on` and `> on`. To stop transmission, enter `lora tx off`
 and verify `> off`.
 
-## Optional Austin Mesh example
-
-This optional alternative uses the
-[Austin Mesh profile](https://www.austinmesh.org/join/meshcore-setup/):
-910.525 MHz, 62.5 kHz, SF7 and CR5. Use a 915 MHz LoRa antenna. This example
-requests 22 dBm only where suitable for the antenna and local limits. Other
-meshes need their own settings.
-
-On a fresh or locally disabled companion, use the application USB **Console**.
-Enter one line at a time. Skip this block if you selected your own profile.
-
-```text
-get lora.tx
-set tx 22
-set radio 910.525,62.5,7,5
-reboot
-```
-
-Reconnect and check the applied profile. In the phone app, set **Default
-Path-Hash Size** to two bytes. A preset may change it, so retain your saved
-choice on an update.
-
-```text
-get radio
-get tx
-get lora.tx
-lora tx confirm
-get lora.tx
-```
-
 ## Send and receive
 
-1. Reconnect the phone app and send one **Flood Routed Advert** from the signal
-   icon to announce the node. Companions do not schedule automatic adverts.
-2. Send a message on **Public**. Anyone can read it. **Heard … repeat(s)**
-   indicates that a relay heard the message.
-3. For missing replies, check that both devices share the radio profile and
-   channel key, have TX permission and can hear each other.
+After TX is verified On, you may send one **Flood Routed Advert** from the
+phone app's signal icon. Companions do not schedule automatic adverts.
+Send a message on **Public** only if you want it readable by anyone.
+**Heard … repeat(s)** means a relay heard the message. If replies are missing,
+check that both devices share the radio profile and channel key, have TX
+permission and can hear each other.

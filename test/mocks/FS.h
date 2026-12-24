@@ -15,7 +15,7 @@ class File : public Stream {
 public:
   /// Construct a closed simulated file handle.
   File() = default;
-  /// Construct a closed simulated file handle.
+  /// Bind an in-memory file with a bounded write allowance.
   File(std::vector<uint8_t>& bytes, size_t limit) : _bytes(&bytes), _write_limit(limit) {}
 
   /// Report whether the simulated file handle is open.

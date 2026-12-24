@@ -238,7 +238,7 @@ TEST_F(ObserverConfigTest, RequiresTheCompleteInitialConfiguration) {
   EXPECT_FALSE(observer::load(config));
   EXPECT_EQ(config.version, 1);
   EXPECT_STREQ(config.region, "");
-  EXPECT_STREQ(config.ntp, "pool.ntp.org");
+  EXPECT_STREQ(config.ntp, "time.cloudflare.com");
   ASSERT_TRUE(observer::save(config));
   EXPECT_EQ(prefs.getBytesLength("config"), sizeof(config));
 }
@@ -260,9 +260,23 @@ TEST_F(ObserverConfigTest, CorruptOptionsUseDefaultsAndRejectedSaveRetainsPrevio
   ASSERT_EQ(prefs.putBytes("config", &config, sizeof(config)), sizeof(config));
   EXPECT_FALSE(observer::load(saved));
   EXPECT_STREQ(saved.options.origin, "");
-  EXPECT_STREQ(saved.ntp, "pool.ntp.org");
+  EXPECT_STREQ(saved.ntp, "time.cloudflare.com");
   EXPECT_EQ(saved.brokers[0].filter, 0xffff);
   EXPECT_EQ(saved.options.slots[4].neighbors, observer::NeighborsAuto);
+}
+
+/// Keep an NTP override after saving and loading the current configuration.
+TEST_F(ObserverConfigTest, PreservesSavedNtpOverride) {
+  EXPECT_STREQ(config.ntp, "time.cloudflare.com");
+  for (const auto& slot : config.brokers) {
+    EXPECT_FALSE(observer::endpoint(slot, target));
+  }
+  ASSERT_TRUE(observer::configure(config, "mqtt.ntp", "ntp.example.test"));
+  ASSERT_TRUE(observer::save(config));
+
+  observer::Config saved;
+  ASSERT_TRUE(observer::load(saved));
+  EXPECT_STREQ(saved.ntp, "ntp.example.test");
 }
 
 /// Verify observer config neighbor mode defaults and overrides.
@@ -336,7 +350,7 @@ TEST_F(ObserverConfigTest, CustomTopicUsesTypedMessagesAndRejectsInvalidPatterns
 
 } // namespace
 
-/// Run this host test suite and return its result.
+/// Run broker settings and capture invalidation checks.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

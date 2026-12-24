@@ -118,10 +118,19 @@ TEST(FileSnapshot, PermissionRequiresAnIntactPrimaryForTheSameRoleAndProfile) {
   p.sf = 9;
   p.cr = 6;
   p.tx_power_dbm = 3;
+  p.path_hash_mode = 2;
+  p.advert_loc_policy = ADVERT_LOC_SHARE;
   EXPECT_FALSE(lora::loadConfig(&fs, "companion", loaded, state));
   ASSERT_TRUE(lora::saveConfig(&fs, "companion", p, true));
   ASSERT_TRUE(lora::loadConfig(&fs, "companion", loaded, state));
   EXPECT_EQ(state, lora::State::On);
+  EXPECT_FLOAT_EQ(loaded.freq, p.freq);
+  EXPECT_FLOAT_EQ(loaded.bw, p.bw);
+  EXPECT_EQ(loaded.sf, p.sf);
+  EXPECT_EQ(loaded.cr, p.cr);
+  EXPECT_EQ(loaded.tx_power_dbm, p.tx_power_dbm);
+  EXPECT_EQ(loaded.path_hash_mode, 2);
+  EXPECT_EQ(loaded.advert_loc_policy, ADVERT_LOC_SHARE);
   ASSERT_TRUE(lora::loadConfig(&fs, "repeater", loaded, state));
   EXPECT_EQ(state, lora::State::Unknown);
   fs.corrupt_read_from = Path;
@@ -605,7 +614,7 @@ TEST(ContactJournal, PreservesANewerEditDuringSave) {
   EXPECT_EQ(restored.list[0].sync_since, 42U);
 }
 
-/// Run this host test suite and return its result.
+/// Run interrupted storage and TX grant recovery checks.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

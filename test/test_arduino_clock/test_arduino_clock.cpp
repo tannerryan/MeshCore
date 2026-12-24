@@ -30,6 +30,7 @@ long random(long, long) { return 0; }
 
 #define NRF52_PLATFORM
 #include "helpers/ArduinoHelpers.h"
+#include "helpers/ui/UITiming.h"
 #undef NRF52_PLATFORM
 
 /// Verify arduino clock uptime does not depend on polling or wall time.
@@ -69,7 +70,30 @@ TEST(ArduinoClock, AccumulatesAcrossRepeatedMillisecondAndTickRollovers) {
   }
 }
 
-/// Run this host test suite and return its result.
+/// Preserve display refresh and screen-off boundaries across a millisecond wrap.
+TEST(ArduinoClock, DisplayDeadlinesCrossWrapWithoutEarlyRefreshOrScreenOff) {
+  const uint32_t refresh = uint32_t(UINT32_MAX - 4) + 10;
+  EXPECT_FALSE(uiDeadlineReached(UINT32_MAX - 4, refresh));
+  EXPECT_FALSE(uiDeadlineReached(UINT32_MAX, refresh));
+  EXPECT_FALSE(uiDeadlineReached(refresh - 1, refresh));
+  EXPECT_TRUE(uiDeadlineReached(refresh, refresh));
+  EXPECT_TRUE(uiDeadlineReached(refresh + 1, refresh));
+
+  EXPECT_FALSE(uiDeadlinePassed(refresh - 1, refresh));
+  EXPECT_FALSE(uiDeadlinePassed(refresh, refresh));
+  EXPECT_TRUE(uiDeadlinePassed(refresh + 1, refresh));
+  EXPECT_FALSE(uiDeadlinePending(UINT32_MAX, 0));
+  EXPECT_TRUE(uiDeadlinePending(UINT32_MAX, refresh));
+  EXPECT_FALSE(uiDeadlinePending(refresh, refresh));
+  EXPECT_FALSE(uiDeadlineReached(1000, 1010));
+  EXPECT_TRUE(uiDeadlineReached(1010, 1010));
+
+  const uint32_t longIdleWake = uint32_t{100} + UINT32_C(0x80000010);
+  EXPECT_FALSE(uiDeadlineReached(longIdleWake, 100));
+  EXPECT_TRUE(uiDeadlineReached(longIdleWake, longIdleWake));
+}
+
+/// Run monotonic clock and UI rollover checks.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

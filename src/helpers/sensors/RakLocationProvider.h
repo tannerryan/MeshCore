@@ -13,6 +13,7 @@ class RakLocationProvider : public LocationProvider {
     bool _detected = false;
     bool _useI2c = false;
     uint32_t _gpsPeriodSeconds = 0;
+    uint32_t _firstFixTimeoutSeconds = GPS_FIRST_FIX_TIMEOUT_MS / 1000UL;
     unsigned long _nextAcquisition = 0;
     unsigned long _acquisitionStarted = 0;
     bool _acquiringPeriodically = false;
@@ -185,7 +186,7 @@ public:
             if (_gpsOn) {
                 if (_gpsPeriodSeconds > 0) {
                     if (!_acquiringPeriodically &&
-                        (long)(millis() - _nextAcquisition) >= 0) {
+                        (int32_t)((uint32_t)millis() - (uint32_t)_nextAcquisition) >= 0) {
                         _driver.begin();
                         _acquiringPeriodically = true;
                         _acquisitionStarted = millis();
@@ -195,7 +196,8 @@ public:
                 const bool hasCurrentFix = _driver.hasFix();
                 if (hasCurrentFix) {
                     // first fix since the start
-                    if (!_lastFix.valid || (long)(_lastFix.acquiredAt - _acquisitionStarted) < 0) {
+                    if (!_lastFix.valid || (int32_t)((uint32_t)_lastFix.acquiredAt -
+                                                      (uint32_t)_acquisitionStarted) < 0) {
                         fixStatsFix((uint32_t)(millis() - _acquisitionStarted));
                     }
                     saveRak12500Fix();
@@ -209,13 +211,15 @@ public:
                     _driver.stop();
                     _acquiringPeriodically = false;
                     _nextAcquisition = millis() + _gpsPeriodSeconds * 1000UL;
-                } else if (_gpsPeriodSeconds > 0 && _acquiringPeriodically && _lastFix.valid &&
-                           (uint32_t)(millis() - _acquisitionStarted) >=
-                               GPS_PERIODIC_ACQUISITION_TIMEOUT_MS) {
-                    fixStatsMiss();
-                    _driver.stop();
-                    _acquiringPeriodically = false;
-                    _nextAcquisition = millis() + _gpsPeriodSeconds * 1000UL;
+                } else if (_gpsPeriodSeconds > 0 && _acquiringPeriodically) {
+                    const uint32_t limit = _lastFix.valid ? GPS_PERIODIC_ACQUISITION_TIMEOUT_MS
+                                                          : _firstFixTimeoutSeconds * 1000UL;
+                    if (limit > 0 && (uint32_t)(millis() - _acquisitionStarted) >= limit) {
+                        fixStatsMiss();
+                        _driver.stop();
+                        _acquiringPeriodically = false;
+                        _nextAcquisition = millis() + _gpsPeriodSeconds * 1000UL;
+                    }
                 }
             }
         } else {
@@ -240,14 +244,15 @@ public:
         return _gpsPeriodSeconds;
     }
 
-    /// Set the first search timeout in seconds for serial GPS only.
+    /// Set the first search timeout in seconds for either receiver.
     void setFirstFixTimeout(uint32_t seconds) override {
+        _firstFixTimeoutSeconds = seconds;
         _nmea.setFirstFixTimeout(seconds);
     }
 
-    /// Return the serial first search limit in seconds, or zero for I2C.
+    /// Return the first search limit in seconds.
     uint32_t getFirstFixTimeout() const override {
-        return _useI2c ? 0 : _nmea.getFirstFixTimeout();
+        return _useI2c ? _firstFixTimeoutSeconds : _nmea.getFirstFixTimeout();
     }
 
     /// Format basic I2C diagnostics or detailed serial counters.
