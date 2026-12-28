@@ -67,6 +67,21 @@ TEST(SimpleMeshTables, Clear_RemovesSeenPacket) {
     EXPECT_FALSE(t.wasSeen(&p));
 }
 
+TEST(SimpleMeshTables, Clear_RemovesReceivedAndSharedAdvert) {
+    SimpleMeshTables t;
+    Packet advert = makeFloodPacket(0x01);
+    advert.header = ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_ADVERT << PH_TYPE_SHIFT);
+    EXPECT_FALSE(t.checkAndMark(&advert));
+    Packet other = makeFloodPacket(0x02);
+    t.markSeen(&other);
+    Packet shared = makeDirectPacket(0x01);
+    shared.header = ROUTE_TYPE_TRANSPORT_DIRECT | (PAYLOAD_TYPE_ADVERT << PH_TYPE_SHIFT);
+    t.markSeen(&shared);
+    t.clear(&advert);
+    EXPECT_FALSE(t.checkAndMark(&advert));
+    EXPECT_TRUE(t.wasSeen(&other));
+}
+
 /// Run duplicate tracking and routing table checks.
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);

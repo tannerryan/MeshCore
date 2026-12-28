@@ -225,6 +225,20 @@ TEST(ClientACL, ReloadDerivesSecretsAndCompactionClearsVacatedSlot) {
   }
 }
 
+TEST(RegionMap, RejectsEmptyPrefixesAndNamesAfterOptionalHash) {
+  TransportKeyStore keys;
+  RegionMap regions(keys);
+  auto* region = regions.putRegion("Alpha", 0);
+  ASSERT_NE(region, nullptr);
+  EXPECT_EQ(regions.findByNamePrefix("#Al"), region);
+  EXPECT_EQ(regions.findByNamePrefix("*"), &regions.getWildcard());
+  for (const char* empty : {"", "#"}) {
+    EXPECT_EQ(regions.findByNamePrefix(empty), nullptr);
+    EXPECT_EQ(regions.putRegion(empty, 0), nullptr);
+  }
+  EXPECT_EQ(regions.getCount(), 1);
+}
+
 TEST(RegionMap, DiscoveryTimestampAndHierarchyCommitTogether) {
   fs::FS fs;
   TransportKeyStore keys;

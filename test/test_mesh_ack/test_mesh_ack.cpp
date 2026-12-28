@@ -78,6 +78,7 @@ struct Pool : StaticPoolPacketManager {
 /// Expose production ACK construction and receive handling to the fixture.
 struct AckMesh : mesh::Mesh {
   uint8_t extras = 0;
+  bool consumeAck = false;
   /// Bind the fake dependencies and production packet pool.
   AckMesh(Radio& radio, Clock& clock, RNG& rng, RTC& rtc,
           Pool& pool, SimpleMeshTables& tables)
@@ -86,6 +87,10 @@ struct AckMesh : mesh::Mesh {
   uint8_t getExtraAckTransmitCount() const override { return extras; }
   /// Permit routing so ACK behavior is not filtered by the fixture.
   bool allowPacketForward(const mesh::Packet*) override { return true; }
+  /// Mark an ACK matched by the local recipient.
+  void onAckRecv(mesh::Packet* packet, uint32_t) override {
+    if (consumeAck) packet->markDoNotRetransmit();
+  }
   /// Build an optional ACK through the production capacity check.
   mesh::Packet* extra(const uint8_t* bytes, uint8_t len) {
     return createMultiAck(bytes, len, 1);
@@ -109,6 +114,26 @@ struct AckMesh : mesh::Mesh {
     return onRecvPacket(packet);
   }
 };
+}
+
+/// A consumed ACK must stop even when the next hop matches this node.
+TEST(DirectAck, ConsumedAckIsNotForwarded) {
+  Radio radio;
+  Clock clock;
+  RNG rng;
+  RTC rtc;
+  Pool pool(2);
+  SimpleMeshTables tables;
+  AckMesh mesh(radio, clock, rng, rtc, pool, tables);
+  mesh.begin();
+  radio.setTxAllowed(true);
+  mesh.consumeAck = true;
+  auto* received = mesh.incoming(pool, 4, 2);
+  ASSERT_NE(received, nullptr);
+  EXPECT_EQ(mesh.receive(received), ACTION_RELEASE);
+  EXPECT_TRUE(received->isMarkedDoNotRetransmit());
+  EXPECT_EQ(pool.getOutboundTotal(), 0);
+  pool.free(received);
 }
 
 /// Verify the largest fitting ACK preserves payload bytes and pool balance.

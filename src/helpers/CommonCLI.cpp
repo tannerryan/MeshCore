@@ -844,23 +844,21 @@ static bool processRegionDefSegment(RegionMap* map, char* tok, RegionEntry** cur
 void CommonCLI::handleRegionCmd(char* command, char* reply) {
   reply[0] = 0;
 
-  // `region def`: must run before parseTextParts mutates the buffer
-  char* cmd = skipSpaces(command);
-  if (strncmp(cmd, "region def", 10) == 0 && (cmd[10] == ' ' || cmd[10] == '\0')) {
-    char* payload = skipSpaces(cmd + 10);
-    rtrimSpaces(payload);
-    if (*payload == '\0') { snprintf(reply, 160, "Err - empty def"); return; }
+  // Leave the rest of a region definition for the hierarchy parser.
+  const char* parts[4] = {takeToken(&command), takeToken(&command)};
+  if (parts[1] && strcmp(parts[1], "def") == 0) {
+    if (StrHelper::isBlank(command)) { snprintf(reply, 160, "Err - empty def"); return; }
 
     RegionEntry* cursor = &_region_map->getWildcard();
-    for (char* tok; (tok = takeToken(&payload)) != nullptr; ) {
+    for (char* tok; (tok = takeToken(&command)) != nullptr; ) {
       if (!processRegionDefSegment(_region_map, tok, &cursor, reply)) return;
     }
     _region_map->exportTo(reply, 160);
     return;
   }
 
-  const char* parts[4];
-  int n = mesh::Utils::parseTextParts(command, parts, 4, ' ');
+  int n = parts[1] ? 2 : 1;
+  while (n < 4 && (parts[n] = takeToken(&command)) != nullptr) ++n;
   if (n == 1) {
     _region_map->exportTo(reply, 160);
   } else if (n >= 2 && strcmp(parts[1], "load") == 0) {

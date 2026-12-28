@@ -1,7 +1,7 @@
 # MeshCore
 
-[tannerryan/MeshCore](https://github.com/tannerryan/MeshCore) is an independent
-fork of [MeshCore](https://github.com/meshcore-dev/MeshCore) for the Atlavox M1
+This is an independent fork of
+[MeshCore](https://github.com/meshcore-dev/MeshCore) for the Atlavox M1
 (RAK4631, SX1262) and Elecrow ThinkNode M7 (ESP32-S3, LR1110).
 
 ## What this fork adds

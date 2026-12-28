@@ -1854,7 +1854,7 @@ void MyMesh::handleCmdFrame(size_t len) {
   } else if (cmd_frame[0] == CMD_SET_CHANNEL && len >= 2 + 32 + 16) {
     uint8_t channel_idx = cmd_frame[1];
     ChannelDetails channel;
-    StrHelper::strncpy(channel.name, (char *)&cmd_frame[2], 32);
+    StrHelper::strzcpy(channel.name, (char *)&cmd_frame[2], sizeof(channel.name));
     memset(channel.channel.secret, 0, sizeof(channel.channel.secret));
     memcpy(channel.channel.secret, &cmd_frame[2 + 32], 16); // NOTE: only 128-bit supported
     if (setChannel(channel_idx, channel)) {
@@ -2087,7 +2087,7 @@ void MyMesh::handleCmdFrame(size_t len) {
     if (len >= 1+31+16) {
       const size_t n = strnlen(reinterpret_cast<const char*>(&cmd_frame[1]), 31);
       if (n > 0 && n < 31) {
-        strcpy(_prefs.default_scope_name, (char *) &cmd_frame[1]);
+        StrHelper::strzcpy(_prefs.default_scope_name, (char *)&cmd_frame[1], sizeof(_prefs.default_scope_name));
         memcpy(_prefs.default_scope_key, &cmd_frame[1+31], 16);
         if (savePrefsChecked()) writeOKFrame();
         else writeErrFrame(ERR_CODE_FILE_IO_ERROR);

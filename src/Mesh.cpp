@@ -86,6 +86,8 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
       if (pkt->payload_len < sizeof(ack_crc)) return ACTION_RELEASE;
       memcpy(&ack_crc, pkt->payload, sizeof(ack_crc));
       onAckRecv(pkt, ack_crc);
+      // Consuming an ACK overwrites the header, so check before routing by type.
+      if (pkt->isMarkedDoNotRetransmit()) return ACTION_RELEASE;
     }
 
     if (self_id.isHashMatch(pkt->path, pkt->getPathHashSize()) && allowPacketForward(pkt)) {

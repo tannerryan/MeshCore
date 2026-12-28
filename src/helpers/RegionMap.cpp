@@ -171,6 +171,7 @@ bool RegionMap::save(FILESYSTEM* fs, uint32_t timestamp) {
 }
 
 RegionEntry* RegionMap::putRegion(const char* name, uint16_t parent_id, uint16_t id) {
+  if (!*skip_hash(name)) return NULL;
   const char* sp = name;  // check for illegal name chars
   while (*sp) {
     if (!is_name_char(*sp)) return NULL;   // error
@@ -250,7 +251,8 @@ RegionEntry* RegionMap::findByName(const char* name) {
 RegionEntry* RegionMap::findByNamePrefix(const char* prefix) {
   if (strcmp(prefix, "*") == 0) return &wildcard;
 
-  if (*prefix == '#') { prefix++; }  // ignore the '#' when matching by name
+  prefix = skip_hash(prefix);
+  if (!*prefix) return NULL;
   RegionEntry* partial = NULL;
   for (int i = 0; i < num_regions; i++) {
     auto region = &regions[i];
