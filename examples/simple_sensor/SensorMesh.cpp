@@ -3,7 +3,6 @@
 #include <helpers/sensors/LPPDataHelpers.h>
 #include <helpers/UTF8Helpers.h>
 
-
 #ifndef LORA_BW
   #define LORA_BW     250
 #endif
@@ -39,7 +38,6 @@
   #define SENSOR_READ_INTERVAL_SECS  60
 #endif
 
-
 #define FIRMWARE_VER_LEVEL       1
 
 #define REQ_TYPE_LOGIN               0x00
@@ -61,16 +59,6 @@
 
 #define ALERT_ACK_EXPIRY_MILLIS         8000   // wait 8 secs for ACKs to alert messages
 
-/// Open a file for appending through the platform filesystem.
-static File openAppend(FILESYSTEM* _fs, const char* fname) {
-  #if defined(NRF52_PLATFORM)
-    return _fs->open(fname, FILE_O_WRITE);
-  #else
-    return _fs->open(fname, "a", true);
-  #endif
-}
-
-
 /// Borrow the payload of the first matching channel and type, or return null.
 static const uint8_t* findTelemValueRaw(const uint8_t* buf, uint8_t size, uint8_t channel, uint8_t type) {
   uint8_t i = 0;
@@ -80,6 +68,7 @@ static const uint8_t* findTelemValueRaw(const uint8_t* buf, uint8_t size, uint8_
     uint8_t t = buf[i++];  // Get data type
     uint8_t sz = LPPData::getDataSize(t);
 
+    if (sz > size - i) break;
     if (ch == channel && t == type) return &buf[i];
     i += sz;  // skip
   }
@@ -111,6 +100,7 @@ static float findTelemValue(const uint8_t* buf, uint8_t size, uint8_t channel, u
     uint8_t t = buf[i++];  // Get data type
     uint8_t sz = LPPData::getDataSize(t);
 
+    if (sz > size - i) break;
     if (ch == channel && t == type) {
       return LPPData::getFloat(&buf[i], sz, LPPData::getMultiplier(t), LPPData::isSigned(t));
     }
@@ -118,7 +108,6 @@ static float findTelemValue(const uint8_t* buf, uint8_t size, uint8_t channel, u
   }
   return def_value;   // not found
 }
-
 
 #include <helpers/GPSLocHelper.h>
 
@@ -135,7 +124,7 @@ bool SensorMesh::telemHasChanged(ClientInfo* c) {
   while (i + 2 < c->extra.sensor.min_deltas_len) {
     uint8_t ch = c->extra.sensor.min_deltas[i];    // Get channel #
     uint8_t t = c->extra.sensor.min_deltas[i + 1];     // Get data type
-    uint8_t sz = LPPData::getDataSize(t);
+    uint8_t sz = LPPData::getDeltaSize(t);
 
     if (t == LPP_GPS) {  // special case for movement detection
       // NOTE: actual min_delta is NOT LPP_GPS but should be a LPP_DISTANCE value (4 byte, unsigned)
@@ -154,8 +143,8 @@ bool SensorMesh::telemHasChanged(ClientInfo* c) {
       float dist = GPSLocHelper::calcGreatArcMeters(prev_lat, prev_lon, curr_lat, curr_lon);
       if (dist > min_distance) changed = true;   // Yes, has Moved!
     } else {
-      float min_delta = LPPData::getFloat(&c->extra.sensor.min_deltas[i + 2], sz, LPPData::getMultiplier(t), LPPData::isSigned(t));
-      float pv = LPPData::getFloat(&c->extra.sensor.prev_telem[i + 2], sz, LPPData::getMultiplier(t), LPPData::isSigned(t));
+      float min_delta = LPPData::getFloat(&c->extra.sensor.min_deltas[i + 2], sz, LPPData::getDeltaMultiplier(t), LPPData::isSigned(t));
+      float pv = LPPData::getFloat(&c->extra.sensor.prev_telem[i + 2], sz, LPPData::getDeltaMultiplier(t), LPPData::isSigned(t));
 
       float v = findTelemValue(buf, size, ch, t, 0.0f);
       if (abs(v - pv) > min_delta) changed = true;   // Yes, has changed
@@ -169,7 +158,7 @@ bool SensorMesh::telemHasChanged(ClientInfo* c) {
     while (i + 2 < c->extra.sensor.min_deltas_len) {
       uint8_t ch = c->extra.sensor.min_deltas[i];    // Get channel #
       uint8_t t = c->extra.sensor.min_deltas[i + 1];     // Get data type
-      uint8_t sz = LPPData::getDataSize(t);
+      uint8_t sz = LPPData::getDeltaSize(t);
 
       c->extra.sensor.prev_telem[i] = ch;
       c->extra.sensor.prev_telem[i + 1] = t;
@@ -182,7 +171,7 @@ bool SensorMesh::telemHasChanged(ClientInfo* c) {
         }
       } else {
         float v = findTelemValue(buf, size, ch, t, 0.0f);
-        LPPData::putFloat(&c->extra.sensor.prev_telem[i + 2], v, sz, LPPData::getMultiplier(t), LPPData::isSigned(t));
+        LPPData::putFloat(&c->extra.sensor.prev_telem[i + 2], v, sz, LPPData::getDeltaMultiplier(t), LPPData::isSigned(t));
       }
       i += 2 + sz;  // skip
     }
@@ -190,7 +179,7 @@ bool SensorMesh::telemHasChanged(ClientInfo* c) {
   return changed;
 }
 
-uint8_t SensorMesh::handleRequest(ClientInfo* from, uint32_t sender_timestamp, uint8_t req_type, uint8_t* payload, size_t payload_len) {
+uint8_t SensorMesh::handleRequest(const mesh::Packet& request, ClientInfo* from, uint32_t sender_timestamp, uint8_t req_type, uint8_t* payload, size_t payload_len) {
   uint8_t perms = from->isAdmin() ? 0xFF : from->permissions;
 
   memcpy(reply_data, &sender_timestamp, 4);   // reflect sender_timestamp back in response packet (kind of like a 'tag')
@@ -209,7 +198,7 @@ uint8_t SensorMesh::handleRequest(ClientInfo* from, uint32_t sender_timestamp, u
     sensors.querySensors(perm_mask, telemetry);
 
     float temperature = board.getMCUTemperature();
-    if (!isnan(temperature)) {   // Supported boards with built-in temperature sensor. ESP32-C3 may return NAN
+    if (settings::isFinite(temperature)) {
       telemetry.addTemperature(TELEM_CHANNEL_SELF, temperature);    // Built-in MCU Temperature
     }
 
@@ -251,19 +240,9 @@ uint8_t SensorMesh::handleRequest(ClientInfo* from, uint32_t sender_timestamp, u
     }
     return ofs;
   }
-  if (req_type == REQ_TYPE_GET_ACCESS_LIST && (perms & PERM_ACL_ROLE_MASK) == PERM_ACL_ADMIN) {
-    uint8_t res1 = payload[0];   // reserved for future  (extra query params)
-    uint8_t res2 = payload[1];
-    if (res1 == 0 && res2 == 0) {
-      uint8_t ofs = 4;
-      for (int i = 0; i < acl.getNumClients() && ofs + 7 <= sizeof(reply_data) - 4; i++) {
-        auto c = acl.getClientByIdx(i);
-        if (c->permissions == 0) continue;  // skip deleted entries
-        memcpy(&reply_data[ofs], c->id.pub_key, 6); ofs += 6;  // just 6-byte pub_key prefix
-        reply_data[ofs++] = c->permissions;
-      }
-      return ofs;
-    }
+  if (req_type == REQ_TYPE_GET_ACCESS_LIST && from->isAdmin() && payload_len >= 2 &&
+      payload[0] == 0 && payload[1] == 0) {
+    return acl.writeAccessList(reply_data, request, false);
   }
   if (req_type == REQ_TYPE_SUBSCRIBE && payload_len >= 8 && (perms & PERM_ACL_ROLE_MASK) >= PERM_ACL_READ_ONLY) {
     uint16_t timeout_secs;
@@ -414,10 +393,6 @@ void SensorMesh::startRegionsLoad() {
   region_load_active = true;
 }
 
-bool SensorMesh::saveRegions() {
-  return region_map.save(_fs);
-}
-
 void SensorMesh::onDefaultRegionChanged(const RegionEntry* r) {
   if (r) {
     region_map.getTransportKeysFor(*r, &default_scope, 1);
@@ -534,11 +509,6 @@ void SensorMesh::handleCommand(ClientInfo* from, uint32_t sender_timestamp, char
     command += 3;
   }
 
-  // first, see if this is a custom-handled CLI command (ie. in main.cpp)
-  if (handleCustomCommand(sender_timestamp, command, reply)) {
-    return;   // command has been handled
-  }
-
   // handle sensor-specific CLI commands
   if (memcmp(command, "setperm ", 8) == 0) {   // format:  setperm {pubkey-hex} {permissions-int8}
     char* hex = &command[8];
@@ -579,30 +549,6 @@ void SensorMesh::handleCommand(ClientInfo* from, uint32_t sender_timestamp, char
       Serial.printf("\n");
     }
     reply[0] = 0;
-  } else if (strcmp(command, "io") == 0 || memcmp(command, "io ", 3) == 0) { // io {value}: write, io: read
-    if (command[2] == ' ') { // it's a write
-      uint32_t val = 0;
-      uint32_t g = board.getGpio();
-      bool ok;
-      if (command[3] == 'r') { // reset bits
-        ok = sscanf(&command[4], "%x", &val) == 1;
-        val = g & ~val;
-      } else if (command[3] == 's') { // set bits
-        ok = sscanf(&command[4], "%x", &val) == 1;
-        val |= g;
-      } else if (command[3] == 't') { // toggle bits
-        ok = sscanf(&command[4], "%x", &val) == 1;
-        val ^= g;
-      } else { // set value
-        ok = sscanf(&command[3], "%x", &val) == 1;
-      }
-      if (!ok) {
-        strcpy(reply, "Err - bad params");
-        return;
-      }
-      board.setGpio(val);
-    }
-    sprintf(reply, "%x", board.getGpio());
   } else{
     _cli.handleCommand(sender_timestamp, command, reply, usbConsole);  // common CLI commands
   }
@@ -702,7 +648,7 @@ void SensorMesh::onPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender_i
     memcpy(&timestamp, data, 4);
 
     if (timestamp > from->last_timestamp) {  // prevent replay attacks
-      uint8_t reply_len = handleRequest(from, timestamp, data[4], &data[5], len - 5);
+      uint8_t reply_len = handleRequest(*packet, from, timestamp, data[4], &data[5], len - 5);
       if (reply_len == 0) return;  // invalid command
 
       from->last_timestamp = timestamp;
@@ -763,7 +709,11 @@ void SensorMesh::onPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender_i
         uint8_t temp[169];
         char *command = (char *) &data[5];
         char *reply = (char *) &temp[5];
+        // A permission change can move the sender during ACL compaction.
+        const mesh::Identity sender = from->id;
         handleCommand(from, sender_timestamp, command, reply);
+        from = acl.getClient(sender.pub_key, PUB_KEY_SIZE);
+        if (!from) return;
 
         int text_len = strlen(reply);
         if (text_len > 0) {
@@ -821,7 +771,7 @@ void SensorMesh::onControlDataRecv(mesh::Packet* packet) {
       since = 0;
     }
 
-    if ((filter & (1 << ADV_TYPE_SENSOR)) != 0 && _prefs.discovery_mod_timestamp >= since) {
+    if ((filter & (1 << ADV_TYPE_SENSOR)) != 0 && region_map.lastModified() >= since) {
       bool prefix_only = packet->payload[0] & 1;
       uint8_t data[6 + PUB_KEY_SIZE];
       data[0] = CTL_TYPE_NODE_DISCOVER_RESP | ADV_TYPE_SENSOR;   // low 4-bits for node type
@@ -960,12 +910,8 @@ void SensorMesh::begin(FILESYSTEM* fs) {
     Serial.println("Error: could not apply saved RX gain");
   }
 
-  board.attachDynamicPrefs(_prefs.getCustom());
-
   updateAdvertTimer();
   updateFloodAdvertTimer();
-
-   board.setAdcMultiplier(_prefs.adc_multiplier);
 
 #if ENV_INCLUDE_GPS == 1
   applyGpsPrefs();
@@ -1025,7 +971,7 @@ void SensorMesh::sendFloodReply(mesh::Packet* packet, unsigned long delay_millis
   }
 }
 
-void SensorMesh::sendSelfAdvertisement(int delay_millis, bool flood) {
+bool SensorMesh::sendSelfAdvertisement(int delay_millis, bool flood) {
   mesh::Packet* pkt = createSelfAdvert();
   if (pkt) {
     if (flood) {
@@ -1033,9 +979,9 @@ void SensorMesh::sendSelfAdvertisement(int delay_millis, bool flood) {
     } else {
       sendZeroHop(pkt, delay_millis);
     }
-  } else {
-    MESH_DEBUG_PRINTLN("ERROR: unable to create advertisement packet!");
+    return true;
   }
+  return false;
 }
 
 void SensorMesh::onTxPermissionChanged() {
@@ -1065,7 +1011,7 @@ void SensorMesh::setTxPower(int8_t power_dbm) {
 }
 
 void SensorMesh::formatStatsReply(char *reply) {
-  StatsFormatHelper::formatCoreStats(reply, board, *_ms, _err_flags, _mgr);
+  StatsFormatHelper::formatCoreStats(reply, board, _err_flags, _mgr);
 }
 
 void SensorMesh::formatRadioStatsReply(char *reply) {
@@ -1130,7 +1076,7 @@ void SensorMesh::loop() {
     // query other sensors -- target specific
     sensors.querySensors(0xFF, telemetry);  // allow all telemetry permissions
     float temperature = board.getMCUTemperature();
-    if (!isnan(temperature)) {   // Supported boards with built-in temperature sensor. ESP32-C3 may return NAN
+    if (settings::isFinite(temperature)) {
       telemetry.addTemperature(TELEM_CHANNEL_SELF, temperature);    // Built-in MCU Temperature
     }
 

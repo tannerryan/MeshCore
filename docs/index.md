@@ -5,11 +5,12 @@
 - [Atlavox M1 Bluetooth companion](atlavox_m1.md).
 - [ThinkNode M7 repeater with optional MQTT](thinknode_m7.md).
 
-## More options
+## Installation and support
 
 - [All roles, updates and recovery](installation.md).
-- [Build tools and tests](../CONTRIBUTING.md),
-  [firmware files and notices](../RELEASE.md), [security](../SECURITY.md).
+- [Build tools and tests](../CONTRIBUTING.md).
+- [Firmware files and notices](../RELEASE.md).
+- [Security and private reporting](../SECURITY.md).
 
 ## Configure and troubleshoot
 
@@ -26,5 +27,6 @@
 - [Companion protocol](companion_protocol.md) and
   [statistics frames](stats_binary_frames.md).
 - [KISS modem protocol](kiss_modem_protocol.md).
-- [Packet framing](packet_format.md) and [payloads and group data
-  types](payloads.md#group-data-types).
+- [Radio packets](packet_format.md) and [payload layouts](payloads.md).
+- [Group data types](payloads.md#group-data-types) and
+  [telemetry subscriptions](payloads.md#telemetry-subscriptions).

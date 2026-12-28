@@ -1,6 +1,7 @@
 #ifndef ED25519_H
 #define ED25519_H
 
+// Modified by MeshCore to extend the upstream API.
 // Nightcracker's Ed25519 -  https://github.com/orlp/ed25519
 
 #include <stddef.h>

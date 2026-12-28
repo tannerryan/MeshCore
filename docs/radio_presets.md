@@ -4,42 +4,45 @@
 (TX) off. A saved grant can resume at boot, even offline. Keep used radios
 isolated until permission is checked.
 
-Fresh radio roles use the USA/Canada Recommended MeshCore profile. This is a
-radio configuration, not a regional authorization to transmit. KISS modems
-still require the host to set their radio values and power.
-
 ## Choose a profile
 
-Match the first four values to your mesh. Before authorizing TX, choose an
-appropriate regional profile, antenna, power and duty cycle for your device
-and operating location. The firmware's duty-cycle setting alone does not
-establish compliance with local limits.
+These defaults apply to all roles except KISS. Match the first four values
+to your mesh. Check the antenna, power and duty cycle against local limits
+before transmitting. The firmware's duty cycle setting alone cannot
+establish compliance.
 
-| Setting | Fresh server, companion or terminal | Accepted by the firmware |
+| Setting | Factory default | Accepted by the firmware |
 | --- | --- | --- |
 | Frequency | 910.525 MHz | 150 to 960 MHz |
 | Bandwidth | 62.5 kHz | 62.5, 125, 250 or 500 kHz on either board |
 | Spreading factor | 7 | 5 to 12 |
 | Coding rate | 5 (4/5) | 5 to 8 |
-| TX power | 22 dBm | M1 from -9 to 22 dBm, M7 text and KISS from −17 to 22 dBm. M7 companion binary commands accept −9 to 22 dBm. |
+| TX power | 22 dBm | M1 from −9 to 22 dBm, M7 text and KISS from −17 to 22 dBm. M7 companion binary commands accept −9 to 22 dBm. |
 
-The M1 also accepts 7.8, 10.4, 15.6, 20.8, 31.25 and 41.7 kHz. These are
-requested settings, not measured RF output. Hardware limits may be lower.
-[KISS modems](kiss_modem_protocol.md#radio-and-transmission) need a profile
-and power set by the host before confirmation.
+The M1 also accepts 7.8, 10.4, 15.6, 20.8, 31.25 and 41.7 kHz. Power is a
+request in whole dBm. Actual output can be lower. The M7 observer never
+transmits. [KISS modems](kiss_modem_protocol.md#radio-and-transmission)
+require a host to set the profile and power.
 
-For frequencies below 400 MHz, SF5, SF6, power below 1 dBm or duty cycles
-above 50%, use the [USB commands](cli_commands.md#radio-and-routing) rather
-than Repeater Setup.
+For [Repeater Setup](https://config.meshcore.io/) imports, omit
+`guest.password` and set it separately over USB. Recheck `get path.hash.mode`
+after importing. The firmware accepts `62.5.0` for 62.5 kHz. Use
+[USB commands](cli_commands.md#radio-and-routing) for precise values,
+frequencies below 400 MHz, SF5, SF6, power below 1 dBm or duty cycles above 50%.
 
-The default long-term budget refill rate is 50%. Repeaters, rooms, sensors,
-companions and terminal chat accept and save `set dutycycle <percent>` from
-0.1 to 100. KISS hosts control airtime. The budget starts full, allows bursts
-and holds one hour of refill.
+## Airtime budget
+
+Repeaters, room servers, sensors, companions and terminal chat accept
+`set dutycycle <percent>` from 0.1 to 100. It saves and applies immediately.
+The default refill rate is 50%. KISS hosts control airtime.
+
+The budget starts full, allows bursts and holds one hour of refill.
 The scheduler requires at least half the estimated airtime of a maximum-size
 frame before attempting a send. After a send it waits for a reserve of 100 ms
-when needed. A slow radio profile may require more airtime than a very low
-budget can provide, leaving packets queued.
+when needed. Check the budget before deployment. At SF12, 62.5 kHz and CR5,
+the threshold is about 9.28 seconds. A 0.1% refill caps the budget at 3.6
+seconds. Even short packets then stay queued and can exhaust the packet
+pool shared with reception.
 
 ## Enable transmission
 
@@ -55,21 +58,24 @@ budget can provide, leaving packets queued.
 
 **If a permission save fails, keep the radio isolated.**
 
-1. For USB text, click **Console** on the
-   [flasher](https://flasher.meshcore.io/) or use a terminal at 115200 baud with
-   carriage return. Check `get radio`, `get tx` and `get lora.tx`.
-2. If needed, enter `set radio <MHz>,<kHz>,<SF>,<CR>` and `set tx <dBm>`.
-   Restart to apply text profile changes. Terminal chat needs a power cycle.
-   Check TX status again after any change.
-3. Check all five values again. Enter `lora tx confirm` locally. Expect
-   `OK - LoRa TX on` and verify `get lora.tx` returns `> on`. Confirmation sends
-   nothing by itself. Replies and forwarding can start immediately.
+1. Open **Console** in [MeshCore Flasher](https://flasher.meshcore.io/) for
+   USB text commands. A serial terminal at 115200 baud also works. For USB
+   companions, send the same commands in binary CLI frames.
+2. Check `get radio`, `get tx` and `get lora.tx`. These show the configured
+   profile, requested power and current TX permission. If TX is on, disable
+   it before changing settings.
+3. Use `set radio <MHz>,<kHz>,<SF>,<CR>` and `set tx <dBm>` as needed. Reboot
+   after a text profile change. Power changes apply without a reboot except
+   on terminal chat, which needs a power cycle for either change.
+4. Check all five values, forwarding and advert timers. Enter `lora tx confirm`
+   locally. Expect `OK - LoRa TX on` and check that `get lora.tx` returns
+   `> on`. The driver must have applied the profile for confirmation to work.
+   Confirmation sends no advert. Replies and forwarding can start immediately.
 
-Bluetooth, TCP and MQTT cannot authorize TX. Changing a profile value revokes
-permission. An identical save preserves it. A saved grant resumes only for the
-same identity, role and profile. Check scheduled adverts before confirming.
-See the
-[KISS permission replies](kiss_modem_protocol.md#radio-and-transmission).
+Only USB can authorize TX. Changing any of the five values revokes permission.
+An identical save preserves it. A saved grant requires the same identity, role
+and profile. When firmware recovers settings from a backup, TX stays off.
+See [KISS permission replies](kiss_modem_protocol.md#radio-and-transmission).
 
 ## Stop transmitting
 
@@ -86,7 +92,7 @@ isolated, repair storage and repeat the command. After a storage fault, verify
 
 ## Path width
 
-Fresh and reset companions, repeaters, rooms and sensors use two bytes per hop
+Fresh companions, repeaters, room servers and sensors use two bytes per hop
 for new floods, including flood adverts. All M1 terminal-originated floods
 use two bytes per hop, including Public messages, ACKs, responses and returned
 paths. Compatible updates keep saved choices. Check `get path.hash.mode` on a
@@ -95,32 +101,16 @@ server or through a companion client. Where supported, use
 after applying a preset or importing settings.
 
 Longer prefixes reduce collisions but expose more of the public key. The
-configured server flood limit is 64 hops. Encoded paths hold at most 63 hops
+default server flood limit is 64 hops. Encoded paths hold at most 63 hops
 at one byte per hop, 32 at two or 21 at three. Each extra byte per hop uses
 frame space and adds airtime. Older peers without multibyte support can drop
 these packets. Forwarders keep the incoming width. Stored direct paths,
 [payload addresses](packet_format.md) and host-supplied KISS frames retain
 their own encoding.
 
-## More defaults
-
-| Setting | Fresh value |
-| --- | --- |
-| Automatic adverts | Repeaters: 240-minute local and 23-hour flood timers. Companions, rooms, sensors and the observer: off. |
-| Server and companion routing | Two-byte flood paths (mode 1), multiple ACKs off |
-| Delays | RX 0, flood factor 0.5, direct factor 0.3 for repeaters and 0.2 for rooms, sensors and companions |
-| Reception | CAD off and interference threshold 0. AGC reset every 4 seconds on M1 mesh roles, off on M7 mesh roles, and every 32 seconds on both KISS modems. |
-| RX gain | Boosted on both boards, including KISS and the receive-only observer. |
-| Repeater | Minimal loop detection and power saving off. Home region is the wildcard and default scope is unset. |
-| Flood limits | 64 hops overall on repeaters, rooms and sensors. Repeaters and rooms also limit unscoped floods to 64 and adverts to 8. |
-| Server and sensor location | GPS off, coordinates 0, 0, adverts omit position. Use `set advert.loc prefs` or `share` only when intended. |
-| Access | Admin, guest, read-only and Ethernet passwords unset, owner information empty |
-| Factory names | Server, sensor, observer and terminal names use a role label and eight public-key hex digits. Companions use eight public-key hex digits. Saved names take precedence. |
-
-See [server commands and timers](cli_commands.md),
-[companion defaults](companion_cli.md) and [MQTT defaults](mqtt_observer.md).
-No advert is sent immediately at boot or TX confirmation. Repeater timers
-start after local TX authorization.
+See [server settings and timers](cli_commands.md),
+[companion controls](companion_cli.md) and [MQTT settings](mqtt_observer.md)
+for role-specific defaults.
 
 ## What a reset removes
 

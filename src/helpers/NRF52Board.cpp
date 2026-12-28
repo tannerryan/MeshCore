@@ -404,29 +404,32 @@ bool NRF52Board::getBootloaderVersion(char* out, size_t max_len) {
 }
 
 bool NRF52Board::startOTAUpdate(const char *id, char reply[]) {
-  // Choose the SoftDevice connection resources before initializing Bluefruit.
-  Bluefruit.configPrphBandwidth(BANDWIDTH_MAX);
-  Bluefruit.configPrphConn(92, BLE_GAP_EVENT_LENGTH_MIN, 16, 16);
-
-  if (!Bluefruit.begin(1, 0)) return false;
-
-  Bluefruit.setTxPower(4);
-  Bluefruit.setName(ota_name);
-
-  Bluefruit.Periph.setConnectCallback(connect_callback);
-  Bluefruit.Periph.setDisconnectCallback(disconnect_callback);
-
-  bledfu.begin();
-
-  Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
-  Bluefruit.Advertising.addTxPower();
-  Bluefruit.Advertising.addName();
+  // The SoftDevice and service outlive each advertising window.
+  static bool started = false;
+  static bool ready = false;
+  if (!started) {
+    Bluefruit.configPrphBandwidth(BANDWIDTH_MAX);
+    Bluefruit.configPrphConn(92, BLE_GAP_EVENT_LENGTH_MIN, 16, 16);
+    if (!Bluefruit.begin(1, 0)) return false;
+    started = true;
+    Bluefruit.setName(ota_name);
+    Bluefruit.Periph.setConnectCallback(connect_callback);
+    Bluefruit.Periph.setDisconnectCallback(disconnect_callback);
+  }
+  if (!ready) {
+    Bluefruit.Advertising.clearData();
+    if (!Bluefruit.setTxPower(4) ||
+        !Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE) ||
+        !Bluefruit.Advertising.addTxPower() || !Bluefruit.Advertising.addName() ||
+        bledfu.begin() != ERROR_NONE) return false;
+    Bluefruit.Advertising.restartOnDisconnect(false);
+    Bluefruit.Advertising.setInterval(32, 244);
+    Bluefruit.Advertising.setFastTimeout(30);
+    ready = true;
+  }
 
   // A local command opens a limited window for connecting to DFU.
-  Bluefruit.Advertising.restartOnDisconnect(false);
-  Bluefruit.Advertising.setInterval(32, 244); // in unit of 0.625 ms
-  Bluefruit.Advertising.setFastTimeout(30);   // number of seconds in fast mode
-  Bluefruit.Advertising.start(120);
+  if (Bluefruit.connected() || !Bluefruit.Advertising.start(120)) return false;
 
   uint8_t mac_addr[6];
   memset(mac_addr, 0, sizeof(mac_addr));

@@ -1,0 +1,84 @@
+--- a/Wire_nRF52.cpp
++++ b/Wire_nRF52.cpp
+@@ -147,4 +147,28 @@
+ }
+
++// MeshCore modified the master waits on 2026-12-27.
++// Allow clock stretching and scheduling delays across the entire transaction.
++static bool waitForEvent(NRF_TWIM_Type* bus, volatile uint32_t& event,
++                         TickType_t start, bool allowError = true)
++{
++  while (!event && !(allowError && bus->EVENTS_ERROR)) {
++    if (xTaskGetTickCount() - start < pdMS_TO_TICKS(50)) continue;
++
++    // A held line can also prevent STOPPED. Bound the abort before disabling DMA.
++    bus->TASKS_RESUME = 1;
++    bus->TASKS_STOP = 1;
++    const TickType_t abortStart = xTaskGetTickCount();
++    while (!bus->EVENTS_STOPPED && xTaskGetTickCount() - abortStart < pdMS_TO_TICKS(2)) {}
++    bus->ENABLE = TWIM_ENABLE_ENABLE_Disabled;
++    bus->EVENTS_RXSTARTED = bus->EVENTS_LASTRX = 0;
++    bus->EVENTS_TXSTARTED = bus->EVENTS_LASTTX = 0;
++    bus->EVENTS_STOPPED = bus->EVENTS_SUSPENDED = bus->EVENTS_ERROR = 0;
++    bus->ERRORSRC = bus->ERRORSRC;
++    bus->ENABLE = TWIM_ENABLE_ENABLE_Enabled;
++    return false;
++  }
++  return true;
++}
++
+ uint8_t TwoWire::requestFrom(uint8_t address, size_t quantity, bool stopBit)
+ {
+@@ -164,8 +188,9 @@
+   _p_twim->TASKS_STARTRX = 0x1UL;
+
+-  while(!_p_twim->EVENTS_RXSTARTED && !_p_twim->EVENTS_ERROR);
++  const TickType_t start = xTaskGetTickCount();
++  if (!waitForEvent(_p_twim, _p_twim->EVENTS_RXSTARTED, start)) return 0;
+   _p_twim->EVENTS_RXSTARTED = 0x0UL;
+
+-  while(!_p_twim->EVENTS_LASTRX && !_p_twim->EVENTS_ERROR);
++  if (!waitForEvent(_p_twim, _p_twim->EVENTS_LASTRX, start)) return 0;
+   _p_twim->EVENTS_LASTRX = 0x0UL;
+
+@@ -173,5 +198,5 @@
+   {
+     _p_twim->TASKS_STOP = 0x1UL;
+-    while(!_p_twim->EVENTS_STOPPED);
++    if (!waitForEvent(_p_twim, _p_twim->EVENTS_STOPPED, start, false)) return 0;
+     _p_twim->EVENTS_STOPPED = 0x0UL;
+   }
+@@ -179,5 +204,5 @@
+   {
+     _p_twim->TASKS_SUSPEND = 0x1UL;
+-    while(!_p_twim->EVENTS_SUSPENDED);
++    if (!waitForEvent(_p_twim, _p_twim->EVENTS_SUSPENDED, start, false)) return 0;
+     _p_twim->EVENTS_SUSPENDED = 0x0UL;
+   }
+@@ -228,9 +253,10 @@
+   _p_twim->TASKS_STARTTX = 0x1UL;
+
+-  while(!_p_twim->EVENTS_TXSTARTED && !_p_twim->EVENTS_ERROR);
++  const TickType_t start = xTaskGetTickCount();
++  if (!waitForEvent(_p_twim, _p_twim->EVENTS_TXSTARTED, start)) return 4;
+   _p_twim->EVENTS_TXSTARTED = 0x0UL;
+
+   if (txBuffer.available()) {
+-    while(!_p_twim->EVENTS_LASTTX && !_p_twim->EVENTS_ERROR);
++    if (!waitForEvent(_p_twim, _p_twim->EVENTS_LASTTX, start)) return 4;
+   }
+   _p_twim->EVENTS_LASTTX = 0x0UL;
+@@ -239,5 +265,5 @@
+   {
+     _p_twim->TASKS_STOP = 0x1UL;
+-    while(!_p_twim->EVENTS_STOPPED);
++    if (!waitForEvent(_p_twim, _p_twim->EVENTS_STOPPED, start, false)) return 4;
+     _p_twim->EVENTS_STOPPED = 0x0UL;
+   }
+@@ -245,5 +271,5 @@
+   {
+     _p_twim->TASKS_SUSPEND = 0x1UL;
+-    while(!_p_twim->EVENTS_SUSPENDED);
++    if (!waitForEvent(_p_twim, _p_twim->EVENTS_SUSPENDED, start, false)) return 4;
+     _p_twim->EVENTS_SUSPENDED = 0x0UL;
+   }

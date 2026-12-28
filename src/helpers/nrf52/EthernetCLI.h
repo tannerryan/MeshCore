@@ -34,6 +34,7 @@ std::atomic<uint32_t> ethernetAddress{0};
 std::atomic<uint32_t> ethernetSession{0};
 QueueHandle_t ethernetCommands;
 QueueHandle_t ethernetReplies;
+TaskHandle_t ethernetWorker;
 uint32_t ethernetReplySession;
 char ethernetAdminPassword[16];
 uint32_t ethernetPasswordGeneration;
@@ -57,6 +58,7 @@ void ethernet_enable(bool on) {
   ++ethernetPasswordGeneration;
   ethernetSession.store(0);
   taskEXIT_CRITICAL();
+  if (on && ethernetWorker) xTaskNotifyGive(ethernetWorker);
 }
 
 /// Handle local console queries and persist listener changes for the selected role.
@@ -118,7 +120,10 @@ void ethernet_task(void*) {
         if (client) client.stop();
         if (listening) closeEthernetPort(ETHERNET_TCP_PORT);
         listening = false;
-        vTaskDelay(pdMS_TO_TICKS(25));
+        const uint32_t elapsed = millis() - lastCheck;
+        if (elapsed < EthernetCheckIntervalMs) {
+          ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(EthernetCheckIntervalMs - elapsed));
+        }
         continue;
       }
       listening = true;
@@ -190,7 +195,7 @@ void ethernet_start_task(const char* password, const char* role) {
   ethernetCommands = xQueueCreate(2, sizeof(EthernetMessage));
   ethernetReplies = xQueueCreate(2, sizeof(EthernetMessage));
   if (ethernetCommands && ethernetReplies &&
-      xTaskCreate(ethernet_task, "eth_cli", 1024, nullptr, 1, nullptr) == pdPASS) return;
+      xTaskCreate(ethernet_task, "eth_cli", 1024, nullptr, 1, &ethernetWorker) == pdPASS) return;
 
   if (ethernetCommands) vQueueDelete(ethernetCommands);
   if (ethernetReplies) vQueueDelete(ethernetReplies);

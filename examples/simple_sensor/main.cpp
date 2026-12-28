@@ -29,17 +29,8 @@ protected:
   /// Write one battery summary for the requested age range if the result fits.
   int querySeriesData(uint32_t start_secs_ago, uint32_t end_secs_ago, MinMaxAvg dest[], int max_num) override {
     if (max_num <= 0) return 0;
-    battery_data.calcMinMaxAvg(_ms->getMillis(), start_secs_ago, end_secs_ago, &dest[0], TELEM_CHANNEL_SELF, LPP_VOLTAGE);
-    return 1;
-  }
-
-  /// Handle the example magic command and leave other commands to the common CLI.
-  bool handleCustomCommand(uint32_t sender_timestamp, char* command, char* reply) override {
-    if (strcmp(command, "magic") == 0) {
-      strcpy(reply, "**Magic now done**");
-      return true;
-    }
-    return false;
+    return battery_data.calcMinMaxAvg(_ms->getMillis(), start_secs_ago, end_secs_ago,
+                                      &dest[0], TELEM_CHANNEL_SELF, LPP_VOLTAGE) ? 1 : 0;
   }
 };
 

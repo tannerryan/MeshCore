@@ -1,5 +1,6 @@
 #include "ObserverConfig.h"
 #include "../SettingsValidation.h"
+#include "../UTF8Helpers.h"
 
 #include <Arduino.h>
 #include <Preferences.h>
@@ -99,13 +100,19 @@ const PlaintextPreset* findPlaintextPreset(const char* name) {
   return nullptr;
 }
 
-/// Allow only topic-safe alphanumeric, underscore and hyphen characters.
-bool topicPart(const char* text) {
+/// Region identifiers allow letters, digits, underscores and hyphens.
+bool regionCode(const char* text) {
   for (; *text; ++text) {
     const unsigned char c = *text;
     if (!isalnum(c) && c != '_' && c != '-') return false;
   }
   return true;
+}
+
+/// MQTT publish topics and tokens may contain punctuation but no wildcards.
+bool topicText(const char* text) {
+  const size_t length = strlen(text);
+  return !strpbrk(text, "+#") && mesh::validUtf8PrefixLength(text, length) == length;
 }
 
 /// Recognize MQTT or WebSocket URIs without TLS.
@@ -153,7 +160,7 @@ bool assign(char (&dest)[N], const char* value) {
 
 /// Validate and uppercase a bounded region identifier.
 bool setRegion(char (&dest)[13], const char* value) {
-  if (!topicPart(value) || !assign(dest, value)) return false;
+  if (!regionCode(value) || !assign(dest, value)) return false;
   for (char* p = dest; *p; ++p) *p = toupper(static_cast<unsigned char>(*p));
   return true;
 }
@@ -263,12 +270,35 @@ bool endpoint(const BrokerConfig& config, BrokerEndpoint& result) {
   return false;
 }
 
+static bool standardRegion(const char* code) {
+  if (strlen(code) != 3 || strcmp(code, "XXX") == 0) return false;
+  for (; *code; ++code) {
+    if (!((*code >= 'A' && *code <= 'Z') || (*code >= '0' && *code <= '9'))) return false;
+  }
+  return true;
+}
+
+const char* effectiveRegion(const Config& config, size_t slot) {
+  const auto& broker = config.brokers[slot];
+  const char* pattern = config.options.slots[slot].topic;
+  if (pattern[0]) {
+    if (!strstr(pattern, "{iata}")) return "";
+    return standardRegion(broker.region) ? broker.region : config.region;
+  }
+  if (!strcmp(broker.preset, "meshrank")) return "";
+  if (standardRegion(broker.region)) return broker.region;
+  return standardRegion(config.region) ? config.region : "";
+}
+
 bool invalidatesCaptures(const Config& current, const Config& next, size_t slot) {
   const auto& a = current.options.slots[slot];
   const auto& b = next.options.slots[slot];
-  return memcmp(&current.brokers[slot], &next.brokers[slot], sizeof(BrokerConfig)) ||
+  const auto& oldSlot = current.brokers[slot];
+  const auto& newSlot = next.brokers[slot];
+  return memcmp(&oldSlot, &newSlot, offsetof(BrokerConfig, region)) ||
+         oldSlot.filter != newSlot.filter || oldSlot.raw != newSlot.raw || oldSlot.tx != newSlot.tx ||
          strcmp(a.topic, b.topic) || a.rxDisabled != b.rxDisabled || a.packetsDisabled != b.packetsDisabled ||
-         (!next.brokers[slot].region[0] && strcmp(current.region, next.region)) ||
+         strcmp(effectiveRegion(current, slot), effectiveRegion(next, slot)) ||
          strcmp(current.owner, next.owner) || strcmp(current.email, next.email) ||
          strcmp(current.options.origin, next.options.origin);
 }
@@ -292,30 +322,21 @@ bool expandTopic(const char* pattern, const char* region, const char* device, co
   size_t used = 0;
   topic[0] = 0;
   for (const char* p = pattern; *p;) {
-    if (*p == '+' || *p == '#' || *p == '}') {
-      topic[0] = 0;
-      return false;
-    }
     const char* value = p;
     size_t length = 1;
+    size_t consumed = 1;  // Unrecognized markers are literal text.
     if (*p == '{') {
-      size_t i = 0;
-      for (; i < sizeof(markers) / sizeof(*markers); ++i) {
+      for (size_t i = 0; i < sizeof(markers) / sizeof(*markers); ++i) {
         const size_t width = strlen(markers[i]);
         if (strncmp(p, markers[i], width) == 0) {
           value = values[i];
           length = strlen(value);
-          p += width;
+          consumed = width;
           break;
         }
       }
-      if (i == sizeof(markers) / sizeof(*markers)) {
-        topic[0] = 0;
-        return false;
-      }
-    } else {
-      ++p;
     }
+    p += consumed;
     if (length >= sizeof(topic) - used) {
       topic[0] = 0;
       return false;
@@ -324,7 +345,8 @@ bool expandTopic(const char* pattern, const char* region, const char* device, co
     used += length;
   }
   topic[used] = 0;
-  return used != 0;
+  if (!topicText(topic)) topic[0] = 0;
+  return topic[0] != 0;
 }
 
 /// Validate every stored field and selected broker before using the NVS record.
@@ -333,8 +355,8 @@ static bool valid(const Config& config) {
       !terminated(config.wifiSsid) || !terminated(config.wifiPassword) ||
       !settings::validWifiPassword(config.wifiPassword) ||
       !terminated(config.owner) || !terminated(config.email) || !terminated(config.ntp) ||
-      !topicPart(config.region) || !config.ntp[0] || !terminated(config.options.origin) ||
-      config.options.neighbors > NeighborsOff || config.options.statusMinutes > 60 ||
+      !regionCode(config.region) || !config.ntp[0] || !terminated(config.options.origin) ||
+      config.options.neighbors > NeighborsOff || config.options.statusMinutes > 60 || config.statusDisabled > 1 ||
       (config.options.neighborHours && (config.options.neighborHours < 12 || config.options.neighborHours > 336))) return false;
   for (size_t i = 0; i < BrokerCount; ++i) {
     const auto& broker = config.brokers[i];
@@ -342,22 +364,22 @@ static bool valid(const Config& config) {
     if (!terminated(broker.preset) || !terminated(broker.uri) || !terminated(broker.audience) ||
         !terminated(broker.username) || !terminated(broker.password) || !terminated(broker.token) ||
         !terminated(broker.region) || broker.raw > 1 || broker.tx > TxAdvert ||
-        !topicPart(broker.region) || !topicPart(broker.token) || !terminated(options.topic) ||
+        !regionCode(broker.region) || !topicText(broker.token) || !terminated(options.topic) ||
         options.neighbors > NeighborsOff || options.rxDisabled > 1 || options.packetsDisabled > 1) return false;
     if (!broker.preset[0] || strcmp(broker.preset, "none") == 0) continue;
     BrokerEndpoint target;
     if (!endpoint(broker, target)) return false;
-    if (target.passwordAuth && ((!target.publicKeyUsername && !broker.username[0]) || !broker.password[0])) return false;
+    if (target.passwordAuth && ((!target.publicKeyUsername && !broker.username[0]) ||
+                                (strcmp(broker.preset, "custom") != 0 && !broker.password[0]))) return false;
     if (target.meshRank) {
       if (!broker.token[0] || broker.raw) return false;
-    } else if (!(broker.region[0] || config.region[0]) &&
-               (!options.topic[0] || strstr(options.topic, "{iata}"))) {
+    } else if (!options.topic[0] && !effectiveRegion(config, i)[0]) {
       return false;
     }
     if (options.topic[0]) {
       constexpr char key[] = "0000000000000000000000000000000000000000000000000000000000000000";
       char topic[TopicSize];
-      const char* region = broker.region[0] ? broker.region : config.region;
+      const char* region = effectiveRegion(config, i);
       if (strcmp(broker.preset, "custom") != 0 ||
           !expandTopic(options.topic, region, key, broker.token, "neighbors", topic)) return false;
     }
@@ -397,6 +419,12 @@ bool configure(Config& config, const char* setting, const char* value) {
   if (strcmp(setting, "mqtt.iata") == 0) return setRegion(config.region, value);
   if (strcmp(setting, "mqtt.origin") == 0) return assign(config.options.origin, value);
   if (strcmp(setting, "mqtt.neighbors") == 0) return neighborMode(config.options.neighbors, value);
+  if (strcmp(setting, "mqtt.status") == 0) {
+    uint8_t enabled;
+    if (!boolean(enabled, value)) return false;
+    config.statusDisabled = !enabled;
+    return true;
+  }
   if (strcmp(setting, "mqtt.interval") == 0) {
     const unsigned interval = parseInterval(value, 1, 60);
     if (interval) config.options.statusMinutes = interval;
@@ -463,7 +491,7 @@ bool configure(Config& config, const char* setting, const char* value) {
   }
   if (strcmp(field, "username") == 0) return assign(broker.username, value);
   if (strcmp(field, "password") == 0) return assign(broker.password, value);
-  if (strcmp(field, "token") == 0) return topicPart(value) && assign(broker.token, value);
+  if (strcmp(field, "token") == 0) return topicText(value) && assign(broker.token, value);
   if (strcmp(field, "iata") == 0) return setRegion(broker.region, value);
   if (strcmp(field, "filter") == 0) return setFilter(broker.filter, value);
   if (strcmp(field, "topic") == 0) return strcmp(broker.preset, "custom") == 0 && assign(options.topic, value);

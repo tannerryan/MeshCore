@@ -1,27 +1,27 @@
 # Set up a ThinkNode M7 repeater
 
-Open [MeshCore Flasher](https://flasher.meshcore.io/) and choose **Custom
-Firmware**. Build `ThinkNode_M7_repeater` using the
-[local build instructions](../CONTRIBUTING.md#prepare-the-build-tools).
-For a clean install, use its `-merged.bin` with **Erase device** on. For a
-[verified compatible update](installation.md#m7-application-update), use its
-application `.bin` with **Erase device** off. Erasure removes identity,
-settings and credentials. These builds have no supported identity backup
-command. Stop if you must keep an identity and cannot verify update
-compatibility.
+[Build `ThinkNode_M7_repeater`](../CONTRIBUTING.md#prepare-the-build-tools)
+and [verify the files](../RELEASE.md#check-the-files). Choose the image from
+`out/ThinkNode_M7_repeater/`.
+
+- For a clean install, use `-merged.bin` with **Erase device** on. Erasure
+  removes identity, settings and credentials. There is no identity backup
+  command.
+- For a [compatible update](installation.md#m7-application-update), use the
+  application `.bin` with **Erase device** off. Stop if you need the existing
+  identity and cannot verify compatibility. Saved transmission permission
+  can resume at startup.
 
 ## Flash the repeater
 
 1. Attach a matching antenna to **LoRa** and the wireless antenna to
    **WLAN/BT** before power. Connect a data cable to **USB-5V (Console)**.
-2. Select the correct image in **Custom Firmware** and recheck **Erase device**
-   for the chosen installation path. Click **Flash!**, select the M7 port and
-   wait for **Flashing complete!**.
+2. In [MeshCore Flasher](https://flasher.meshcore.io/), choose **Custom
+   Firmware**. Select the image and recheck **Erase device**. Click **Flash!**,
+   select the M7 port and wait for **Flashing complete!**.
 3. Click **Close**, then open **Console** on the application port.
 
-## Check role and TX first
-
-Run these read-only commands before setup.
+## Check the role and LoRa transmission (TX)
 
 ```text
 get role
@@ -37,100 +37,83 @@ lora tx off
 get lora.tx
 ```
 
-Stop if Off cannot be saved. Keep the radio isolated until storage works.
+If disabling TX fails, [isolate the radio](radio_presets.md#stop-transmitting).
+
 ## Configure the repeater
 
-Fresh repeaters use the USA/Canada Recommended radio profile and request
-22 dBm. Forwarding is on, with a 240-minute local advert timer and a 23-hour
-flood advert timer after TX authorization. Saved settings may differ. Set a
-public name if the current one does not suit you.
+A fresh repeater requests 22 dBm and forwards traffic once TX is authorized.
+The local advert interval is 240 minutes and the flood interval is 23 hours.
+Check the [factory radio profile](radio_presets.md#choose-a-profile) against
+your mesh. Saved settings may differ.
 
-```text
-set name <public-name>
-```
-
-For optional remote administration, set a unique administrator password of at
-most 15 bytes. Keep it private.
+To change the public name, enter `set name <public-name>`. For optional
+remote administration, set a unique password of up to 15 bytes over USB.
 
 ```text
 password <password>
 ```
 
-Public owner contact information is optional and visible to others. Add it
-only if intended.
+Use `set owner.info <public-contact>` only for details you want to share.
 
-```text
-set owner.info <public-contact>
-```
-
-Check the current profile and requested power. If the profile differs from
-your mesh, set it and reboot to apply. Change power only if needed.
+Read the saved profile and requested power.
 
 ```text
 get radio
 get tx
 ```
+
+If the profile differs from your mesh, set it and reboot. Reconnect to
+**Console** after restart.
 
 ```text
 set radio <MHz>,<kHz>,<SF>,<CR>
 reboot
 ```
 
+Change the requested power only if needed.
+
 ```text
 set tx <dBm>
 ```
 
-After any required restart, reconnect to **Console**. Check the mesh clock
-before authorizing TX.
-
-```text
-clock
-```
-
-If it is behind, advance it with a current Unix time and check again. The
-clock cannot be set backward.
+Run `clock`. If the mesh clock is behind, advance it with the current Unix
+time and check again. The `time` command cannot set the clock backward.
 
 ```text
 time <epoch-seconds>
 clock
 ```
 
-Check the applied profile, requested power, path mode, advert timers and TX
-state. A profile change revokes an old TX grant.
+## Authorize transmission
+
+Check the saved settings before confirming. A change to the profile or
+requested power revokes the previous grant.
 
 ```text
-get role
 get radio
 get tx
+get dutycycle
+get repeat
 get path.hash.mode
 get advert.interval
 get flood.advert.interval
 get lora.tx
 ```
 
-Pause here. Verify the role, antenna, settings and
-[local limits](radio_presets.md). Expect `> off` for TX. Confirm locally only
-when the profile and power are correct.
+Check the antenna, profile, power, duty cycle and
+[local limits](radio_presets.md).
+Confirm only if the settings are correct and TX reads `> off`.
 
 ```text
 lora tx confirm
 get lora.tx
 ```
 
-Expect `OK - LoRa TX on` and `> on`. Confirmation sends no advert. If you
-want to announce the repeater once after verifying On, enter `advert` in
-**Console**.
-
-## Optional Repeater Setup
-
-[Repeater Setup](https://config.meshcore.io/) can send `62.5.0` for 62.5 kHz,
-which this firmware accepts. For a precise radio value, use the USB command.
-Remove `guest.password` from imported JSON or set it explicitly over USB. An
-import can change path width, so recheck `get path.hash.mode` afterward. See
-[other tool limits](radio_presets.md#choose-a-profile).
+Expect `OK - LoRa TX on` and `> on`. Confirmation sends no advert. To announce
+the repeater once, enter `advert` in **Console**.
 
 ## Optional MQTT
 
-MQTT starts off. The same firmware can report without changing repeater radio
-settings. Follow the [MQTT reporting guide](mqtt_observer.md) and check what
-each report discloses before enabling a slot.
+MQTT starts off. Follow the [MQTT reporting guide](mqtt_observer.md) to
+choose a broker, review what reports disclose and enable a slot. Keep the
+repeater's radio settings.

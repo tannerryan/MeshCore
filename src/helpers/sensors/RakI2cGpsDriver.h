@@ -12,7 +12,6 @@ class RakI2cGpsDriver : public GpsDriver {
     uint8_t _powerPin = 0;
     bool _detected = false;
     bool _started = false;
-    bool _pvtSeen = false;   // a NAV-PVT has been received since boot
 
     /// Probe one power pin and configure UBX output if the module responds.
     bool probeRak12500(uint8_t powerPin) {
@@ -39,6 +38,8 @@ class RakI2cGpsDriver : public GpsDriver {
             _gnss.enableGNSS(true, SFE_UBLOX_GNSS_ID_QZSS);
             _gnss.setMeasurementRate(1000);
             _gnss.saveConfigSelective(VAL_CFG_SUBSEC_IOPORT);
+            // Permit a second I2C check within the eight-millisecond PVT request.
+            _gnss.setI2CpollingWait(2);
             _powerPin = powerPin;
             return true;
         }
@@ -103,14 +104,8 @@ public:
 
     /// Check the fix flag only after receiving a NAV-PVT record.
     bool hasFix() {
-        if (!_started) return false;
-        // The library allocates its NAV-PVT record without clearing it: until the first reply has
-        // arrived, the fix flag and every other field are whatever was on the heap.
-        if (!_pvtSeen) {
-            if (!_gnss.getPVT(8)) return false;
-            _pvtSeen = true;
-        }
-        return _gnss.getGnssFixOk(8);
+        // The library can return its cached flag after an unsuccessful refresh.
+        return _started && _gnss.getPVT(8) && _gnss.getGnssFixOk(8);
     }
     /// Convert receiver latitude to signed microdegrees.
     long getLatitude() { return _gnss.getLatitude(2) / 10; }

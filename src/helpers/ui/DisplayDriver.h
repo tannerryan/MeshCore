@@ -28,20 +28,10 @@ public:
 
   /// Return whether the display panel is powered for drawing.
   virtual bool isOn() = 0;
-  /// Return whether this display uses an e-ink refresh policy.
-  virtual bool isEink() { return false; }
-  /// Request a full refresh on displays that support partial updates.
-  virtual void forceFullRefresh() {}
-  /// Register a callback used while waiting for a panel refresh.
-  virtual void setBusyHook(void (*hook)()) {}
   /// Power on the display.
   virtual void turnOn() = 0;
-  /// Power on with a partial-refresh hint when supported.
-  virtual void turnOn(int max_partial) { turnOn(); }
   /// Power off the display.
   virtual void turnOff() = 0;
-  /// Power off and optionally blank the panel when supported.
-  virtual void turnOff(bool blank) { turnOff(); }
   /// Clear the active frame or panel.
   virtual void clear() = 0;
   /// Begin drawing a frame with the selected background color.

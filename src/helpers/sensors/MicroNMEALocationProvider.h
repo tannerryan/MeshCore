@@ -41,18 +41,18 @@ class MicroNMEALocationProvider : public LocationProvider {
     MicroNMEA nmea;
     mesh::RTCClock* _clock;
     NmeaGpsDriver* _driver;
-    unsigned long next_check = 0;
+    uint64_t next_check = 0;
     long time_valid = 0;
-    unsigned long _last_time_sync = 0;
+    uint64_t _last_time_sync = 0;
     uint32_t _gpsPeriodSeconds = 0;
     uint32_t _firstFixTimeoutSeconds = GPS_FIRST_FIX_TIMEOUT_MS / 1000UL;
-    unsigned long _nextAcquisition = 0;
-    unsigned long _acquisitionStarted = 0;
-    unsigned long _firstFixInWindow = 0;
+    uint64_t _nextAcquisition = 0;
+    uint64_t _acquisitionStarted = 0;
+    uint64_t _firstFixInWindow = 0;
     bool _goodFixInWindow = false;   // a fix that lets the GPS sleep (3D, or fix mode unknown)
     bool _acquiringPeriodically = false;
     bool _hadFixAtAcquisitionStart = false;
-    unsigned long _onceDeadline = 0;
+    uint64_t _onceDeadline = 0;
     static const unsigned long TIME_SYNC_INTERVAL = 1800000;
 
     uint32_t _uart_bytes = 0;
@@ -60,12 +60,12 @@ class MicroNMEALocationProvider : public LocationProvider {
     uint32_t _nmea_checksum_bad = 0;
     uint32_t _begin_calls = 0;
     uint32_t _stop_calls = 0;
-    unsigned long _last_uart_ms = 0;
-    unsigned long _last_nmea_ms = 0;
+    uint64_t _last_uart_ms = 0;
+    uint64_t _last_nmea_ms = 0;
     bool _uart_seen = false;
     bool _nmea_seen = false;
     uint8_t _gsa_fix_mode = 0;      // fix mode from the last GSA: 1 = none, 2 = 2D, 3 = 3D
-    unsigned long _gsa_ms = 0;
+    uint64_t _gsa_ms = 0;
 
     /// Recognize a GSA sentence regardless of the talker prefix.
     static bool isGsa(const char* id) {
@@ -78,24 +78,25 @@ class MicroNMEALocationProvider : public LocationProvider {
         if (s != NULL) s = strchr(s + 1, ',');
         if (s != NULL && s[1] >= '1' && s[1] <= '3') {
             _gsa_fix_mode = s[1] - '0';
-            _gsa_ms = millis();
+            _gsa_ms = arduinoUptimeMillis();
         }
     }
     /// Return the latest GSA mode, or zero if missing or older than two seconds.
     uint8_t currentFixMode() const {
-        return (_gsa_fix_mode != 0 && (uint32_t)(millis() - _gsa_ms) <= 2000) ? _gsa_fix_mode : 0;
+        return (_gsa_fix_mode != 0 && (arduinoUptimeMillis() - _gsa_ms) <= 2000) ? _gsa_fix_mode : 0;
     }
 #ifdef GPS_GUARD
     GpsGuard _guard;
 #endif
 
     /// Compute elapsed milliseconds across a timer rollover.
-    static uint32_t ageMs(unsigned long timestamp) {
-        return (uint32_t)(millis() - timestamp);
+    static uint32_t ageMs(uint64_t timestamp) {
+        const auto age = arduinoUptimeMillis() - timestamp;
+        return age > UINT32_MAX ? UINT32_MAX : age;
     }
 
     /// Write the elapsed milliseconds or "never" for an unseen event.
-    static void formatAge(char* out, size_t out_size, bool seen, unsigned long timestamp) {
+    static void formatAge(char* out, size_t out_size, bool seen, uint64_t timestamp) {
         if (!seen) {
             snprintf(out, out_size, "never");
         } else {
@@ -111,7 +112,7 @@ class MicroNMEALocationProvider : public LocationProvider {
         _driver->reset();
         _acquiringPeriodically = true;
         _hadFixAtAcquisitionStart = _lastFix.valid;
-        _acquisitionStarted = millis();
+        _acquisitionStarted = arduinoUptimeMillis();
         _firstFixInWindow = 0;
         _goodFixInWindow = false;
     }
@@ -123,7 +124,7 @@ class MicroNMEALocationProvider : public LocationProvider {
         nmea.clear();      // the parser keeps the last time as valid otherwise
         time_valid = 0;
         _acquiringPeriodically = false;
-        _nextAcquisition = millis() + _gpsPeriodSeconds * 1000UL;
+        _nextAcquisition = arduinoUptimeMillis() + _gpsPeriodSeconds * 1000ULL;
     }
 
     /// Accept a coherent fix, retaining a recent 3D position over a newer 2D fix.
@@ -137,7 +138,7 @@ class MicroNMEALocationProvider : public LocationProvider {
         const uint8_t mode = currentFixMode();
         // a 2D fix is valid but less precise: keep a recent 3D fix instead
         if (mode == 2 && _lastFix.valid && _lastFix.fixMode == 3 &&
-            (uint32_t)(millis() - _lastFix.acquiredAt) < GPS_3D_FIX_PREFERRED_MS) return true;
+            (arduinoUptimeMillis() - _lastFix.acquiredAt) < GPS_3D_FIX_PREFERRED_MS) return true;
 
         LastFix fix;
         fix.latitude = nmea.getLatitude();
@@ -148,7 +149,7 @@ class MicroNMEALocationProvider : public LocationProvider {
         }
         fix.satellites = nmea.getNumSatellites();
         fix.timestamp = getTimestamp();
-        fix.acquiredAt = millis();
+        fix.acquiredAt = arduinoUptimeMillis();
         fix.fixMode = mode;
         fix.valid = true;
         _lastFix = fix;
@@ -157,21 +158,22 @@ class MicroNMEALocationProvider : public LocationProvider {
 
     /// Use consecutive valid samples to synchronize the clock when requested and permitted.
     void updateTime() {
-        if (!isValid() || (millis() - _last_nmea_ms) > 2000) time_valid = 0;   // no stale time
+        const uint64_t now = arduinoUptimeMillis();
+        if (!isValid() || (now - _last_nmea_ms) > 2000) time_valid = 0;   // no stale time
 
-        if ((long)(millis() - next_check) <= 0) return;
-        next_check = millis() + 1000;
+        if (now <= next_check) return;
+        next_check = now + 1000;
 
         if (!_time_sync_needed && _clock != nullptr &&
-            (millis() - _last_time_sync) > TIME_SYNC_INTERVAL) {
+            (now - _last_time_sync) > TIME_SYNC_INTERVAL) {
             _time_sync_needed = true;
         }
         if (_time_sync_needed && time_valid > 2 && _clock != nullptr && currentEpoch() != 0 && timeSyncAllowed()) {
             _clock->advanceTo(getTimestamp());
             _time_sync_needed = false;
-            _last_time_sync = millis();
+            _last_time_sync = now;
         }
-        if (isValid()) time_valid++;
+        if (isValid() && time_valid < 4) time_valid++;
     }
 
     /// Check whether the current search has allowed time for a pending clock update.
@@ -206,7 +208,7 @@ public:
         const bool wasActive = _driver->isActive();
         _driver->begin();
         if (!wasActive) {
-            _acquisitionStarted = millis();
+            _acquisitionStarted = arduinoUptimeMillis();
             _firstFixInWindow = 0;
             _goodFixInWindow = false;
         }
@@ -215,7 +217,7 @@ public:
             time_valid = 0;
             _acquiringPeriodically = true;
             _hadFixAtAcquisitionStart = _lastFix.valid;
-            _acquisitionStarted = millis();
+            _acquisitionStarted = arduinoUptimeMillis();
             _firstFixInWindow = 0;
             _goodFixInWindow = false;
         }
@@ -259,7 +261,7 @@ public:
     /// Set the delay in seconds and make the next periodic search due immediately.
     void setGpsPeriod(uint32_t seconds) override {
         _gpsPeriodSeconds = seconds;
-        _nextAcquisition = millis();
+        _nextAcquisition = arduinoUptimeMillis();
         _acquiringPeriodically = false;
     }
 
@@ -280,17 +282,17 @@ public:
 
     /// Return seconds since the current or last search began.
     uint32_t getAcquisitionAge() const override {
-        return (uint32_t)(millis() - _acquisitionStarted) / 1000UL;
+        return (arduinoUptimeMillis() - _acquisitionStarted) / 1000UL;
     }
 
     /// Bring the next search forward or temporarily enable an idle receiver.
     bool startOnce() override {
         if (_gpsOn) { // already on, acquire now
-            _nextAcquisition = millis();
+            _nextAcquisition = arduinoUptimeMillis();
             return true;
         }
         setGpsOn(true);
-        _onceDeadline = millis() + GPS_PERIODIC_ACQUISITION_TIMEOUT_MS;
+        _onceDeadline = arduinoUptimeMillis() + GPS_PERIODIC_ACQUISITION_TIMEOUT_MS;
         return true;
     }
 
@@ -341,7 +343,7 @@ public:
         if (_clock == nullptr || !isValid() || time_valid < 3 || currentEpoch() == 0) return false;
         _clock->setCurrentTime(getTimestamp());
         _time_sync_needed = false;
-        _last_time_sync = millis();
+        _last_time_sync = arduinoUptimeMillis();
         return true;
     }
     /// Return the saved satellite count or the live count before the first saved fix.
@@ -371,8 +373,8 @@ public:
     /// Parse incoming sentences until one matches the prefix or the millisecond timeout expires.
     bool waitFor(const char* prefix, uint32_t timeout_ms) override {
         const size_t prefixLength = strlen(prefix);
-        const uint32_t deadline = millis() + timeout_ms;
-        while ((int32_t)(millis() - deadline) < 0) {
+        const uint64_t deadline = arduinoUptimeMillis() + timeout_ms;
+        while (arduinoUptimeMillis() < deadline) {
             if (_driver->available() > 0) {
                 const char c = (char)_driver->read();
 #ifdef GPS_NMEA_DEBUG
@@ -393,10 +395,10 @@ public:
         if (_driver->pollGpsSwitch()) _gpsOn = true;
 
         if (_onceDeadline != 0) {
-            if (_goodFixInWindow && (long)(_onceDeadline - (millis() + GPS_FIX_SETTLE_MS)) > 0) {
-                _onceDeadline = millis() + GPS_FIX_SETTLE_MS;
+            if (_goodFixInWindow && _onceDeadline > arduinoUptimeMillis() + GPS_FIX_SETTLE_MS) {
+                _onceDeadline = arduinoUptimeMillis() + GPS_FIX_SETTLE_MS;
             }
-            if ((long)(millis() - _onceDeadline) >= 0) {
+            if (arduinoUptimeMillis() >= _onceDeadline) {
                 if (_driver->isActive()) {
                     setGpsOn(false);
                 } else { // do not stop twice
@@ -408,14 +410,15 @@ public:
         }
 
         if (_gpsOn && _gpsPeriodSeconds > 0 && !_acquiringPeriodically &&
-            (long)(millis() - _nextAcquisition) >= 0) {
+            arduinoUptimeMillis() >= _nextAcquisition) {
             startPeriodicAcquisition();
         }
+        if (!_driver->isActive()) return;
 
         while (_driver->available() > 0) {
             const char c = (char)_driver->read();
             _uart_bytes++;
-            _last_uart_ms = millis();
+            _last_uart_ms = arduinoUptimeMillis();
             _uart_seen = true;
 #ifdef GPS_NMEA_DEBUG
             Serial.print(c);
@@ -425,7 +428,7 @@ public:
             if ((c == '\0' || c == '\r' || c == '\n') && nmea.getSentence()[0] != '\0') {
                 if (MicroNMEA::testChecksum(nmea.getSentence())) {
                     _nmea_checksum_ok++;
-                    _last_nmea_ms = millis();
+                    _last_nmea_ms = arduinoUptimeMillis();
                     _nmea_seen = true;
 
                     const char* messageId = nmea.getMessageID();
@@ -440,7 +443,7 @@ public:
                         (strcmp(messageId, "GGA") == 0 || strcmp(messageId, "RMC") == 0)) {
                         if (!saveFix()) continue;  // incoherent snapshot
                         if (_firstFixInWindow == 0) {
-                            _firstFixInWindow = millis();
+                            _firstFixInWindow = arduinoUptimeMillis();
                             fixStatsFix((uint32_t)(_firstFixInWindow - _acquisitionStarted));
                         }
                         // after a 2D fix the GPS stays on (up to the acquisition timeout)
@@ -454,8 +457,9 @@ public:
                             // timeout below still bounds it.
                             if (timeSyncSettled() &&
                                 (nmea.getNumSatellites() >= GPS_MIN_SATS_FOR_FIX ||
-                                 (uint32_t)(millis() - _firstFixInWindow) >= GPS_FIX_SETTLE_MS)) {
+                                 (arduinoUptimeMillis() - _firstFixInWindow) >= GPS_FIX_SETTLE_MS)) {
                                 finishPeriodicAcquisition();
+                                return;
                             }
                         }
                     }
@@ -469,8 +473,9 @@ public:
         if (_acquiringPeriodically) {
             const uint32_t limit = _hadFixAtAcquisitionStart ? GPS_PERIODIC_ACQUISITION_TIMEOUT_MS
                                                             : _firstFixTimeoutSeconds * 1000UL;
-            if (limit > 0 && (uint32_t)(millis() - _acquisitionStarted) >= limit) {
+            if (limit > 0 && (arduinoUptimeMillis() - _acquisitionStarted) >= limit) {
                 finishPeriodicAcquisition();
+                return;
             }
         }
 

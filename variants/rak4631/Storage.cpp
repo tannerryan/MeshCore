@@ -122,7 +122,7 @@ struct Volume {
 
 Volume primary(0xED000, 0x7000, FlashPages::Main);  ///< Main settings and identity volume.
 Volume extra(0xC8000, 0x25000, FlashPages::Secondary);  ///< Secondary volume for companion contacts.
-Volume spare(0xB8000, 0x10000, FlashPages::Backup);  ///< Recovery volume for terminal data.
+Volume terminal(0xB8000, 0x10000, FlashPages::Terminal);  ///< Terminal contact snapshots.
 uint8_t identityKey[PUB_KEY_SIZE];
 bool identityVerified;
 }
@@ -144,20 +144,16 @@ bool mountSecondary(Adafruit_LittleFS& fs) {
   return extra.mount(fs, true);
 }
 
-bool mountSpare(Adafruit_LittleFS& fs, bool create) {
-  return spare.mount(fs, create);
-}
-
-bool spareEmpty() {
-  return spare.empty();
+bool mountTerminal(Adafruit_LittleFS& fs) {
+  return terminal.mount(fs, !hasList(true));
 }
 
 bool reset(Adafruit_LittleFS& fs, Adafruit_LittleFS* contacts, bool rebuild) {
   {
     Lock lock;
     identityVerified = false;
-    uint32_t flags = pages.flags() | FlashPages::Provision | FlashPages::Main |
-                     FlashPages::IgnoreTerminal;
+    // The terminal volume is formatted on its next mount, even after a power cut.
+    uint32_t flags = pages.flags() | FlashPages::Provision | FlashPages::Main | FlashPages::Terminal;
     flags &= ~FlashPages::TerminalList;
     if (contacts) {
       flags |= FlashPages::Secondary;
@@ -190,15 +186,6 @@ bool identityReady(const uint8_t* key) {
   return true;
 }
 const uint8_t* verifiedKey() { return identityVerified ? identityKey : nullptr; }
-bool useBackup() {
-  Lock lock;
-  return !(pages.flags() & FlashPages::IgnoreTerminal);
-}
-bool enableBackup() {
-  Lock lock;
-  return pages.setFlags(pages.flags() & ~FlashPages::IgnoreTerminal);
-}
-
 [[noreturn]] void storageError() {
   while (!Serial) delay(250);
   Serial.println("Storage recovery failed. TX off. Back up flash before erasing.");

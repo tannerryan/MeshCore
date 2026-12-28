@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Mesh.h"
+#include <helpers/MonotonicMillis.h>
 #include <stddef.h>
 #include <stdio.h>
 
@@ -19,7 +20,7 @@ public:
         long altitude = 0;
         long satellites = 0;
         long timestamp = 0;
-        unsigned long acquiredAt = 0;   // millis() when the fix was stored
+        uint64_t acquiredAt = 0;   // Monotonic milliseconds since boot.
         uint8_t fixMode = 0;            // from GSA: 2 = 2D, 3 = 3D, 0 = unknown
     };
 
@@ -112,7 +113,7 @@ public:
     /// Return seconds since the last saved fix, or UINT32_MAX before the first.
     virtual uint32_t getLastFixAge() const {
         const LastFix f = getLastFix();
-        return f.valid ? (uint32_t)(millis() - f.acquiredAt) / 1000UL : UINT32_MAX;
+        return f.valid ? (arduinoUptimeMillis() - f.acquiredAt) / 1000 : UINT32_MAX;
     }
     /// Report whether the provider exposes a hardware switch.
     virtual bool hasHardwareEnableState() const { return false; }

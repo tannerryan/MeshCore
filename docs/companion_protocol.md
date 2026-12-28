@@ -7,11 +7,6 @@ Frames hold up to 176 bytes including the opcode at offset zero. Parentheses
 give byte counts. Use UTF-8, Unix seconds and little-endian integers except in
 CayenneLPP.
 
-A contact export reply uses one opcode byte and up to 175 advert bytes. A
-larger cached advert cannot be exported in this frame and returns error 2.
-Contact synchronization records remain separate frames within the same
-176-byte limit.
-
 ## Bluetooth
 
 1. Pair with the radio and discover the UART service.
@@ -33,8 +28,10 @@ a queued reply even when the frame fits the negotiated MTU.
 ## USB and TCP framing
 
 Use USB at 115200 baud or TCP port 5000 after [USB opt-in](companion_cli.md) on
-a trusted isolated network. USB discards the entire declared payload above 176
-bytes. Prefix each frame with direction (1) and length (2). The client sends
+a trusted isolated network. For lengths above 176 bytes, USB discards the
+declared payload and TCP closes the connection.
+
+Prefix each frame with direction (1) and length (2). The client sends
 `0x3C` and the radio sends `0x3E`. Length excludes these three bytes. Buffer
 partial reads and split joined frames.
 
@@ -73,7 +70,7 @@ Serialize ambiguous requests. Restart the session after disconnect.
 | 36, 40 | Signed latitude and longitude in millionths of a degree (4 each) |
 | 44, 45 | Multiple ACKs and location policy |
 | 46 | Telemetry modes, two bits each for base, location and environment from low to high |
-| 47 | Contact mode (1). Bit 0 clear by default. See `0x26`. |
+| 47 | Contact mode (1). Bit 0 starts clear. See `0x26`. |
 | 48, 52 | Frequency in kHz and bandwidth in Hz (4 each) |
 | 56, 57 | Spreading factor and coding rate |
 | 58 onward | Device name |
@@ -85,55 +82,85 @@ Serialize ambiguous requests. Restart the session after disconnect.
 | `0x04` | Optional last modification time (4) | `0x02` and total count (4), contact records `0x03`, then `0x04` |
 | `0x05` | None | `0x09` and device time (4) |
 | `0x06` | Current or later time (4) | OK |
+| `0x07` | Omit the argument or send 0 for a local advert. Send 1 for a flood using the saved default scope. | OK |
 | `0x08` | Advertised name (1 or more bytes, truncated to 31) | OK |
 | `0x09` | Key (32), type (1), flags (1), encoded path length (1), path (64), name (32), advert time (4), optional lat/lon (4 each) and optional modification time (4) | OK |
 | `0x0B` | Frequency in kHz (4), bandwidth in Hz (4), SF (1), CR (1), optional repeat flag (1) | OK |
 | `0x0C` | Signed power in dBm (1) | OK |
-| `0x0D`, `0x0F` | Contact public key (32) | OK. Resets path or removes the contact, respectively. |
+| `0x0D`, `0x0F` | Contact public key (32) | OK. The radio resets the path or removes the contact, respectively. |
 | `0x0E` | Signed latitude and longitude in millionths of a degree (4 each). An optional four-byte altitude field is ignored. | OK |
 | `0x11` | Empty for self, or a contact public key (32) | `0x0B` and up to 175 advert bytes, or error 2 if unavailable or too large |
 | `0x14` | None | `0x0C`, battery in mV (2), used and total storage in KiB (4 each) |
-| `0x15` | RX delay (4) and airtime factor (4), both scaled by 1000. Ranges 0–20 and 0–999 respectively. | OK |
+| `0x15` | Unsigned RX delay base (4) and airtime factor (4) in thousandths. Encoded ranges are 0 to 20000 and 0 to 999000, initially 0 and 1000. | OK |
 | `0x1F` | Channel index (1) | `0x12`, index (1), name (32), secret (16) |
 | `0x20` | Index (1), name (32), secret (16) | OK |
 | `0x25` | PIN (4), zero or 100000 to 999999 | OK. Reboot before pairing with a changed PIN. |
 | `0x26` | Contact mode (1), then optional telemetry modes (1), advert location policy (1) and extra ACKs (1). Extra ACKs accept `0` or `1`. Omit trailing settings to leave them unchanged. | OK |
-| `0x28`, `0x29` | Empty to list custom variables, or `key:value` to set one | Custom variable list or OK |
+| `0x28`, `0x29` | Empty to list [custom variables](companion_cli.md#radio-and-gps), or `key:value` to set one | `0x15` and comma-separated `key:value` pairs, or OK |
 | `0x2B` | None | `0x17` and both `0x15` values (4 bytes each), rounded to the nearest thousandth |
-| `0x36` | Mode (1) and optional key (16). Mode 0 sets or clears the override, mode 1 forces unscoped sends. | OK |
+| `0x32` | Contact key (32), [request subtype and data](payloads.md#requests-and-responses) without a timestamp | `0x06`, route (1), tag (4), timeout in ms (4) |
+| `0x36` | Mode (1) and optional key (16). Mode 0 sets the override or clears it if the key is absent or all zeros. Mode 1 forces unscoped sends. | OK |
 | `0x38` | Statistics subtype (1) | [Statistics frame](stats_binary_frames.md) |
 | `0x3A` | Auto-add mask (1), optional hop limit (1) | OK |
 | `0x3B` | None | `0x19`, mask (1), hop limit (1) |
+| `0x3C` | None | `0x1A` and pairs of lower and upper repeat frequencies in kHz (4 each) |
 | `0x3D` | Reserved zero (1), path hash mode (1) | OK. Use 0, 1 or 2 for one, two or three bytes per hop. |
-| `0x3F`, `0x40` | A scope name padded to 31 bytes plus key (16) to save. An opcode alone clears (`0x3F`) or reads (`0x40`) the default. | OK or default scope |
+| `0x3F` | Default scope name (1 to 30 bytes padded with zeros to 31) and key (16). Omit both to clear. | OK |
+| `0x40` | None | `0x1C` followed by the name and key, or just `0x1C` if unset. |
+
+Companion preferences save immediately and survive restart. The `0x36`
+override affects contact and channel floods until changed or restarted.
+It starts clear, with no default scope. For `0x15`, divide the encoded
+airtime factor by 1000. The refill percentage is `100 / (1 + factor)`.
 
 Profile changes revoke [TX permission](radio_presets.md#enable-transmission). OK
 means the settings were saved. The radio can finish applying them after a
 pending packet. Check `get storage` for `radio applied`. Immediate driver
 rejection returns error 4 and leaves TX off. The binary power command
 accepts −9 through 22 dBm on both boards. Repeat defaults off and requires
-433000, 869495 or 918000 kHz. Omitting its flag clears the repeat preference.
+433000, 869495 or 918000 kHz when enabling it with `0x0B`. Use zero for off
+and a nonzero byte for on. Omitting the flag clears the repeat preference.
+A text `set radio` command leaves the preference unchanged.
 
-Coordinate values start at zero. Latitude is limited to ±90000000 and
-longitude to ±180000000. For `0x26`, telemetry values for each field are
-0 for deny, 1 for contacts with the corresponding flag, and 2 for all. The
-location policy starts at 0 (omit) and 1 shares current coordinates in
+Coordinates start at zero. Latitude is limited to ±90000000 and longitude
+to ±180000000. A GPS fix can replace coordinates set with `0x0E`. Saving
+preferences also saves the current coordinates.
+
+For each `0x26` telemetry field, use 0 to deny access (default), 1 for
+contacts with the corresponding flag or 2 for everyone. Replies require
+base permission. GPS telemetry also requires GPS on.
+The location policy starts at 0 (omit). Set it to 1 to share coordinates in
 adverts and exported self contact cards. The local self-information response
 includes current coordinates. Contact flags use bit 0 for favorites and bits
 1 through 3 to permit base, location and environment telemetry respectively.
+Bit 4 permits remote CLI commands from that contact. TX authorization
+still requires local USB.
 
-Mode `0` means Auto Add All (default). Mode `1` with mask `0` means Off. Mask
-bits 1 to 4 select chat, repeater, room and sensor respectively. Bit 0 permits
-overwriting the oldest non-favorite. The hop limit applies in both modes. Zero
-means unlimited (default), 1 means direct and values 2 to 64 allow up to the
-value minus one hops. Both setters save immediately. `0x33` followed by ASCII
-`reset` erases companion storage and restarts the device.
+Contact mode uses bit 0. Mode `0` means Auto Add All (default). Mode `1`
+with mask `0` means Off. The mask starts at zero. Bits 1 to 4 select chat,
+repeater, room and sensor respectively. Bit 0 permits overwriting the oldest
+non-favorite. The [hop limit](companion_cli.md#auto-add-contacts) applies
+in both modes. Values above 64 are capped at 64. Omitting the limit
+preserves it.
 
-Contact edits return OK when applied in RAM. Check `get storage` for
+Sending `0x33` followed by ASCII `reset` erases companion storage and
+restarts the device.
+
+For `0x32`, wait for `0x8C`, a reserved byte, the matching tag (4) and the
+response. Sending another request replaces the pending one.
+
+M1 caches adverts up to 166 bytes. M7 can cache larger adverts, but `0x11`
+returns error 2 if the advert exceeds 175 bytes.
+
+Temporary peers used for anonymous requests do not appear in contact sync.
+Use a nonzero contact type with `0x09` to save a peer in an ordinary slot.
+Omitted coordinates default to zero on a new contact and remain unchanged on
+updates. Contact edits return OK when applied in RAM. Check `get storage` for
 `contacts saved` before restarting. A deletion during sync can reduce the number
 of records sent. Read through the end frame. Incremental sync includes the
-cursor second. Merge by full public key and retain the end cursor even when
-records repeat. Last-heard times update in RAM and ride with the next scheduled
+cursor second. A cursor ahead of the device clock triggers a full sync.
+Merge by full public key and retain the end cursor even when records repeat.
+Last-heard times update in RAM and ride with the next scheduled
 contact save. They never schedule a save alone.
 
 ## Console commands
@@ -142,7 +169,7 @@ Send `0x42` and at least two bytes of [command text](companion_cli.md) without a
 terminator. The reply begins with `0x1D` followed by text. An optional
 two-character tag followed by a vertical bar is echoed in the reply.
 
-**If both off saves fail, an old permission may return after restart.**
+**If disabling TX fails, an old grant may return after restart.**
 [Check the text reply](radio_presets.md#stop-transmitting).
 
 On USB companions, check `get radio`, `get tx` and `get lora.tx` before
@@ -179,10 +206,14 @@ with participants.
 | `0x03` | Zero (1), channel index (1), timestamp (4), text | OK |
 | `0x3E` | Channel index (1), encoded path length (1), path, [application type](payloads.md#group-data-types) (2), data | OK |
 
-Direct sends accept [text types](payloads.md#direct-text) 0, 1 and 3. The `0x06`
-reply gives route (1, zero direct or one flood), expected ACK (4) and suggested
-timeout in milliseconds (4). Match a later `0x82` notification by ACK (4),
-followed by round-trip milliseconds (4). CLI messages expect no ACK.
+Direct sends accept [text types](payloads.md#direct-text) 0, 1 and 3. Limit
+text to 1 to 160 bytes, or 158 bytes for plain text with an attempt above 3.
+The `0x06` reply gives the route (1, zero for direct or one for flood),
+expected ACK (4) and suggested timeout in milliseconds (4). Match a later
+`0x82` notification by ACK (4), followed by round-trip milliseconds (4).
+For CLI messages the radio supplies the timestamp and expects no ACK.
+Limit plain room posts to 1 through 151 bytes of complete UTF-8 text.
+The companion rejects longer posts to known rooms before transmission.
 
 Channel text includes the name and `: ` separator on air. The combined limit is
 160 bytes. Excess text is truncated. A successful command alone cannot establish

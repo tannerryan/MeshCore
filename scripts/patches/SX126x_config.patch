@@ -1,0 +1,13 @@
+--- a/SX126x_config.cpp
++++ b/SX126x_config.cpp
+@@ -840,6 +840,10 @@
+   // wait for calibration completion
+   this->mod->hal->delay(5);
++  const TickType_t busyStart = xTaskGetTickCount();
+   while(this->mod->hal->digitalRead(this->mod->getGpio())) {
+     this->mod->hal->yield();
++    if(xTaskGetTickCount() - busyStart >= pdMS_TO_TICKS(100)) {
++      return(RADIOLIB_ERR_SPI_CMD_TIMEOUT);
++    }
+   }
+

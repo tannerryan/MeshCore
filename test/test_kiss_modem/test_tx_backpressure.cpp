@@ -1,10 +1,6 @@
 #include <gtest/gtest.h>
 
-#include <atomic>
 #include <cstddef>
-#include <condition_variable>
-#include <future>
-#include <mutex>
 #include <queue>
 #include <vector>
 
@@ -22,7 +18,6 @@ class BlockingStream : public Stream {
 public:
   /// Queue input bytes for a simulated host transport.
   void pushRx(const std::vector<uint8_t>& bytes) {
-    std::lock_guard<std::mutex> lock(_mutex);
     for (uint8_t b : bytes) {
       _rx.push(b);
     }
@@ -30,48 +25,34 @@ public:
 
   /// Enable or disable simulated output backpressure.
   void setBlockWrites(bool blocked) {
-    {
-      std::lock_guard<std::mutex> lock(_mutex);
-      _block_writes = blocked;
-    }
-    _cv.notify_all();
-  }
-
-  /// Report whether simulated output is blocked.
-  bool isWriteBlocked() const {
-    return _entered_block.load();
+    _block_writes = blocked;
   }
 
   /// Return the count of accepted output writes.
   size_t writesCount() const {
-    std::lock_guard<std::mutex> lock(_mutex);
     return _writes.size();
   }
 
   /// Copy the bytes accepted by simulated output.
   std::vector<uint8_t> writesSnapshot() const {
-    std::lock_guard<std::mutex> lock(_mutex);
     return _writes;
   }
 
   /// Return writable capacity of the simulated output stream.
   int availableForWrite() override {
-    std::lock_guard<std::mutex> lock(_mutex);
     return _block_writes ? 0 : TEST_TX_AVAILABLE_BYTES;
   }
 
   /// Limit bytes accepted by each simulated write.
   void setMaxWriteChunk(size_t chunk) {
-    std::lock_guard<std::mutex> lock(_mutex);
     _max_write_chunk = chunk;
   }
 
   /// Write bytes to the simulated output stream.
   size_t write(const uint8_t* buffer, size_t size) override {
-    std::unique_lock<std::mutex> lock(_mutex);
-    while (_block_writes) {
-      _entered_block.store(true);
-      _cv.wait(lock);
+    if (_block_writes) {
+      ADD_FAILURE() << "Write attempted with no available output capacity";
+      return 0;
     }
     const size_t chunk = (size < _max_write_chunk) ? size : _max_write_chunk;
     for (size_t i = 0; i < chunk; i++) {
@@ -87,13 +68,11 @@ public:
 
   /// Return unread bytes from the simulated input stream.
   int available() override {
-    std::lock_guard<std::mutex> lock(_mutex);
     return static_cast<int>(_rx.size());
   }
 
   /// Read one byte from the simulated input stream.
   int read() override {
-    std::lock_guard<std::mutex> lock(_mutex);
     if (_rx.empty()) {
       return -1;
     }
@@ -103,12 +82,9 @@ public:
   }
 
 private:
-  mutable std::mutex _mutex;
-  std::condition_variable _cv;
   std::queue<uint8_t> _rx;
   std::vector<uint8_t> _writes;
   bool _block_writes = false;
-  std::atomic<bool> _entered_block = false;
   size_t _max_write_chunk = TEST_DEFAULT_MAX_WRITE_CHUNK;
 };
 
@@ -217,16 +193,9 @@ TEST_F(KissModemFixture, PingResponseShouldNotStallLoopUnderTxBackpressure) {
   serial.setBlockWrites(true);
   serial.pushRx({KISS_FEND, KISS_CMD_SETHARDWARE, HW_CMD_PING, KISS_FEND});
 
-  auto future = std::async(std::launch::async, [this]() {
-    modem.loop();
-  });
-
-  auto status = future.wait_for(std::chrono::milliseconds(100));
-  EXPECT_EQ(status, std::future_status::ready) << "KissModem::loop blocked in serial write under TX backpressure";
-  EXPECT_FALSE(serial.isWriteBlocked()) << "KissModem entered blocking write path";
-
+  modem.loop();
+  EXPECT_EQ(serial.writesCount(), 0U);
   serial.setBlockWrites(false);
-  future.wait();
   modem.loop();
   EXPECT_GT(serial.writesCount(), 0U) << "KissModem did not flush queued response after backpressure cleared";
 }

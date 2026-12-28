@@ -2,9 +2,19 @@
 
 #define ESP32
 #include "../../src/helpers/IdentityStore.cpp"
+namespace file_snapshot {
+[[noreturn]] void storageError() { std::abort(); }
+}
+#include "../../src/helpers/ClientACL.cpp"
+#include "../../src/helpers/TransportKeyStore.cpp"
+#include "../../src/helpers/RegionMap.cpp"
 #undef ESP32
 
-// Only identity serialization is required to exercise filesystem faults here.
+/// Mark rederived secrets so the fixture can distinguish them from stored bytes.
+void mesh::LocalIdentity::calcSharedSecret(uint8_t* dest, const uint8_t* peer) const {
+  memset(dest, peer[0], PUB_KEY_SIZE);
+}
+
 /// Initialize a synthetic public identity.
 mesh::Identity::Identity() : pub_key{} {}
 /// Initialize a synthetic key pair.
@@ -170,6 +180,73 @@ TEST(IdentityStore, FailedFirstSaveCannotStartWithATemporaryIdentity) {
     return fresh;
   }));
   EXPECT_FALSE(store.load("_main", id));
+}
+
+TEST(ClientACL, ReloadDerivesSecretsAndCompactionClearsVacatedSlot) {
+  fs::FS fs;
+  ClientACL acl;
+  mesh::LocalIdentity local;
+  for (uint8_t i = 1; i <= MAX_CLIENTS; ++i) {
+    mesh::Identity peer;
+    peer.pub_key[0] = i;
+    auto* c = acl.putClient(peer, i == 2 ? PERM_ACL_ADMIN : PERM_ACL_READ_ONLY);
+    ASSERT_NE(c, nullptr);
+    c->extra.room.sync_since = 100 + i;
+  }
+  ASSERT_TRUE(acl.save(&fs));
+  EXPECT_EQ(fs.files.at("/s_contacts").size(), MAX_CLIENTS * 104U);
+  ClientACL restored;
+  restored.load(&fs, local);
+  ASSERT_EQ(restored.getNumClients(), MAX_CLIENTS);
+  auto* tail = restored.getClientByIdx(MAX_CLIENTS - 1);
+  EXPECT_EQ(tail->shared_secret[0], MAX_CLIENTS);
+  EXPECT_EQ(tail->extra.room.sync_since, 100 + MAX_CLIENTS);
+  tail->last_activity = 1;
+  uint8_t removed = 1;
+  ASSERT_TRUE(restored.applyPermissions(local, &removed, 1, PERM_ACL_GUEST));
+  EXPECT_EQ(restored.getClientByIdx(0)->id.pub_key[0], 2);
+  EXPECT_EQ(restored.getNumClients(), MAX_CLIENTS - 1);
+  EXPECT_EQ(tail->last_activity, 0U);
+  EXPECT_EQ(tail->permissions, 0);
+
+  mesh::Packet packet;
+  packet.header = ROUTE_TYPE_DIRECT;
+  uint8_t reply[MAX_PACKET_PAYLOAD] = {42};
+  EXPECT_EQ(restored.writeAccessList(reply, packet, true), 11);
+  EXPECT_EQ(reply[0], 42);
+  EXPECT_EQ(reply[4], 2);
+  EXPECT_EQ(reply[10], PERM_ACL_ADMIN);
+  EXPECT_EQ(restored.writeAccessList(reply, packet, false), 4 + 22 * 7);
+  packet.header = ROUTE_TYPE_TRANSPORT_FLOOD;
+  for (uint8_t width = 1; width <= 3; ++width) {
+    const uint8_t hops = width == 1 ? 63 : 64 / width;
+    packet.setPathHashSizeAndCount(width, hops);
+    EXPECT_EQ(restored.writeAccessList(reply, packet, false), 4 + 13 * 7);
+  }
+}
+
+TEST(RegionMap, DiscoveryTimestampAndHierarchyCommitTogether) {
+  fs::FS fs;
+  TransportKeyStore keys;
+  RegionMap regions(keys);
+  auto* root = regions.putRegion("Alpha", 0);
+  ASSERT_NE(root, nullptr);
+  auto* child = regions.putRegion("Bravo", root->id);
+  ASSERT_NE(child, nullptr);
+  regions.setHomeRegion(child);
+  ASSERT_TRUE(regions.save(&fs, 100));
+  EXPECT_EQ(fs.files.at("/regions2").size(), 11 + 2 * 36U);
+  fs.fail_rename_to = "/regions2";
+  regions.clear();
+  EXPECT_FALSE(regions.save(&fs, 200));
+  EXPECT_EQ(regions.lastModified(), 100U);
+  RegionMap restored(keys);
+  ASSERT_TRUE(restored.load(&fs));
+  EXPECT_EQ(restored.lastModified(), 100U);
+  EXPECT_EQ(restored.getCount(), 2);
+  ASSERT_NE(restored.getHomeRegion(), nullptr);
+  EXPECT_STREQ(restored.getHomeRegion()->name, "Bravo");
+  EXPECT_EQ(restored.getHomeRegion()->parent, root->id);
 }
 
 /// Run identity persistence and recovery checks.

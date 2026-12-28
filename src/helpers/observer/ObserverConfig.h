@@ -58,6 +58,7 @@ struct Config {
   char owner[65];
   char email[65];
   char ntp[96];
+  uint8_t statusDisabled;
   BrokerConfig brokers[BrokerCount];
   Options options;
 };
@@ -87,6 +88,8 @@ bool save(const Config& config);
 bool eraseSavedConfig();
 /// Resolve a configured preset or URI. Returns false when it cannot be used.
 bool endpoint(const BrokerConfig& config, BrokerEndpoint& result);
+/// Resolve the region actually used in a slot's publication topics.
+const char* effectiveRegion(const Config& config, size_t slot);
 /// Validate and apply one local setting in memory. Accept a repeated value.
 bool configure(Config& config, const char* setting, const char* value);
 /** Discard queued frames for this slot when their destination or reporting context changes. */

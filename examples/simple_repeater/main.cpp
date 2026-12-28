@@ -177,13 +177,13 @@ void loop() {
 #if !defined(NRF52_PLATFORM)
   if (!firstSleepDelayElapsed) firstSleepDelayElapsed = millis() > FirstSleepMs;
 #endif
-  if (the_mesh.getNodePrefs()->powersaving_enabled && !the_mesh.hasPendingWork()) {
+  if (!the_mesh.getNodePrefs()->powersaving_enabled) return;
 #if defined(NRF52_PLATFORM)
-    board.sleep(0); // nrf ignores seconds param, sleeps whenever possible
+  if (!the_mesh.hasPendingWork()) board.sleep(0);
 #else
-    if (firstSleepDelayElapsed) {
-      board.sleep(30); // Sleep. Wake up after a while or when receiving a LoRa packet
-    }
-#endif
+  if (firstSleepDelayElapsed) {
+    const uint32_t sleepMs = the_mesh.idleSleepMillis();
+    if (sleepMs) board.sleepMillis(sleepMs);
   }
+#endif
 }

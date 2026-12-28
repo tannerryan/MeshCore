@@ -2,7 +2,6 @@
 
 #include <Arduino.h>
 #include <MeshCore.h>
-#include <helpers/KeyValueStore.h>
 
 #if defined(NRF52_PLATFORM)
 
@@ -76,9 +75,6 @@ public:
   virtual void sleep(uint32_t secs) override;
   /// Report whether the nRF52 detects USB VBUS.
   bool isExternalPowered() override;
-
-  /// Accept the common preferences hook without storing a board-specific reference.
-  void attachDynamicPrefs(KeyValueStore* prefs) { }
 
 #ifdef NRF52_POWER_MANAGEMENT
   /// Return the startup battery reading in millivolts, or zero before measurement.

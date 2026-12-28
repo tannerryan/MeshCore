@@ -1,7 +1,8 @@
 # Channel and contact QR codes
 
-Encode the link as a QR code for a compatible MeshCore client. URL-encode names
-and scope values.
+Encode a link as a QR code for a compatible MeshCore client. URL-encode names
+and scope values. [M1 terminal chat](terminal_chat_cli.md) uses a hex-encoded
+advert for contact cards.
 
 ## Share a channel
 

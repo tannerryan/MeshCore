@@ -1,4 +1,5 @@
 #include "DataStore.h"
+#include <helpers/AdvertDataHelpers.h>
 #include <helpers/ContactSnapshot.h>
 #include <helpers/LoRaStorage.h>
 
@@ -18,6 +19,12 @@ struct __attribute__((packed)) Record {
   uint8_t path[64];
   uint32_t modified;
   int32_t lat, lon;
+
+  /// Reject records that the live contact table cannot safely restore.
+  bool valid() const {
+    return !ContactInfo::isEmptyKey(key) && type != ADV_TYPE_NONE && epoch <= 1 &&
+           (pathLen == OUT_PATH_UNKNOWN || mesh::Packet::isValidPathLen(pathLen));
+  }
 
   /// Copy a contact into the packed journal record for a generation.
   void encode(const ContactInfo& c, uint8_t generation) {
@@ -105,6 +112,24 @@ bool verify(File& file, size_t bytes, uint32_t& crc) {
   }
   return healthy();
 }
+
+#ifdef NRF52_PLATFORM
+/// Validate every M1 checkpoint record before any contact is restored.
+bool checkpointContents(File& file) {
+  const size_t end = file.size() - 4;
+  uint8_t epoch = 0;
+  bool seen = false;
+  size_t count = 0;
+  while (file.position() < end) {
+    Record record;
+    if (++count > MAX_CONTACTS || !readItem(file, record) || !record.valid() ||
+        (seen && record.epoch != epoch)) return false;
+    epoch = record.epoch;
+    seen = true;
+  }
+  return file.position() == end && healthy();
+}
+#endif
 } // namespace
 
 int ContactJournal::find(const uint8_t* key) const {
@@ -123,7 +148,11 @@ void ContactJournal::mark(const uint8_t* key) {
 
 bool ContactJournal::load(FILESYSTEM* fs, DataStoreHost* host) {
   reset();
+#ifdef NRF52_PLATFORM
+  File base = contact_snapshot::open(fs, Checkpoint, checkpointContents);
+#else
   File base = contact_snapshot::open(fs, Checkpoint);
+#endif
   if (!base) return file_snapshot::missing(fs, Checkpoint) && file_snapshot::missing(fs, "/contacts3.bak");
   uint16_t slot = 0;
   size_t limit = base.size() - base.position(); // M1 has matching header and trailer sizes.
@@ -196,7 +225,11 @@ bool ContactJournal::save(FILESYSTEM* fs, DataStoreHost* host, bool (*filter)(co
       uint32_t actual = ~0U;
       return verify(file, slot * sizeof(Record), actual) && actual == crc;
     };
+#ifdef NRF52_PLATFORM
+    if (!contact_snapshot::save(fs, Checkpoint, write, valid, checkpointContents) || !healthy()) return false;
+#else
     if (!contact_snapshot::save(fs, Checkpoint, write, valid) || !healthy()) return false;
+#endif
     epoch = next;
     end = 0;
     file_snapshot::removeIfPresent(fs, journal(epoch ^ 1));

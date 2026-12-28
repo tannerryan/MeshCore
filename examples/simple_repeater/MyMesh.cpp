@@ -5,8 +5,6 @@
 #include <algorithm>
 #include <helpers/sensors/LPPDataHelpers.h>
 #include <helpers/UTF8Helpers.h>
-#include <helpers/BaseSerialInterface.h>
-
 
 #ifndef LORA_BW
   #define LORA_BW 250
@@ -69,8 +67,8 @@
 
 #define LAZY_CONTACTS_WRITE_DELAY    5000
 
-void MyMesh::putNeighbour(const mesh::Identity &id, uint32_t timestamp, float snr) {
-#if MAX_NEIGHBOURS // check if neighbours enabled
+void MyMesh::putNeighbour(const mesh::Identity &id, float snr) {
+#if MAX_NEIGHBOURS
   // find existing neighbour, else use least recently updated
   uint32_t oldest_timestamp = 0xFFFFFFFF;
   NeighbourInfo *neighbour = &neighbours[0];
@@ -87,7 +85,6 @@ void MyMesh::putNeighbour(const mesh::Identity &id, uint32_t timestamp, float sn
   }
 
   neighbour->id = id;
-  neighbour->advert_timestamp = timestamp;
   neighbour->heard_timestamp = getRTCClock()->getCurrentTime();
   neighbour->snr = (int8_t)(snr * 4);
 #endif
@@ -219,12 +216,11 @@ uint8_t MyMesh::handleAnonClockReq(const mesh::Identity& sender, uint32_t sender
   return 0;
 }
 
-
 /// Require complete telemetry threshold fields with at most four bytes per value.
 static bool validDeltaFields(const uint8_t* fields, size_t size) {
   size_t offset = 0;
   while (size - offset >= 2) {
-    const size_t width = LPPData::getDataSize(fields[offset + 1]);
+    const size_t width = LPPData::getDeltaSize(fields[offset + 1]);
     if (width > sizeof(uint32_t) || width > size - offset - 2) return false;
     offset += 2 + width;
   }
@@ -240,6 +236,7 @@ static float findTelemValue(const uint8_t* buf, uint8_t size, uint8_t channel, u
     uint8_t t = buf[i++];
     uint8_t sz = LPPData::getDataSize(t);
 
+    if (sz > size - i) break;
     if (ch == channel && t == type) {
       return LPPData::getFloat(&buf[i], sz, LPPData::getMultiplier(t), LPPData::isSigned(t));
     }
@@ -247,7 +244,6 @@ static float findTelemValue(const uint8_t* buf, uint8_t size, uint8_t channel, u
   }
   return def_value;   // not found
 }
-
 
 bool MyMesh::telemHasChanged(ClientInfo* c) {
   auto buf = telemetry.getBuffer();
@@ -258,10 +254,10 @@ bool MyMesh::telemHasChanged(ClientInfo* c) {
   while (i + 2 < c->extra.sensor.min_deltas_len) {
     uint8_t ch = c->extra.sensor.min_deltas[i];    // Get channel #
     uint8_t t = c->extra.sensor.min_deltas[i + 1];     // Get data type
-    uint8_t sz = LPPData::getDataSize(t);
+    uint8_t sz = LPPData::getDeltaSize(t);
 
-    float min_delta = LPPData::getFloat(&c->extra.sensor.min_deltas[i + 2], sz, LPPData::getMultiplier(t), LPPData::isSigned(t));
-    float pv = LPPData::getFloat(&c->extra.sensor.prev_telem[i + 2], sz, LPPData::getMultiplier(t), LPPData::isSigned(t));
+    float min_delta = LPPData::getFloat(&c->extra.sensor.min_deltas[i + 2], sz, LPPData::getDeltaMultiplier(t), LPPData::isSigned(t));
+    float pv = LPPData::getFloat(&c->extra.sensor.prev_telem[i + 2], sz, LPPData::getDeltaMultiplier(t), LPPData::isSigned(t));
 
     float v = findTelemValue(buf, size, ch, t, 0.0f);
     if (abs(v - pv) > min_delta) changed = true;   // Yes, has changed
@@ -274,13 +270,13 @@ bool MyMesh::telemHasChanged(ClientInfo* c) {
     while (i + 2 < c->extra.sensor.min_deltas_len) {
       uint8_t ch = c->extra.sensor.min_deltas[i];    // Get channel #
       uint8_t t = c->extra.sensor.min_deltas[i + 1];     // Get data type
-      uint8_t sz = LPPData::getDataSize(t);
+      uint8_t sz = LPPData::getDeltaSize(t);
 
       c->extra.sensor.prev_telem[i] = ch;
       c->extra.sensor.prev_telem[i + 1] = t;
 
       float v = findTelemValue(buf, size, ch, t, 0.0f);
-      LPPData::putFloat(&c->extra.sensor.prev_telem[i + 2], v, sz, LPPData::getMultiplier(t), LPPData::isSigned(t));
+      LPPData::putFloat(&c->extra.sensor.prev_telem[i + 2], v, sz, LPPData::getDeltaMultiplier(t), LPPData::isSigned(t));
 
       i += 2 + sz;  // skip
     }
@@ -288,7 +284,7 @@ bool MyMesh::telemHasChanged(ClientInfo* c) {
   return changed;
 }
 
-int MyMesh::handleRequest(ClientInfo *sender, uint32_t sender_timestamp, uint8_t *payload, size_t payload_len) {
+int MyMesh::handleRequest(const mesh::Packet& request, ClientInfo *sender, uint32_t sender_timestamp, uint8_t *payload, size_t payload_len) {
   memcpy(reply_data, &sender_timestamp, 4); // reflect sender_timestamp back in response packet (kind of like a 'tag')
 
   if (payload[0] == REQ_TYPE_GET_STATUS) {  // guests can also access this now
@@ -300,7 +296,7 @@ int MyMesh::handleRequest(ClientInfo *sender, uint32_t sender_timestamp, uint8_t
     stats.n_packets_recv = radio_driver.getPacketsRecv();
     stats.n_packets_sent = radio_driver.getPacketsSent();
     stats.total_air_time_secs = getTotalAirTime() / 1000;
-    stats.total_up_time_secs = uptime_millis / 1000;
+    stats.total_up_time_secs = arduinoUptimeMillis() / 1000;
     stats.n_sent_flood = getNumSentFlood();
     stats.n_sent_direct = getNumSentDirect();
     stats.n_recv_flood = getNumRecvFlood();
@@ -329,7 +325,7 @@ int MyMesh::handleRequest(ClientInfo *sender, uint32_t sender_timestamp, uint8_t
 
 	// This default temperature will be overridden by external sensors (if any)
     float temperature = board.getMCUTemperature();
-    if(!isnan(temperature)) { // Supported boards with built-in temperature sensor. ESP32-C3 may return NAN
+    if (settings::isFinite(temperature)) {
       telemetry.addTemperature(TELEM_CHANNEL_SELF, temperature); // Built-in MCU Temperature
     }
 
@@ -337,19 +333,9 @@ int MyMesh::handleRequest(ClientInfo *sender, uint32_t sender_timestamp, uint8_t
     memcpy(&reply_data[4], telemetry.getBuffer(), tlen);
     return 4 + tlen; // reply_len
   }
-  if (payload[0] == REQ_TYPE_GET_ACCESS_LIST && sender->isAdmin()) {
-    uint8_t res1 = payload[1];   // reserved for future  (extra query params)
-    uint8_t res2 = payload[2];
-    if (res1 == 0 && res2 == 0) {
-      uint8_t ofs = 4;
-      for (int i = 0; i < acl.getNumClients() && ofs + 7 <= sizeof(reply_data) - 4; i++) {
-        auto c = acl.getClientByIdx(i);
-        if (c->permissions == 0) continue;  // skip deleted entries
-        memcpy(&reply_data[ofs], c->id.pub_key, 6); ofs += 6;  // just 6-byte pub_key prefix
-        reply_data[ofs++] = c->permissions;
-      }
-      return ofs;
-    }
+  if (payload[0] == REQ_TYPE_GET_ACCESS_LIST && sender->isAdmin() && payload_len >= 3 &&
+      payload[1] == 0 && payload[2] == 0) {
+    return acl.writeAccessList(reply_data, request, false);
   }
   if (payload[0] == REQ_TYPE_GET_NEIGHBOURS) {
     uint8_t request_version = payload[1];
@@ -509,14 +495,6 @@ mesh::Packet *MyMesh::createSelfAdvert() {
   return createAdvert(self_id, app_data, app_data_len);
 }
 
-File MyMesh::openAppend(const char *fname) {
-#if defined(NRF52_PLATFORM)
-  return _fs->open(fname, FILE_O_WRITE);
-#else
-  return _fs->open(fname, "a", true);
-#endif
-}
-
 static uint8_t max_loop_minimal[] =  { 0, /* 1-byte */  4, /* 2-byte */  2, /* 3-byte */  1 };
 static uint8_t max_loop_moderate[] = { 0, /* 1-byte */  2, /* 2-byte */  1, /* 3-byte */  1 };
 static uint8_t max_loop_strict[] =   { 0, /* 1-byte */  1, /* 2-byte */  1, /* 3-byte */  1 };
@@ -607,23 +585,7 @@ void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
   }
 #endif
 
-  if (_logging) {
-    File f = openAppend(PACKET_LOG_FILE);
-    if (f) {
-      f.print(getLogDateTime());
-      f.printf(": RX, len=%d (type=%d, route=%s, payload_len=%d) SNR=%d RSSI=%d score=%d", len,
-               pkt->getPayloadType(), pkt->isRouteDirect() ? "D" : "F", pkt->payload_len,
-               (int)_radio->getLastSNR(), (int)_radio->getLastRSSI(), (int)(score * 1000));
-
-      if (pkt->getPayloadType() == PAYLOAD_TYPE_PATH || pkt->getPayloadType() == PAYLOAD_TYPE_REQ ||
-          pkt->getPayloadType() == PAYLOAD_TYPE_RESPONSE || pkt->getPayloadType() == PAYLOAD_TYPE_TXT_MSG) {
-        f.printf(" [%02X -> %02X]\n", (uint32_t)pkt->payload[1], (uint32_t)pkt->payload[0]);
-      } else {
-        f.printf("\n");
-      }
-      f.close();
-    }
-  }
+  if (_logging) _logging = packet_log::record(_fs, getLogDateTime(), packet_log::Received, *pkt, len, *_radio, score);
 }
 
 void MyMesh::logTx(mesh::Packet *pkt, int len) {
@@ -633,34 +595,11 @@ void MyMesh::logTx(mesh::Packet *pkt, int len) {
   }
 #endif
 
-  if (_logging) {
-    File f = openAppend(PACKET_LOG_FILE);
-    if (f) {
-      f.print(getLogDateTime());
-      f.printf(": TX, len=%d (type=%d, route=%s, payload_len=%d)", len, pkt->getPayloadType(),
-               pkt->isRouteDirect() ? "D" : "F", pkt->payload_len);
-
-      if (pkt->getPayloadType() == PAYLOAD_TYPE_PATH || pkt->getPayloadType() == PAYLOAD_TYPE_REQ ||
-          pkt->getPayloadType() == PAYLOAD_TYPE_RESPONSE || pkt->getPayloadType() == PAYLOAD_TYPE_TXT_MSG) {
-        f.printf(" [%02X -> %02X]\n", (uint32_t)pkt->payload[1], (uint32_t)pkt->payload[0]);
-      } else {
-        f.printf("\n");
-      }
-      f.close();
-    }
-  }
+  if (_logging) _logging = packet_log::record(_fs, getLogDateTime(), packet_log::Sent, *pkt, len, *_radio);
 }
 
 void MyMesh::logTxFail(mesh::Packet *pkt, int len) {
-  if (_logging) {
-    File f = openAppend(PACKET_LOG_FILE);
-    if (f) {
-      f.print(getLogDateTime());
-      f.printf(": TX FAIL!, len=%d (type=%d, route=%s, payload_len=%d)\n", len, pkt->getPayloadType(),
-               pkt->isRouteDirect() ? "D" : "F", pkt->payload_len);
-      f.close();
-    }
-  }
+  if (_logging) _logging = packet_log::record(_fs, getLogDateTime(), packet_log::Failed, *pkt, len, *_radio);
 }
 
 int MyMesh::calcRxDelay(float score, uint32_t air_time) const {
@@ -780,7 +719,7 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
   if (packet->getPathHashCount() == 0 && !isShare(packet)) {
     AdvertDataParser parser(app_data, app_data_len);
     if (parser.isValid() && parser.getType() == ADV_TYPE_REPEATER) { // just keep neigbouring Repeaters
-      putNeighbour(id, timestamp, packet->getSNR());
+      putNeighbour(id, packet->getSNR());
     }
   }
 }
@@ -799,13 +738,10 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
     memcpy(&timestamp, data, 4);
 
     if (timestamp > client->last_req_timestamp) { // prevent replay attacks
-      int reply_len = handleRequest(client, timestamp, &data[4], len - 4);
+      int reply_len = handleRequest(*packet, client, timestamp, &data[4], len - 4);
       if (reply_len == 0) return; // invalid command
       if (data[4] == REQ_TYPE_GET_OWNER_INFO) {
-        constexpr int block = CIPHER_BLOCK_SIZE;
-        constexpr int direct = (MAX_FRAME_SIZE - 2) / block * block;
-        const int flood = MAX_PACKET_PAYLOAD - 2 - block - 5 - packet->getPathByteLen();
-        const int budget = packet->isRouteFlood() ? flood : direct;
+        const int budget = ClientACL::replyCapacity(*packet);
         if (reply_len > budget) return;
         const size_t bytes = mesh::validUtf8PrefixLength(_prefs.owner_info, budget - reply_len);
         memcpy(reply_data + reply_len, _prefs.owner_info, bytes);
@@ -877,7 +813,11 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
       if (is_retry) {
         *reply = 0;
       } else {
+        // A permission change can move the sender during ACL compaction.
+        const mesh::Identity sender = client->id;
         handleCommand(sender_timestamp, command, reply);
+        client = acl.getClient(sender.pub_key, PUB_KEY_SIZE);
+        if (!client) return;
       }
       int text_len = strlen(reply);
       if (text_len > 0) {
@@ -943,7 +883,7 @@ void MyMesh::onControlDataRecv(mesh::Packet* packet) {
       since = 0;
     }
 
-    if ((filter & (1 << ADV_TYPE_REPEATER)) != 0 && _prefs.discovery_mod_timestamp >= since) {
+    if ((filter & (1 << ADV_TYPE_REPEATER)) != 0 && region_map.lastModified() >= since) {
       bool prefix_only = packet->payload[0] & 1;
       uint8_t data[6 + PUB_KEY_SIZE];
       data[0] = CTL_TYPE_NODE_DISCOVER_RESP | ADV_TYPE_REPEATER;   // low 4-bits for node type
@@ -979,24 +919,24 @@ void MyMesh::onControlDataRecv(mesh::Packet* packet) {
     if (id.matches(self_id)) {
       return;
     }
-    putNeighbour(id, rtc_clock.getCurrentTime(), packet->getSNR());
+    putNeighbour(id, packet->getSNR());
   }
 }
 
-void MyMesh::sendNodeDiscoverReq() {
+bool MyMesh::sendNodeDiscoverReq() {
   uint8_t data[10];
   data[0] = CTL_TYPE_NODE_DISCOVER_REQ; // prefix_only=0
   data[1] = (1 << ADV_TYPE_REPEATER);
   getRNG()->random(&data[2], 4); // tag
-  memcpy(&pending_discover_tag, &data[2], 4);
-  pending_discover_until = futureMillis(60000);
   uint32_t since = 0;
   memcpy(&data[6], &since, 4);
 
   auto pkt = createControlData(data, sizeof(data));
-  if (pkt) {
-    sendZeroHop(pkt);
-  }
+  if (!pkt) return false;
+  memcpy(&pending_discover_tag, &data[2], 4);
+  pending_discover_until = futureMillis(60000);
+  sendZeroHop(pkt);
+  return true;
 }
 
 MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondClock &ms, mesh::RNG &rng,
@@ -1015,8 +955,6 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
       , bridge(&_prefs, WITH_RS232_BRIDGE, _mgr, &rtc)
 #endif
 {
-  last_millis = 0;
-  uptime_millis = 0;
   next_local_advert = next_flood_advert = 0;
   dirty_contacts_expiry = 0;
   last_read_time = 0;
@@ -1058,16 +996,11 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   _prefs.bridge_delay   = 500;  // milliseconds
   _prefs.bridge_pkt_src = 0;    // logTx
   _prefs.bridge_baud = 115200;  // baud rate
-  _prefs.bridge_channel = 1;    // channel 1
-
-  StrHelper::strncpy(_prefs.bridge_secret, "LVSITANOS", sizeof(_prefs.bridge_secret));
 
   // GPS defaults
   _prefs.gps_enabled = 0;
   _prefs.gps_interval = 0;
   _prefs.advert_loc_policy = ADVERT_LOC_NONE;
-
-  _prefs.adc_multiplier = 0.0f; // 0.0f means use default board multiplier
 
 #if defined(USE_SX1262) || defined(USE_SX1268)
 #ifdef SX126X_RX_BOOSTED_GAIN
@@ -1131,12 +1064,8 @@ void MyMesh::begin(FILESYSTEM *fs) {
   MESH_DEBUG_PRINTLN("RX Boosted Gain Mode: %s",
                      radio_driver.getRxBoostedGainMode() ? "Enabled" : "Disabled");
 
-  board.attachDynamicPrefs(_prefs.getCustom());
-
   updateAdvertTimer();
   updateFloodAdvertTimer();
-
-  board.setAdcMultiplier(_prefs.adc_multiplier);
 
 #if ENV_INCLUDE_GPS == 1
   applyGpsPrefs();
@@ -1177,7 +1106,7 @@ bool MyMesh::formatFileSystem() {
 #endif
 }
 
-void MyMesh::sendSelfAdvertisement(int delay_millis, bool flood) {
+bool MyMesh::sendSelfAdvertisement(int delay_millis, bool flood) {
   mesh::Packet *pkt = createSelfAdvert();
   if (pkt) {
     if (flood) {
@@ -1185,9 +1114,9 @@ void MyMesh::sendSelfAdvertisement(int delay_millis, bool flood) {
     } else {
       sendZeroHop(pkt, delay_millis);
     }
-  } else {
-    MESH_DEBUG_PRINTLN("ERROR: unable to create advertisement packet!");
+    return true;
   }
+  return false;
 }
 
 void MyMesh::onTxPermissionChanged() {
@@ -1218,7 +1147,7 @@ void MyMesh::updateFloodAdvertTimer() {
 }
 
 void MyMesh::dumpLogFile() {
-  File f = _fs->open(PACKET_LOG_FILE);
+  File f = _fs->open(packet_log::Path);
   if (f) {
     while (f.available()) {
       int c = f.read();
@@ -1299,10 +1228,6 @@ void MyMesh::startRegionsLoad() {
   region_load_active = true;
 }
 
-bool MyMesh::saveRegions() {
-  return region_map.save(_fs);
-}
-
 void MyMesh::onDefaultRegionChanged(const RegionEntry* r) {
   memset(default_scope.key, 0, sizeof(default_scope.key));
   if (r) {
@@ -1311,7 +1236,7 @@ void MyMesh::onDefaultRegionChanged(const RegionEntry* r) {
 }
 
 void MyMesh::formatStatsReply(char *reply) {
-  StatsFormatHelper::formatCoreStats(reply, board, *_ms, _err_flags, _mgr);
+  StatsFormatHelper::formatCoreStats(reply, board, _err_flags, _mgr);
 }
 
 void MyMesh::formatRadioStatsReply(char *reply) {
@@ -1427,8 +1352,7 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
         strcpy(reply, "Error: LoRa TX off");
         return;
       }
-      sendNodeDiscoverReq();
-      strcpy(reply, "OK - Discover sent");
+      strcpy(reply, sendNodeDiscoverReq() ? "OK - discovery queued" : "Error: discovery not queued");
     }
   } else{
     _cli.handleCommand(sender_timestamp, command, reply, usbConsole);  // common CLI commands
@@ -1472,25 +1396,24 @@ void MyMesh::loop() {
     MESH_DEBUG_PRINTLN("Radio params restored");
   }
 
-  uint32_t curr = getRTCClock()->getCurrentTime();
   const uint32_t sample_ms = _ms->getMillis();
   if (_radio->txAllowed() && sample_ms - last_read_time >= SENSOR_READ_INTERVAL_SECS * 1000U) {
-    telemetry.reset();
-    telemetry.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);
-    // query other sensors -- target specific
-    sensors.querySensors(0xFF, telemetry);  // allow all telemetry permissions
-    float temperature = board.getMCUTemperature();
-    if (!isnan(temperature)) {   // Supported boards with built-in temperature sensor. ESP32-C3 may return NAN
-      telemetry.addTemperature(TELEM_CHANNEL_SELF, temperature);    // Built-in MCU Temperature
-    }
-
-    // compare with previous telemetry, check if any deltas are greater than subscriber minimums
+    const uint32_t curr = getRTCClock()->getCurrentTime();
+    bool sampled = false;
     for (int i = 0; i < acl.getNumClients(); i++) {
       auto c = acl.getClientByIdx(i);
       if (c->permissions == 0 || c->extra.sensor.scope_region_id == 0 || c->extra.sensor.min_deltas_len == 0) continue;  // skip deleted entries, or Not subscribed to deltas
       RegionEntry* r = region_map.findById(c->extra.sensor.scope_region_id);
       if (r == NULL) continue;   // unknown region scope
       if (curr > c->extra.sensor.expiry_timestamp) continue;  // subscription now expired
+      if (!sampled) {
+        telemetry.reset();
+        telemetry.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);
+        sensors.querySensors(0xFF, telemetry);
+        const float temperature = board.getMCUTemperature();
+        if (settings::isFinite(temperature)) telemetry.addTemperature(TELEM_CHANNEL_SELF, temperature);
+        sampled = true;
+      }
       if (telemHasChanged(c)) {
         TransportKey scope;
         if (region_map.getTransportKeysFor(*r, &scope, 1) > 0) {
@@ -1519,13 +1442,9 @@ void MyMesh::loop() {
   if (dirty_contacts_expiry && millisHasNowPassed(dirty_contacts_expiry)) {
     dirty_contacts_expiry = acl.save(_fs) ? 0 : futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
   }
-
-  // update uptime
-  const uint32_t now = arduinoMonotonicMillis();
-  uptime_millis += now - last_millis;
-  last_millis = now;
 }
 
+#if defined(NRF52_PLATFORM)
 bool MyMesh::hasPendingWork() const {
 #if defined(WITH_BRIDGE)
   // The active serial bridge needs regular service even when the transmit queue is empty.
@@ -1533,3 +1452,19 @@ bool MyMesh::hasPendingWork() const {
 #endif
   return _mgr->getOutboundTotal() > 0;
 }
+#else
+uint32_t MyMesh::idleSleepMillis() const {
+  uint32_t limit = maxSleepMillis(30000);
+  if (!limit) return 0;
+  const uint32_t now = _ms->getMillis();
+  if (set_radio_at) capSleep(limit, now, set_radio_at);
+  if (revert_radio_at) capSleep(limit, now, revert_radio_at);
+  if (dirty_contacts_expiry) capSleep(limit, now, dirty_contacts_expiry);
+  if (_radio->txAllowed()) {
+    if (_prefs.advert_interval) capSleep(limit, now, next_local_advert);
+    if (_prefs.flood_advert_interval) capSleep(limit, now, next_flood_advert);
+    capSleep(limit, now, last_read_time + SENSOR_READ_INTERVAL_SECS * 1000U);
+  }
+  return limit;
+}
+#endif

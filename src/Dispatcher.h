@@ -75,6 +75,8 @@ public:
 
   /// Enables or disables hardware channel activity detection.
   virtual void setCADEnabled(bool enable) { }
+  /// Reports whether channel settings still need the next calibration pass.
+  virtual bool channelSettingsPending(bool cad, int threshold) const { return false; }
 
   /// Reapplies receiver gain after the configured AGC interval.
   virtual void resetAGC() { }
@@ -122,6 +124,8 @@ public:
   virtual void queueInbound(Packet* packet, uint32_t scheduled_for) = 0;
   /// Removes and returns the next inbound packet due at now.
   virtual Packet* getNextInbound(uint32_t now) = 0;
+  /// Reports delayed receives awaiting dispatch.
+  virtual bool hasInbound() const = 0;
 };
 
 typedef uint32_t  DispatcherAction;
@@ -142,7 +146,8 @@ class Dispatcher {
   /// Cancels pending transmissions when the radio's local permission changes.
   void permissionChanged();
   Packet* outbound;  // current outbound packet
-  unsigned long outbound_expiry, outbound_start, total_air_time, rx_air_time;
+  unsigned long outbound_expiry, outbound_start;
+  uint64_t total_air_time, rx_air_time;
   unsigned long next_tx_time;
   bool tx_waiting;
   bool estimateFailed = false;
@@ -167,6 +172,13 @@ protected:
   Radio* _radio;
   MillisecondClock* _ms;
   uint16_t _err_flags;
+
+  /// Shorten a proposed sleep to a 32-bit clock deadline, including across wrap.
+  static void capSleep(uint32_t& limit, uint32_t now, uint32_t deadline) {
+    const int32_t remaining = static_cast<int32_t>(deadline - now);
+    if (remaining <= 0) limit = 0;
+    else if (static_cast<uint32_t>(remaining) < limit) limit = remaining;
+  }
 
   /// Binds the radio, clock and packet pool for this dispatcher.
   Dispatcher(Radio& radio, MillisecondClock& ms, PacketManager& mgr)
@@ -223,7 +235,7 @@ protected:
   virtual int getInterferenceThreshold() const { return 0; }    // disabled by default
   /// Reports whether hardware CAD should run before sending.
   virtual bool getCADEnabled() const { return false; }    // hardware CAD disabled by default
-  /// Returns the interval in seconds between receiver gain resets, or zero.
+  /// Returns the interval in milliseconds between receiver gain resets, or zero.
   virtual int getAGCResetInterval() const { return 0; }    // disabled by default
   /// Returns the airtime accounting window in milliseconds.
   virtual unsigned long getDutyCycleWindowMs() const { return 3600000; }
@@ -233,6 +245,8 @@ public:
   void begin();
   /// Services receive, scheduled send, CAD and radio maintenance once.
   void loop();
+  /// Limits timed sleep to the next radio deadline, or zero while work is pending.
+  uint32_t maxSleepMillis(uint32_t limit) const;
 
   /// Allocates a packet for a locally originated frame.
   Packet* obtainNewPacket();
@@ -242,9 +256,9 @@ public:
   void sendPacket(Packet* packet, uint8_t priority, uint32_t delay_millis=0);
 
   /// Returns total radio transmit airtime in milliseconds since boot.
-  unsigned long getTotalAirTime() const { return total_air_time; }
+  uint64_t getTotalAirTime() const { return total_air_time; }
   /// Returns total radio receive airtime in milliseconds since boot.
-  unsigned long getReceiveAirTime() const {return rx_air_time; }
+  uint64_t getReceiveAirTime() const { return rx_air_time; }
   /// Returns the currently available transmit budget in milliseconds.
   unsigned long getRemainingTxBudget() const { return tx_budget_ms; }
   /// Returns the number of completed flood transmissions.

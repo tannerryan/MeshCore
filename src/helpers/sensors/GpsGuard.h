@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Arduino.h>
+#include <helpers/MonotonicMillis.h>
 #include <MeshCore.h>
 #include <RTClib.h>
 #include <math.h>
@@ -51,7 +51,7 @@ class GpsGuard {
   uint32_t _fence_m = GPS_GUARD_FENCE_M;
 
   bool     _have_trusted = false;
-  unsigned long _last_trusted_ms = 0;
+  uint64_t _last_trusted_ms = 0;
   double   _last_trusted_lat = 0, _last_trusted_lon = 0;
   double   _cand_lat = 0, _cand_lon = 0;
   uint32_t _cand_time = 0;                // GPS second of the last counted candidate
@@ -61,10 +61,10 @@ class GpsGuard {
 
   char     _time_status[24] = "-";
   bool     _time_accepted = false;        // a GPS time sync was accepted (drift budget anchor)
-  unsigned long _last_time_accept_ms = 0;
+  uint64_t _last_time_accept_ms = 0;
   bool     _time_disagree = false;
   long     _time_disagree_offset = 0;     // GPS minus clock, seconds
-  unsigned long _time_disagree_since_ms = 0;
+  uint64_t _time_disagree_since_ms = 0;
   bool     _time_alert = false;
 
   /// Return the great-circle distance in metres between two positions in degrees.
@@ -78,12 +78,12 @@ class GpsGuard {
 
   /// Check whether a trusted fix falls within the configured freshness interval.
   bool trustedFixIsCurrent() const {
-    return _have_trusted && (uint32_t)(millis() - _last_trusted_ms) <= GPS_GUARD_TRUSTED_MS;
+    return _have_trusted && (arduinoUptimeMillis() - _last_trusted_ms) <= GPS_GUARD_TRUSTED_MS;
   }
 
   /// Raise an alert when a rejected clock offset stays consistent for long enough.
   void trackTimeDisagreement(long offset) {
-    const unsigned long now = millis();
+    const uint64_t now = arduinoUptimeMillis();
     if (!_time_disagree || labs(offset - _time_disagree_offset) > GPS_GUARD_ALERT_TOLERANCE) {
       _time_disagree = true;
       _time_disagree_offset = offset;
@@ -91,7 +91,7 @@ class GpsGuard {
       _time_alert = false;
       return;
     }
-    if (!_time_alert && (uint32_t)(now - _time_disagree_since_ms) >= GPS_GUARD_ALERT_MIN * 60000UL) {
+    if (!_time_alert && (now - _time_disagree_since_ms) >= GPS_GUARD_ALERT_MIN * 60000UL) {
       _time_alert = true;
       MESH_DEBUG_PRINTLN("GPS TIME ALERT: GPS differs from clock by %lds for %u min", offset, GPS_GUARD_ALERT_MIN);
     }
@@ -151,7 +151,7 @@ public:
   bool acceptFix(long lat_e6, long lon_e6, long sats, uint8_t hdop10, uint32_t gps_time) {
     const double lat = lat_e6 / 1000000.0;
     const double lon = lon_e6 / 1000000.0;
-    const unsigned long now = millis();
+    const uint64_t now = arduinoUptimeMillis();
     if (!_enabled) return true;
 
     const char* why = NULL;
@@ -171,7 +171,7 @@ public:
       why = "fence";
     } else if (_have_trusted) {
       dist = distanceM(_last_trusted_lat, _last_trusted_lon, lat, lon);
-      double secs = (uint32_t)(now - _last_trusted_ms) / 1000.0;
+      double secs = (now - _last_trusted_ms) / 1000.0;
       if (secs < 1) secs = 1;
       if (dist / secs > GPS_GUARD_MAX_SPEED_KMH / 3.6) why = "jump";
     }
@@ -241,7 +241,7 @@ public:
       long limit = GPS_GUARD_TIME_MAX_STEP;
       if (_time_accepted) {
         // Limit subsequent corrections to the fixed allowance plus elapsed clock drift.
-        uint32_t elapsed_s = (uint32_t)(millis() - _last_time_accept_ms) / 1000;
+        uint32_t elapsed_s = (arduinoUptimeMillis() - _last_time_accept_ms) / 1000;
         limit = GPS_GUARD_TIME_DRIFT_BASE + (long)((uint64_t)elapsed_s * GPS_GUARD_TIME_DRIFT_PPM / 1000000UL);
         if (limit > GPS_GUARD_TIME_MAX_STEP) limit = GPS_GUARD_TIME_MAX_STEP;
       }
@@ -262,7 +262,7 @@ public:
     _time_disagree = false;
     _time_alert = false;
     _time_accepted = true;
-    _last_time_accept_ms = millis();
+    _last_time_accept_ms = arduinoUptimeMillis();
     return true;
   }
 
@@ -279,7 +279,7 @@ public:
     if (labs(offset - _time_disagree_offset) > GPS_GUARD_ALERT_TOLERANCE) return false;  // not the alerted offset
     if (gps_time < minEpoch() || gps_time > maxEpoch()) return false;
     _time_accepted = true;
-    _last_time_accept_ms = millis();
+    _last_time_accept_ms = arduinoUptimeMillis();
     _time_disagree = false;
     _time_alert = false;
     snprintf(_time_status, sizeof(_time_status), "ok manual");
@@ -298,7 +298,7 @@ public:
     const char* time_status = (_time_status[0] == 'o' && !trustedFixIsCurrent()) ? "wait" : _time_status;
     if (_time_alert) {
       snprintf(out, out_size, "%s time %s ALERT gps-clk %+lds %lum", _fix_status, time_status,
-               _time_disagree_offset, (unsigned long)((uint32_t)(millis() - _time_disagree_since_ms) / 60000));
+               _time_disagree_offset, (unsigned long)((arduinoUptimeMillis() - _time_disagree_since_ms) / 60000));
     } else {
       snprintf(out, out_size, "%s time %s", _fix_status, time_status);
     }

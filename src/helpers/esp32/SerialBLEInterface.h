@@ -14,9 +14,10 @@ class SerialBLEInterface : public BaseSerialInterface, BLESecurityCallbacks, BLE
   BLEService *pService;
   BLECharacteristic * pTxCharacteristic;
   std::atomic<bool> deviceConnected{false};
+  std::atomic<bool> ownerSubscribed{false};
   bool oldDeviceConnected;
   std::atomic<bool> _isEnabled{false};
-  uint16_t last_conn_id;
+  std::atomic<uint16_t> owner{BLE_HS_CONN_HANDLE_NONE};
   uint32_t _pin_code;
   unsigned long _last_write;
   std::atomic<unsigned long> adv_restart_time{0};
@@ -28,6 +29,8 @@ class SerialBLEInterface : public BaseSerialInterface, BLESecurityCallbacks, BLE
     uint8_t len;
     uint8_t buf[MAX_FRAME_SIZE];
   };
+  portMUX_TYPE replyMux = portMUX_INITIALIZER_UNLOCKED;
+  Frame lastReply{};
 
   #define FRAME_QUEUE_SIZE  4
   StaticQueue_t recv_queue_state;
@@ -56,7 +59,12 @@ protected:
   /// Report the negotiated MTU through BLE debug logging.
   void onMtuChanged(BLEServer* pServer, ble_gap_conn_desc* desc, uint16_t mtu) override;
   /// Invalidate the frame generation and schedule advertising if still enabled.
-  void onDisconnect(BLEServer* pServer) override;
+  void onDisconnect(BLEServer* pServer, ble_gap_conn_desc* desc) override;
+
+  /// Never expose the readable reply value to a second connection.
+  void onRead(BLECharacteristic* pCharacteristic, ble_gap_conn_desc* desc) override;
+  /// Track notification subscription for the owning connection only.
+  void onSubscribe(BLECharacteristic* pCharacteristic, ble_gap_conn_desc* desc, uint16_t value) override;
 
   /// Copy an incoming characteristic write to the receive queue if connected and space permits.
   void onWrite(BLECharacteristic* pCharacteristic, ble_gap_conn_desc* desc) override;
@@ -71,7 +79,6 @@ public:
     adv_restart_time = 0;
     _isEnabled = false;
     _last_write = 0;
-    last_conn_id = 0;
     recv_queue = xQueueCreateStatic(
       FRAME_QUEUE_SIZE, sizeof(Frame), recv_queue_storage, &recv_queue_state
     );

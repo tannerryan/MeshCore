@@ -3,8 +3,9 @@
 Use `RAK_4631_kiss_modem` or `ThinkNode_M7_kiss_modem` with a binary KISS client
 at 115200 baud, 8N1, no flow control. The host sends and receives
 [raw radio packets](packet_format.md). The modem stores its identity in flash.
-KISS link options stay in RAM. SetHardware `09` and `0A` update the working
-profile. Successful TX confirmation saves the profile and permission to flash.
+KISS link options take effect without a restart and stay in RAM. SetHardware
+`09` and `0A` change the working profile. Confirm TX to save the profile and
+permission to flash.
 
 ## Frame format
 
@@ -15,11 +16,11 @@ Escape `C0` as `DB DC` and `DB` as `DB DD`.
 | Type | Command | Data and default |
 | --- | --- | --- |
 | `00` | Data | One radio packet of 1 to 255 bytes in either direction |
-| `01` | TXDELAY | One byte in 10 ms units, initially 50 (500 ms) |
+| `01` | TXDELAY | One byte from 0 to 255 in 10 ms units, initially 50 (500 ms) |
 | `02` | Persistence | One byte from 0 to 255, initially 63 |
-| `03` | SlotTime | One byte in 10 ms units, initially 10 (100 ms) |
+| `03` | SlotTime | One byte from 0 to 255 in 10 ms units, initially 10 (100 ms) |
 | `04` | Reserved | Accepted and ignored |
-| `05` | FullDuplex | One byte, zero by default. Nonzero bypasses carrier checks. |
+| `05` | FullDuplex | Send one byte. Zero selects half duplex (default). Nonzero bypasses carrier checks and persistence but still observes TXDELAY. |
 | `06` | SetHardware | Subcommand byte followed by its data |
 | `FF` | Return | Ignored |
 
@@ -30,8 +31,8 @@ airtime of a 255-byte frame, the modem proceeds to TXDELAY. The send deadline
 is 1.5 times the estimated airtime of the actual frame.
 
 Send one packet at a time. A second pending packet triggers TxBusy. Keep reading
-the two-slot output queue. Busy errors and completion events can be delayed
-until output space is available.
+the two-slot output queue. Blocked output pauses radio polling and can delay
+busy errors and completion events.
 
 ## Radio and transmission
 
@@ -39,19 +40,23 @@ until output space is available.
 an older TX grant may resume after restart. Keep the modem isolated until
 permission is checked.
 
-1. Read status with `22`. GetRadio and GetTxPower read zero on blank storage.
-   Set both using SetHardware `09` and `0A`.
-2. Read back `0B` and `0C`. Verify frequency and bandwidth in **Hz**, spreading
-   factor, coding rate and signed power in dBm against the
-   [operating limits](radio_presets.md).
-3. Use subcommand `22` to confirm the profile and save permission. Check the
-   reply before sending data. A saved grant resumes at boot.
+1. Read status with `22`. A fresh modem reports TX off and zeroes for
+   GetRadio and GetTxPower. Set both with `09` and `0A`. A reply of `F0`
+   means the modem accepted the request.
+2. Read the requested values with `0B` and `0C`. Verify frequency and bandwidth
+   in **Hz**, spreading factor, coding rate and signed power in dBm against
+   the [operating limits](radio_presets.md).
+3. Use `22` to confirm. The driver must have applied the matching profile.
+   Check the reply before sending. A saved grant can resume at boot.
 
 | Action | Complete request frame in hex |
 | --- | --- |
 | Read status | `C0 06 22 C0` |
 | Confirm | `C0 06 22 63 6F 6E 66 69 72 6D C0` |
 | Disable | `C0 06 22 6F 66 66 C0` |
+
+A change to the profile or power revokes permission. Disabling TX cancels
+waiting sends. A packet already on air can finish.
 
 Expect `C0 06 A2 01 C0` for on or `C0 06 A2 00 C0` for off. Disabled sends are
 discarded with unsuccessful TxDone. If the output queue is full, confirmation
@@ -104,18 +109,18 @@ of logs.
 
 ## Hardware options
 
-- Query capabilities first. Bits 0 to 3 indicate AGC interval control, external
-  RX gain, external TX gain and radio RX boost. Unsupported controls can differ
-  by board.
-- For sensor data, bits 0 to 2 request battery, location and environment. Use
-  `07` for all three.
+- Capability bit 0 indicates AGC interval control and bit 3 indicates radio
+  RX boost. Both boards report zero for external gain bits 1 and 2.
+- GetSensors uses bit 1 for location and bit 2 for environmental readings
+  when available. Bit 0 adds no battery reading. Use GetBattery (`0x13`)
+  for voltage in millivolts.
+- Signal reporting and boosted RX gain start on. Both accept zero for off and
+  any nonzero byte for on. They revert to their defaults at restart.
 - The default AGC reset interval is 32 seconds. Values up to 1020 round down to
   a multiple of four. Zero disables resets. Resets wait for idle time and
-  preserve RX boost.
+  preserve RX boost. The interval resets at restart.
 - Radio RX boost can return TxBusy while transmitting or when output is blocked.
-  A gain change can interrupt reception. Check the returned state. AGC and gain
-  settings revert to board defaults on reboot. Boosted RX defaults on for both
-  supported radios.
+  A gain change can interrupt reception. Check the returned state.
 
 ## Events and errors
 
@@ -126,7 +131,7 @@ of logs.
 | `F8` | TxDone with one byte, 1 for success or 0 for failure |
 | `F9` | RxMeta with signed SNR multiplied by four and signed RSSI in dBm (1 each) |
 
-Signal reporting starts on. RxMeta follows received data when output space
+With signal reporting on, RxMeta follows received data when output space
 permits. TxDone reports local transmission only.
 
 | Error | Meaning | Error | Meaning |

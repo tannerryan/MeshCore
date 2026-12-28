@@ -1,5 +1,6 @@
 #include "UITask.h"
 #include <helpers/ui/UITiming.h>
+#include <helpers/MonotonicMillis.h>
 #include <helpers/TxtDataHelpers.h>
 #include "target.h"
 #include <time.h>
@@ -254,10 +255,7 @@ class HomeScreen : public UIScreen {
         sensors_nb ++;
       }
       sensors_scroll = sensors_nb > UI_RECENT_LIST_SIZE;
-      if (display.isEink()) // preserve eink displays
-        next_sensors_refresh = millis() + 60000; // refresh sensor values every 1 min
-      else
-        next_sensors_refresh = millis() + 5000; // refresh sensor values every 5 sec
+      next_sensors_refresh = millis() + 5000;
     }
   }
 
@@ -869,7 +867,7 @@ public:
     display.translateUTF8ToBlocks(filtered_msg, p->msg, sizeof(filtered_msg));
     display.printWordWrap(filtered_msg, display.width());
 
-    return display.isEink() ? 10000 : 1000; // 10 s for eink
+    return 1000;
   }
 
   /// Handle one input key and report whether the screen consumed it.
@@ -906,17 +904,12 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
 #if defined(PIN_USER_BTN_ANA)
   analog_btn.begin();
 #endif
-#if defined(BACKLIGHT_BTN)
-  backlight_btn.begin();
-#endif
 
   _node_prefs = node_prefs;
-  _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;
-  _backlight_off = millis() + _node_prefs->ui_backlight_delay * 1000;
-
-  if (_display != NULL) {
-    _display->turnOn(_node_prefs->ui_max_partial);
-  }
+  ui_started_at = arduinoUptimeMillis();
+  if (!_display) return;
+  _display->turnOn();
+  _last_activity = ui_started_at;
 
 #ifdef PIN_BUZZER
   buzzer.begin();
@@ -928,7 +921,6 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
   vibration.begin();
 #endif
 
-  ui_started_at = millis();
   _alert_expiry = 0;
 
   splash = new SplashScreen(this, ver, build_date);
@@ -939,7 +931,7 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
 
 void UITask::showAlert(const char* text, int duration_millis) {
   strcpy(_alert, text);
-  _alert_expiry = millis() + duration_millis;
+  _alert_expiry = arduinoUptimeMillis() + duration_millis;
 }
 
 void UITask::notify(UIEventType t) {
@@ -981,14 +973,11 @@ void UITask::onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t t
 
   if (_display != NULL) {
     if (!_display->isOn() && !hasConnection()) {
-      _display->turnOn(_node_prefs->ui_max_partial);
+      _display->turnOn();
     }
     if (_display->isOn()) {
-      _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;  // extend the auto-off timer
-      _next_refresh = millis();  // trigger refresh
-      if (_node_prefs->ui_backlight_on_msgs) {
-        _backlight_off = millis() + _node_prefs->ui_backlight_delay * 1000;
-      }
+      _last_activity = arduinoUptimeMillis();
+      _next_refresh = _last_activity;
     }
   }
 
@@ -1004,11 +993,11 @@ void UITask::onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_det
 
   if (_display != NULL) {
     if (!_display->isOn() && !hasConnection()) {
-      _display->turnOn(_node_prefs->ui_max_partial);
+      _display->turnOn();
     }
     if (_display->isOn()) {
-    _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;  // extend the auto-off timer
-    _next_refresh = millis();  // trigger refresh
+      _last_activity = arduinoUptimeMillis();
+      _next_refresh = _last_activity;
     }
   }
 
@@ -1042,8 +1031,8 @@ void UITask::onControlDataRecv(const mesh::Packet* packet) {
 
 void UITask::userLedHandler() {
 #ifdef PIN_STATUS_LED
-  int cur_time = millis();
-  if (cur_time > next_led_change) {
+  uint32_t cur_time = arduinoMonotonicMillis();
+  if (uiDeadlinePassed(cur_time, next_led_change)) {
     if (led_state == 0) {
       led_state = 1;
       if (_msgcount > 0) {
@@ -1063,7 +1052,7 @@ void UITask::userLedHandler() {
 
 void UITask::setCurrScreen(UIScreen* c) {
   curr = c;
-  _next_refresh = millis();
+  _next_refresh = arduinoUptimeMillis();
 }
 
 void UITask::shutdown(bool restart){
@@ -1084,9 +1073,6 @@ void UITask::shutdown(bool restart){
   if (restart) {
     _board->reboot();
   } else {
-    if (_display->isEink()) {
-      _display->turnOff(true);
-    }
     // Power off board including radio, display, GPS and components
     _board->powerOff();
   }
@@ -1101,6 +1087,8 @@ bool UITask::isButtonPressed() const {
 }
 
 void UITask::loop() {
+  // Without a screen only the startup rescue gesture is available.
+  if (!_display && arduinoUptimeMillis() - ui_started_at >= 8000) return;
   char c = 0;
 #if UI_HAS_JOYSTICK
   int ev = user_btn.check();
@@ -1145,7 +1133,7 @@ void UITask::loop() {
   if (ev == BUTTON_EVENT_CLICK) {
     c = checkDisplayOn(KEY_ENTER);
   } else if (ev == BUTTON_EVENT_LONG_PRESS) {
-    display.turnOff(true);
+    if (_display) _display->turnOff();
   } else if (ev == BUTTON_EVENT_DOUBLE_CLICK) {
     c = handleDoubleClick(KEY_SELECT);
   } else if (ev == BUTTON_EVENT_TRIPLE_CLICK) {
@@ -1188,53 +1176,10 @@ void UITask::loop() {
     _analogue_pin_read_millis = millis();
   }
 #endif
-#if defined(DISP_BACKLIGHT) || defined(EXP_PIN_BACKLIGHT)
-#if defined(BACKLIGHT_BTN)
-  if (next_backlight_btn_check == 0 || uiDeadlinePassed(millis(), next_backlight_btn_check)) {
-    if (backlight_btn.isPressed()) {
-      if (!_display->isOn()) {
-        _display->turnOn(_node_prefs->ui_max_partial);
-        _next_refresh = millis();
-      }
-      _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;   // extend auto-off timer
-      _backlight_off = millis() + _node_prefs->ui_backlight_delay * 1000; // extend auto_off for backlight
-    }
-    next_backlight_btn_check = millis() + 100;
-  }
-  int bev = backlight_btn.check();
-  if (bev == BUTTON_EVENT_DOUBLE_CLICK) {
-    _display->forceFullRefresh();
-  } else if (bev == BUTTON_EVENT_TRIPLE_CLICK) {
-    _display->turnOff(true);
-    _backlight_off = 0;
-  }
-#endif
-
-  bool backlight_state;
-  if (_node_prefs->ui_backlight_delay == -1) {
-    backlight_state = true;
-  } else if (_node_prefs->ui_backlight_delay < -1) {
-    backlight_state = false;
-  } else if (_node_prefs->ui_backlight_delay == 0) {
-    backlight_state = false;
-    #ifdef BACKLIGHT_BTN
-      backlight_state = backlight_btn.isPressed();
-    #endif
-  } else {
-    backlight_state = uiDeadlinePending(millis(), _backlight_off);
-  }
-
-#if defined(DISP_BACKLIGHT)
-  digitalWrite(DISP_BACKLIGHT, backlight_state);
-#elif defined(EXP_PIN_BACKLIGHT)
-  expander.digitalWrite(EXP_PIN_BACKLIGHT, backlight_state);
-#endif
-#endif
-
   if (c != 0 && curr) {
     curr->handleInput(c);
-    _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;   // extend auto-off timer
-    _next_refresh = millis();  // trigger refresh
+    _last_activity = arduinoUptimeMillis();
+    _next_refresh = _last_activity;
   }
 
   userLedHandler();
@@ -1247,10 +1192,10 @@ void UITask::loop() {
   if (curr) curr->poll();
 
   if (_display != NULL && _display->isOn()) {
-    if (uiDeadlineReached(millis(), _next_refresh) && curr) {
+    if (arduinoUptimeMillis() >= _next_refresh && curr) {
       _display->startFrame();
       int delay_millis = curr->render(*_display);
-      if (uiDeadlinePending(millis(), _alert_expiry)) {  // render alert popup
+      if (arduinoUptimeMillis() < _alert_expiry) {  // render alert popup
         _display->setTextSize(1);
         int y = _display->height() / 3;
         int p = _display->height() / 32;
@@ -1261,7 +1206,7 @@ void UITask::loop() {
         _display->drawTextCentered(_display->width() / 2, y + p*3, _alert);
         _next_refresh = _alert_expiry;   // will need refresh when alert is dismissed
       } else {
-        _next_refresh = millis() + delay_millis;
+        _next_refresh = arduinoUptimeMillis() + delay_millis;
       }
       _display->endFrame();
     }
@@ -1272,18 +1217,11 @@ void UITask::loop() {
       // because OLED panels burn in quickly. Enable only for LCD targets or
       // where the display is replaceable.
       if (board.isExternalPowered()) {
-        _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;
+        _last_activity = arduinoUptimeMillis();
       }
 #endif
-      if (uiDeadlinePassed(millis(), _auto_off)) {
-        if (_node_prefs->ui_auto_off_blank &&
-              !(_node_prefs->ui_auto_off_keep_msgs 
-                          && curr == msg_preview)) { 
-            // don't blank if messages are waiting
-            _display->turnOff(true);
-        } else {
-          _display->turnOff();
-        }
+      if (arduinoUptimeMillis() - _last_activity >= uint64_t(_node_prefs->ui_auto_off_delay) * 1000) {
+        _display->turnOff();
       }
     }
   }
@@ -1304,7 +1242,7 @@ void UITask::loop() {
           _display->drawTextCentered(_display->width() / 2, 20, "Low Battery.");
           _display->drawTextCentered(_display->width() / 2, 40, "Shutting Down!");
           _display->endFrame();
-          if (_display->isEink() == false) { delay(3000); }
+          delay(3000);
         }
         shutdown();
       }
@@ -1317,20 +1255,17 @@ void UITask::loop() {
 char UITask::checkDisplayOn(char c) {
   if (_display != NULL) {
     if (!_display->isOn()) {
-      _display->turnOn(_node_prefs->ui_max_partial);   // turn display on and consume event
+      _display->turnOn();   // turn display on and consume event
       c = 0;
     }
-    _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;   // extend auto-off timer
-    if (_node_prefs->ui_backlight_on_keys) {
-      _backlight_off = millis() + _node_prefs->ui_backlight_delay * 1000;
-    }
-    _next_refresh = millis();  // trigger refresh
+    _last_activity = arduinoUptimeMillis();
+    _next_refresh = _last_activity;
   }
   return c;
 }
 
 char UITask::handleLongPress(char c) {
-  if (millis() - ui_started_at < 8000) {   // long press in first 8 seconds since startup -> CLI/rescue
+  if (arduinoUptimeMillis() - ui_started_at < 8000) {   // long press in first 8 seconds since startup -> CLI/rescue
     the_mesh->enterCLIRescue();
     c = 0;   // consume event
   }
@@ -1355,7 +1290,7 @@ char UITask::handleTripleClick(char c) {
 // buttons locked: ignore the joystick, except a press just after Menu double-click (unlock)
 int UITask::handleLocked(int ev, char key) {
   if (ev == BUTTON_EVENT_NONE) return ev;
-  if (ev == BUTTON_EVENT_LONG_PRESS && millis() - ui_started_at < 8000) return ev;  // keep CLI/rescue
+  if (ev == BUTTON_EVENT_LONG_PRESS && arduinoUptimeMillis() - ui_started_at < 8000) return ev;  // keep CLI/rescue
 
   if (_display != NULL && _display->isOn()) {   // if screen is off, leave it off
     if (key == KEY_ENTER && ev == BUTTON_EVENT_CLICK && uiDeadlinePending(millis(), _unlock_until)) {
@@ -1403,7 +1338,7 @@ void UITask::toggleGPS() {
         }
         the_mesh->savePrefs();
         showAlert(_node_prefs->getGpsPrefs()->isGpsEnabled() ? "GPS: Enabled" : "GPS: Disabled", 800);
-        _next_refresh = millis();
+        _next_refresh = arduinoUptimeMillis();
         break;
       }
     }
@@ -1416,7 +1351,7 @@ void UITask::triggerGPS() {
       && location->startOnce()) {
     notify(UIEventType::ack);
   }
-  _next_refresh = millis();
+  _next_refresh = arduinoUptimeMillis();
 }
 
 void UITask::toggleBuzzer() {
@@ -1431,6 +1366,6 @@ void UITask::toggleBuzzer() {
     _node_prefs->buzzer_quiet = buzzer.isQuiet();
     the_mesh->savePrefs();
     showAlert(buzzer.isQuiet() ? "Buzzer: OFF" : "Buzzer: ON", 800);
-    _next_refresh = millis();  // trigger refresh
+    _next_refresh = arduinoUptimeMillis();  // trigger refresh
   #endif
 }

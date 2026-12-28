@@ -109,6 +109,7 @@ public:
   void queueInbound(mesh::Packet*, uint32_t) override {}
   /// Return no queued inbound packet in this fixture.
   mesh::Packet* getNextInbound(uint32_t) override { return nullptr; }
+  bool hasInbound() const override { return false; }
 };
 
 /// Inert duplicate table for contact lookup tests.
@@ -132,8 +133,14 @@ public:
 
   /// Ignore discovery events in this contact lookup fixture.
   void onDiscoveredContact(ContactInfo&, bool, uint8_t, const uint8_t*) override {}
-  /// Return no matching contact for an ACK in this fixture.
-  ContactInfo* processAck(const uint8_t*) override { return nullptr; }
+  PendingAck pending{};
+  ContactInfo* repaired = nullptr;
+  bool processAck(const uint8_t* data, ContactInfo*& peer) override {
+    return consumeAck(pending, data, peer);
+  }
+  void handleReturnPathRetry(const ContactInfo& contact, const uint8_t*, uint8_t) override {
+    repaired = lookupContactByPubKey(contact.id.pub_key, PUB_KEY_SIZE);
+  }
   /// Ignore path events in this contact lookup fixture.
   void onContactPathUpdated(const ContactInfo&) override {}
   /// Ignore message events in this contact lookup fixture.
@@ -163,6 +170,8 @@ public:
     ++heard;
     if (syncChanged) ++advanced;
   }
+  using BaseChatMesh::onAckRecv;
+  using BaseChatMesh::prepareSavedContact;
   using BaseChatMesh::onPeerDataRecv;
   using BaseChatMesh::bootstrapRTCfromContacts;
   using BaseChatMesh::resetContacts;
@@ -232,10 +241,13 @@ TEST(ContactSync, OnlyNewRoomPostsAdvanceTheCursor) {
 /// Verify empty contact slots unconfigured slots do not match lookups.
 TEST(EmptyContactSlots, UnconfiguredSlotsDoNotMatchLookups) {
   MeshFixture fx;
-  const uint8_t unconfigured_key[PUB_KEY_SIZE] = {};
+  uint8_t unconfigured_key[PUB_KEY_SIZE] = {};
+  EXPECT_TRUE(ContactInfo::isEmptyKey(unconfigured_key));
   EXPECT_EQ(0, fx.chat.searchPeersByHash(unconfigured_key));
   EXPECT_EQ(nullptr, fx.chat.lookupContactByPubKey(unconfigured_key, PUB_KEY_SIZE));
   EXPECT_EQ(nullptr, fx.chat.searchContactsByPrefix(""));
+  unconfigured_key[PUB_KEY_SIZE - 1] = 1;
+  EXPECT_FALSE(ContactInfo::isEmptyKey(unconfigured_key));
 }
 
 /// Verify empty contact slots search peers by hash skips empty anon slots and finds real zero prefix peer.
@@ -343,4 +355,75 @@ TEST(EmptyContactSlots, DeletionPreservesNextUnsentContact) {
     ASSERT_EQ(peer.id.pub_key[0], id);
   }
   EXPECT_FALSE(iter.hasNext(&fx.chat, peer));
+}
+
+TEST(ContactSync, TemporaryDeletionAndPromotionPreserveSavedCapacity) {
+  MeshFixture fx;
+  ContactInfo temp{};
+  temp.id.pub_key[0] = 1;
+  temp.gps_lat = 17;
+  ASSERT_TRUE(fx.chat.addContact(temp));
+  ContactInfo peer{};
+  peer.type = ADV_TYPE_CHAT;
+  for (int i = 0; i < MAX_CONTACTS; ++i) {
+    peer.id.pub_key[0] = 2;
+    memcpy(peer.id.pub_key + 1, &i, sizeof(i));
+    ASSERT_TRUE(fx.chat.addContact(peer));
+  }
+  auto* existing = fx.chat.lookupContactByPubKey(temp.id.pub_key, PUB_KEY_SIZE);
+  ASSERT_NE(nullptr, existing);
+  ASSERT_EQ(nullptr, fx.chat.prepareSavedContact(existing));
+  ASSERT_TRUE(existing->id.matches(temp.id));
+  auto iter = fx.chat.startContactsIterator();
+  ASSERT_TRUE(fx.chat.removeContact(temp, &iter));
+  EXPECT_EQ(MAX_CONTACTS, fx.chat.getNumContacts());
+  ASSERT_TRUE(iter.hasNext(&fx.chat, peer));
+  EXPECT_EQ(2, peer.id.pub_key[0]);
+  ASSERT_TRUE(fx.chat.removeContact(peer, &iter));
+  ASSERT_TRUE(fx.chat.addContact(temp));
+  existing = fx.chat.lookupContactByPubKey(temp.id.pub_key, PUB_KEY_SIZE);
+  ASSERT_NE(nullptr, existing);
+  auto* saved = fx.chat.prepareSavedContact(existing);
+  ASSERT_NE(nullptr, saved);
+  EXPECT_TRUE(existing->isEmptySlot());
+  EXPECT_EQ(0, saved->gps_lat);
+  saved->id = temp.id;
+  saved->type = ADV_TYPE_CHAT;
+  EXPECT_EQ(MAX_CONTACTS, fx.chat.getNumContacts());
+  int count = 0;
+  while (iter.hasNext(&fx.chat, peer)) ++count;
+  EXPECT_EQ(MAX_CONTACTS, count);
+  EXPECT_TRUE(peer.id.matches(temp.id));
+}
+
+TEST(ContactSync, FloodAckFollowsTheSentPeerOrSkipsRepairAfterRemoval) {
+  MeshFixture fx;
+  mesh::Packet packet{};
+  packet.header = ROUTE_TYPE_FLOOD;
+  fx.chat.onAckRecv(&packet, 0);
+  EXPECT_TRUE(packet.isRouteFlood());
+  ContactInfo peer{};
+  peer.type = ADV_TYPE_CHAT;
+  for (int i = 1; i <= 3; ++i) {
+    peer.id.pub_key[0] = i;
+    ASSERT_TRUE(fx.chat.addContact(peer));
+  }
+  peer.id.pub_key[0] = 2;
+  fx.chat.pending = {1, 0, peer.id, true};
+  peer.id.pub_key[0] = 1;
+  ASSERT_TRUE(fx.chat.removeContact(peer));
+  fx.chat.onAckRecv(&packet, 0);
+  EXPECT_FALSE(packet.isRouteFlood());
+  ASSERT_NE(nullptr, fx.chat.repaired);
+  EXPECT_EQ(2, fx.chat.repaired->id.pub_key[0]);
+  fx.chat.repaired = nullptr;
+  packet.header = ROUTE_TYPE_FLOOD;
+  fx.chat.onAckRecv(&packet, 0);
+  EXPECT_TRUE(packet.isRouteFlood());
+  peer.id.pub_key[0] = 2;
+  fx.chat.pending = {2, 123, peer.id, true};
+  ASSERT_TRUE(fx.chat.removeContact(peer));
+  fx.chat.onAckRecv(&packet, 123);
+  EXPECT_FALSE(packet.isRouteFlood());
+  EXPECT_EQ(nullptr, fx.chat.repaired);
 }

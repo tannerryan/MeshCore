@@ -10,7 +10,6 @@
 #include <helpers/ConfigSerializer.h>
 #include <helpers/CommonRadioPrefs.h>
 #include <helpers/CommonGpsPrefs.h>
-#include <helpers/DynamicConfigSerializer.h>
 
 #ifdef WITH_RS232_BRIDGE
 #define WITH_BRIDGE
@@ -59,9 +58,7 @@ public:
   uint8_t bridge_enabled = 0; // boolean
   uint16_t bridge_delay = 0;  // milliseconds (default 500 ms)
   uint8_t bridge_pkt_src = 0; // 0 = logTx, 1 = logRx (default logTx)
-  uint32_t bridge_baud = 0;   // 9600, 19200, 38400, 57600, 115200 (default 115200)
-  uint8_t bridge_channel = 0; // 1-14 (ESP-NOW only)
-  char bridge_secret[16]; // for XOR encryption of bridge packets (ESP-NOW only)
+  uint32_t bridge_baud = 0;   // RS-232 baud rate (default 115200)
   // Power setting
   uint8_t powersaving_enabled = 0; // boolean
   // Gps settings
@@ -72,8 +69,6 @@ public:
   int32_t gps_first_fix = -1; // first-fix timeout in seconds, 0 = no limit, -1 = build default
   uint8_t gps_guard = 1;    // GPS_GUARD on/off
   uint8_t advert_loc_policy = 0;
-  uint32_t discovery_mod_timestamp = 0;
-  float adc_multiplier = 0;
   char owner_info[120];
 #ifdef RX_BOOSTED_GAIN
   uint8_t rx_boosted_gain = RX_BOOSTED_GAIN;
@@ -110,65 +105,36 @@ private:
   public:
     /// Borrow the parent settings object.
     RadioPrefs(NodePrefs* parent) : _parent(parent) { }
-    /// Return saved frequency in MHz.
     float getFreq() const override { return _parent->freq; }
-    /// Set saved frequency in MHz and mark it dirty.
     void setFreq(float f) override { _parent->freq = f; markDirty(); }
-    /// Return saved bandwidth in kHz.
     float getBandwidth() const override { return _parent->bw; }
-    /// Set saved bandwidth in kHz and mark it dirty.
     void setBandwidth(float bw) override { _parent->bw = bw; markDirty(); }
-    /// Return saved spreading factor.
     uint8_t getSpreadFactor() const override { return _parent->sf; }
-    /// Set saved spreading factor and mark it dirty.
     void setSpreadFactor(uint8_t sf) override { _parent->sf = sf; markDirty(); }
-    /// Return saved coding-rate denominator.
     uint8_t getCodingRate() const override { return _parent->cr; }
-    /// Set saved coding-rate denominator and mark it dirty.
     void setCodingRate(uint8_t cr) override { _parent->cr = cr; markDirty(); }
-    /// Return saved dimensionless airtime factor.
     float getAirtimeFactor() const override { return _parent->airtime_factor; }
-    /// Set saved airtime factor and mark it dirty.
     void setAirtimeFactor(float af) override { _parent->airtime_factor = af; markDirty(); }
-    /// Return saved channel-activity detection choice.
     bool isCadEnabled() const override { return _parent->cad_enabled; }
-    /// Set saved channel-activity detection choice.
     void setCadEnabled(bool en) override { _parent->cad_enabled = en; markDirty(); }
-    /// Return saved interference threshold.
     uint8_t getIntThresh() const override { return _parent->interference_threshold; }
-    /// Set saved interference threshold.
     void setIntThresh(uint8_t t) override { _parent->interference_threshold = t; markDirty(); }
-    /// Return saved boosted RX gain choice.
     uint8_t getRxGain() const override { return _parent->rx_boosted_gain; }
-    /// Set saved boosted RX gain choice.
     void setRxGain(uint8_t g) override { _parent->rx_boosted_gain = g; markDirty(); }
-    /// Return saved requested TX power in dBm.
     int8_t getTxPower() const override { return _parent->tx_power_dbm; }
-    /// Set saved requested TX power in dBm.
     void setTxPower(int8_t dbm) override { _parent->tx_power_dbm = dbm; markDirty(); }
-    /// Return saved dimensionless receive-delay base.
     float getRxDelay() const override { return _parent->rx_delay_base; }
-    /// Set saved dimensionless receive-delay base.
     void setRxDelay(float d) override { _parent->rx_delay_base = d; markDirty(); }
-    /// Return AGC reset interval in seconds.
     uint16_t getAgcResetInt() const override { return _parent->agc_reset_interval * 4; }
     /// Store AGC interval rounded down to four-second steps.
     void setAgcResetInt(uint16_t secs) override { _parent->agc_reset_interval = secs / 4; markDirty(); }
-    /// Return saved path hash width mode.
     uint8_t getHashMode() const override { return _parent->path_hash_mode; }
-    /// Set saved path hash width mode.
     void setHashMode(uint8_t m) override { _parent->path_hash_mode = m; markDirty(); }
-    /// Return saved extra ACK count.
     uint8_t getMultiAcks() const override { return _parent->multi_acks; }
-    /// Set saved extra ACK count.
     void setMultiAcks(uint8_t m) override { _parent->multi_acks = m; markDirty(); }
-    /// Return saved flood delay factor.
     float getFloodTxDelay() const override { return _parent->tx_delay_factor; }
-    /// Set saved flood delay factor.
     void setFloodTxDelay(float d) override { _parent->tx_delay_factor = d; markDirty(); }
-    /// Return saved direct delay factor.
     float getDirectTxDelay() const override { return _parent->direct_tx_delay_factor; }
-    /// Set saved direct delay factor.
     void setDirectTxDelay(float d) override { _parent->direct_tx_delay_factor = d; markDirty(); }
   };
   RadioPrefs radio;
@@ -182,9 +148,7 @@ private:
       def("en", _parent->bridge_enabled); // boolean
       def("delay", _parent->bridge_delay);  // milliseconds (default 500 ms)
       def("src", _parent->bridge_pkt_src); // 0 = logTx, 1 = logRx (default logTx)
-      def("baud", _parent->bridge_baud);   // 9600, 19200, 38400, 57600, 115200 (default 115200)
-      def("ch", _parent->bridge_channel); // 1-14 (ESP-NOW only)
-      def("secret", _parent->bridge_secret, sizeof(_parent->bridge_secret)); // for XOR encryption of bridge packets (ESP-NOW only)
+      def("baud", _parent->bridge_baud);   // RS-232 baud rate (default 115200)
     }
   public:
     /// Borrow the parent settings object.
@@ -211,13 +175,9 @@ private:
   public:
     /// Borrow the parent settings object.
     GPSPrefs(NodePrefs* parent) : _parent(parent) { }
-    /// Return saved GPS enable state.
     bool isGpsEnabled() const override { return _parent->gps_enabled; }
-    /// Set saved GPS enable state.
     void setGpsEnabled(bool enabled) override { _parent->gps_enabled = enabled; markDirty(); }
-    /// Return GPS acquisition period in seconds.
     uint32_t getGpsPeriod() const override { return _parent->gps_period; }
-    /// Set GPS acquisition period in seconds.
     void setGpsPeriod(uint32_t seconds) override { _parent->gps_period = seconds; markDirty(); }
     /// Read saved first-fix seconds, or report that the default applies.
     bool getFirstFixTimeout(uint32_t& seconds) const override {
@@ -235,12 +195,10 @@ private:
     }
     /// Set GPS guard radius in metres.
     void setGuardFence(uint32_t metres) override { _parent->gps_fence = (int32_t)metres; markDirty(); }
-    /// Read the saved GPS guard enable flag.
     bool getGuardEnabled(bool& enabled) const override {
       enabled = _parent->gps_guard != 0;
       return true;
     }
-    /// Set the saved GPS guard enable flag.
     void setGuardEnabled(bool enabled) override { _parent->gps_guard = enabled ? 1 : 0; markDirty(); }
     /// Return configured node coordinates as guard reference.
     bool getGuardReference(double& lat, double& lon) const override {
@@ -251,13 +209,12 @@ private:
   };
   GPSPrefs gps;
 
-  /// Battery and power settings view backed by the parent.
+  /// Power settings view backed by the parent.
   class PowerPrefs : public ConfigSerializer {
     NodePrefs* _parent;
   protected:
     /// Bind power fields to their serialized keys.
     void structure() override {
-      def("adc_mult", _parent->adc_multiplier);
       def("pwr_sav_en", _parent->powersaving_enabled);
     }
   public:
@@ -298,8 +255,6 @@ private:
   };
   RoomPrefs room;
 
-  DynamicConfigSerializer custom;
-
 protected:
   /// Bind top-level settings and nested views to serialized keys.
   void structure() override {
@@ -319,7 +274,6 @@ protected:
     def("repeat", repeat);
     def("room", room);
     def("power", power);
-    def("custom", custom);
   }
 
 public:
@@ -329,7 +283,6 @@ public:
     password[0] = 0;
     guest_password[0] = 0;
     ro_password[0] = 0;
-    bridge_secret[0] = 0;
     owner_info[0] = 0;
   }
 
@@ -337,13 +290,11 @@ public:
   CommonRadioPrefs* getRadioPrefs() { return &radio; }
   /// Return the owned GPS settings view.
   CommonGpsPrefs* getGpsPrefs() { return &gps; }
-  /// Return the owned dynamic setting view.
-  KeyValueStore* getCustom() { return &custom; }
 
-  /// Return own, radio, GPS or dynamic settings dirty state.
-  bool isDirty() const override { return ConfigSerializer::isDirty() || radio.isDirty() || gps.isDirty() || custom.isDirty(); }
-  /// Clear own, radio, GPS and dynamic settings dirty flags.
-  void clearDirty() override { ConfigSerializer::clearDirty(); radio.clearDirty(); gps.clearDirty(); custom.clearDirty(); }
+  /// Return own, radio, or GPS settings dirty state.
+  bool isDirty() const override { return ConfigSerializer::isDirty() || radio.isDirty() || gps.isDirty(); }
+  /// Clear own, radio, and GPS settings dirty flags.
+  void clearDirty() override { ConfigSerializer::clearDirty(); radio.clearDirty(); gps.clearDirty(); }
 };
 
 /// Role callbacks for CLI actions that affect radio, storage and state.
@@ -359,8 +310,8 @@ public:
   virtual const char* getRole() = 0;
   /// Perform explicit role factory reset.
   virtual bool formatFileSystem() = 0;
-  /// Schedule a local or flood advertisement after delay_millis.
-  virtual void sendSelfAdvertisement(int delay_millis, bool flood) = 0;
+  /// Return true if a local or flood advertisement was queued.
+  virtual bool sendSelfAdvertisement(int delay_millis, bool flood) = 0;
   /// Refresh the local advertisement timer.
   virtual void updateAdvertTimer() = 0;
   /// Refresh the flood advertisement timer.
@@ -368,7 +319,7 @@ public:
   /// Toggle packet logging.
   virtual void setLoggingOn(bool enable) = 0;
   /// Remove persisted packet log.
-  virtual void eraseLogFile() = 0;
+  virtual bool eraseLogFile() = 0;
   /// Print persisted packet log to local console.
   virtual void dumpLogFile() = 0;
   /// Apply requested TX power in dBm.
@@ -395,10 +346,6 @@ public:
   /// Begin a temporary region import when supported.
   virtual void startRegionsLoad() {
     // no op by default
-  }
-  /// Persist region settings when supported.
-  virtual bool saveRegions() {
-    return false;
   }
   /// Apply a new default transport scope.
   virtual void onDefaultRegionChanged(const RegionEntry* r) {
@@ -447,6 +394,8 @@ class CommonCLI {
   /// Update one password, rolling it back if persistence fails.
   void savePassword(char (&field)[sizeof(NodePrefs::password)], const char* value, char* reply);
 
+  /// Save the region map with the discovery timestamp for this change.
+  bool saveRegions() { return _region_map->save(storage, getRTCClock()->getCurrentTime()); }
   /// Parse and apply a region command into reply.
   void handleRegionCmd(char* command, char* reply);
   /// Read a supported setting into reply.

@@ -65,6 +65,7 @@ def check_output(lines):
     common_packet = {
         **origin,
         "type": "PACKET",
+        "radio": "910.525024,62.5,7,5",
         "time": "22:13:20",
         "date": "14/11/2023",
         "len": "14",

@@ -1,6 +1,7 @@
 #include <helpers/BaseChatMesh.h>
 #include <Utils.h>
 #include <helpers/UTF8Helpers.h>
+#include <algorithm>
 
 #ifndef SERVER_RESPONSE_DELAY
   #define SERVER_RESPONSE_DELAY   300
@@ -104,6 +105,16 @@ ContactInfo* BaseChatMesh::allocateContactSlot(bool transient_only) {
   return NULL; // no space, no overwrite or all contacts are all favourites
 }
 
+ContactInfo* BaseChatMesh::prepareSavedContact(ContactInfo* existing) {
+  if (existing && existing->type != ADV_TYPE_NONE) return existing;
+  ContactInfo* dest = allocateContactSlot();
+  if (dest) {
+    if (existing) *existing = ContactInfo{};
+    *dest = ContactInfo{};
+  }
+  return dest;
+}
+
 void BaseChatMesh::populateContactFromAdvert(ContactInfo& ci, const mesh::Identity& id, const AdvertDataParser& parser, uint32_t timestamp) {
   memset(&ci, 0, sizeof(ci));
   ci.id = id;
@@ -120,7 +131,7 @@ void BaseChatMesh::populateContactFromAdvert(ContactInfo& ci, const mesh::Identi
 
 void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, uint32_t timestamp, const uint8_t* app_data, size_t app_data_len) {
   AdvertDataParser parser(app_data, app_data_len);
-  if (!(parser.isValid() && parser.hasName())) {
+  if (!(parser.isValid() && parser.hasName()) || parser.getType() == ADV_TYPE_NONE) {
     MESH_DEBUG_PRINTLN("onAdvertRecv: invalid app_data, or name is missing: len=%d", app_data_len);
     return;
   }
@@ -148,13 +159,7 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
     packet->header = save;
   }
 
-  if (from && from->type == ADV_TYPE_NONE) {   // already in contacts, but from a temporary ANON_REQ ?
-    memset(from, 0, sizeof(*from));  // clear the anon/temp slot
-    from = NULL;  // do normal 'add' flow
-  }
-
-  bool is_new = false; // true = not in contacts[], false = exists in contacts[]
-  if (from == NULL) {
+  if (!from || from->type == ADV_TYPE_NONE) {
     if (!shouldAutoAddContactType(parser.getType())) {
       ContactInfo ci;
       populateContactFromAdvert(ci, id, parser, timestamp);
@@ -171,7 +176,7 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
       return;
     }
 
-    from = allocateContactSlot();
+    from = prepareSavedContact(from);
     if (from == NULL) {
       ContactInfo ci;
       populateContactFromAdvert(ci, id, parser, timestamp);
@@ -197,7 +202,7 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
   from->last_advert_timestamp = timestamp;
   from->lastmod = getRTCClock()->getCurrentTime();
 
-  onDiscoveredContact(*from, is_new, packet->path_len, packet->path);       // let UI know
+  onDiscoveredContact(*from, false, packet->path_len, packet->path);
 }
 
 int BaseChatMesh::searchPeersByHash(const uint8_t* hash) {
@@ -371,7 +376,8 @@ bool BaseChatMesh::onContactPathRecv(ContactInfo& from, uint8_t* in_path, uint8_
 
   if (extra_type == PAYLOAD_TYPE_ACK && extra_len >= 4) {
     // also got an encoded ACK!
-    if (processAck(extra) != NULL) {
+    ContactInfo* peer;
+    if (processAck(extra, peer)) {
       txt_send_timeout = 0;   // matched one we're waiting for, cancel timeout timer
     }
   } else if (extra_type == PAYLOAD_TYPE_RESPONSE && extra_len > 0) {
@@ -380,12 +386,19 @@ bool BaseChatMesh::onContactPathRecv(ContactInfo& from, uint8_t* in_path, uint8_
   return true;  // send reciprocal path if necessary
 }
 
+bool BaseChatMesh::consumeAck(PendingAck& entry, const uint8_t* data, ContactInfo*& peer) {
+  if (!entry.occupied || memcmp(&entry.ack, data, sizeof(entry.ack)) != 0) return false;
+  entry.occupied = false;
+  peer = lookupContactByPubKey(entry.peer.pub_key, PUB_KEY_SIZE);
+  return true;
+}
+
 void BaseChatMesh::onAckRecv(mesh::Packet* packet, uint32_t ack_crc) {
   ContactInfo* from;
-  if ((from = processAck((uint8_t *)&ack_crc)) != NULL) {
+  if (processAck((uint8_t*)&ack_crc, from)) {
     txt_send_timeout = 0;   // matched one we're waiting for, cancel timeout timer
 
-    if (packet->isRouteFlood() && from->out_path_len != OUT_PATH_UNKNOWN) {
+    if (from && packet->isRouteFlood() && from->out_path_len != OUT_PATH_UNKNOWN) {
       // Retry the return path when a peer still floods after a direct route was learned.
       handleReturnPathRetry(*from, packet->path, packet->path_len);
     }
@@ -787,7 +800,7 @@ void BaseChatMesh::markConnectionActive(const ContactInfo& contact) {
 
 ContactInfo* BaseChatMesh::checkConnectionsAck(const uint8_t* data) {
   for (int i = 0; i < MAX_CONNECTIONS; i++) {
-    if (connections[i].keep_alive_millis > 0 && memcmp(&connections[i].expected_ack, data, 4) == 0) {
+    if (connections[i].keep_alive_millis && connections[i].expected_ack && memcmp(&connections[i].expected_ack, data, 4) == 0) {
       // yes, got an ack for our keep_alive request!
       connections[i].expected_ack = 0;
       connections[i].last_activity = getRTCClock()->getCurrentTime();
@@ -854,32 +867,16 @@ void BaseChatMesh::resetPathTo(ContactInfo& recipient) {
   recipient.out_path_len = OUT_PATH_UNKNOWN;
 }
 
-static ContactInfo* table;  // pass via global :-(
-
-/// Compare contact indices by advertisement time for recent-contact scans.
-static int cmp_adv_timestamp(const void *a, const void *b) {
-  int a_idx = *((int *)a);
-  int b_idx = *((int *)b);
-  if (table[b_idx].last_advert_timestamp > table[a_idx].last_advert_timestamp) return 1;
-  if (table[b_idx].last_advert_timestamp < table[a_idx].last_advert_timestamp) return -1;
-  return 0;
-}
-
 void BaseChatMesh::scanRecentContacts(int last_n, ContactVisitor* visitor) {
-  for (int i = 0; i < num_contacts; i++) {  // sort the INDEXES into contacts[]
-    sort_array[i] = i;
-  }
-  table = contacts; // pass via global *sigh* :-(
-  qsort(sort_array, num_contacts, sizeof(sort_array[0]), cmp_adv_timestamp);
-
-  if (last_n == 0) {
-    last_n = num_contacts;   // scan ALL
-  } else {
-    if (last_n > num_contacts) last_n = num_contacts;
-  }
-  for (int i = 0; i < last_n; i++) {
-    visitor->onContactVisit(contacts[sort_array[i]]);
-  }
+  // Only the terminal links the recent-contact list.
+  static uint16_t order[MAX_CONTACTS];
+  const int count = getNumContacts();
+  for (int i = 0; i < count; ++i) order[i] = MAX_ANON_CONTACTS + i;
+  std::sort(order, order + count, [this](uint16_t a, uint16_t b) {
+    return contacts[a].last_advert_timestamp > contacts[b].last_advert_timestamp;
+  });
+  if (!last_n || last_n > count) last_n = count;
+  for (int i = 0; i < last_n; ++i) visitor->onContactVisit(contacts[order[i]]);
 }
 
 ContactInfo* BaseChatMesh::searchContactsByPrefix(const char* name_prefix) {
@@ -917,6 +914,11 @@ bool BaseChatMesh::removeContact(ContactInfo& contact, ContactsIterator* active)
     idx++;
   }
   if (idx >= num_contacts) return false;   // not found
+
+  if (idx < MAX_ANON_CONTACTS) {
+    contacts[idx] = ContactInfo{};
+    return true;
+  }
 
   if (active) active->removed(idx);
   num_contacts--;

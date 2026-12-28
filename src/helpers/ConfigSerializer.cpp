@@ -218,7 +218,12 @@ void ConfigSerializer::def(const char* key, uint32_t& value) {
     _context->file()->print(value);
   } else {
     if (_context->keyMatch(_depth, key)) {
-      value = atol(_context->getToken());
+      const char* text = _context->getToken();
+      char* end;
+      errno = 0;
+      const unsigned long parsed = strtoul(text, &end, 10);
+      if (isdigit(static_cast<unsigned char>(*text)) && !*end && errno != ERANGE &&
+          parsed <= UINT32_MAX) value = static_cast<uint32_t>(parsed);
     }
   }
 }

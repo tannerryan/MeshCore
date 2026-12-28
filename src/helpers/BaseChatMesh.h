@@ -69,7 +69,6 @@ class BaseChatMesh : public mesh::Mesh {
 
   ContactInfo contacts[MAX_CONTACTS+MAX_ANON_CONTACTS];
   int num_contacts;
-  int sort_array[MAX_CONTACTS+MAX_ANON_CONTACTS];
   int matching_peer_indexes[MAX_SEARCH_RESULTS];
   unsigned long txt_send_timeout;
 #ifdef MAX_GROUP_CHANNELS
@@ -131,6 +130,9 @@ protected:
   /// Allocate transient or saved contact space, using overwrite policy if full.
   ContactInfo* allocateContactSlot(bool transient_only=false); // helper to find slot for new contact
 
+  /// Allocate an ordinary slot before removing any matching temporary entry.
+  ContactInfo* prepareSavedContact(ContactInfo* existing);
+
   /// Return whether this role automatically adds discovered contacts.
   virtual bool isAutoAddEnabled() const { return true; }
   /// Return whether an advertisement type is eligible for auto-add.
@@ -145,8 +147,16 @@ protected:
   virtual void onContactOverwrite(const uint8_t* pub_key) {};
   /// Notify a role of a new or changed discovered contact.
   virtual void onDiscoveredContact(ContactInfo& contact, bool is_new, uint8_t path_len, const uint8_t* path) = 0;
-  /// Consume an ACK and return its matching contact, if any.
-  virtual ContactInfo* processAck(const uint8_t *data) = 0;
+  /// Keep the recipient identity stable across contact moves and replacements.
+  struct PendingAck {
+    uint32_t msg_sent;
+    uint32_t ack;
+    mesh::Identity peer;
+    bool occupied;
+  };
+  /// Consume a match even when its peer no longer has a route or contact.
+  bool consumeAck(PendingAck& entry, const uint8_t* data, ContactInfo*& peer);
+  virtual bool processAck(const uint8_t* data, ContactInfo*& peer) = 0;
   /// Notify a role that a saved route changed.
   virtual void onContactPathUpdated(const ContactInfo& contact) = 0;
   /// Apply a returned route and optional embedded response.

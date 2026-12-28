@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 
-#include <cstdio>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -30,14 +29,6 @@ public:
 class CaptureStream : public Stream {
   std::string _text;
 
-  /// Append a numeric value to captured output.
-  template<class T>
-  size_t emit(T value) {
-    const std::string number = std::to_string(value);
-    _text.append(number);
-    return number.size();
-  }
-
 public:
   /// Write bytes to the simulated output stream.
   size_t write(uint8_t value) override {
@@ -49,29 +40,6 @@ public:
   size_t write(const uint8_t* buffer, size_t size) override {
     _text.append(reinterpret_cast<const char*>(buffer), size);
     return size;
-  }
-
-  /// Format a value into the simulated output stream.
-  size_t print(unsigned char value, int = DEC) override { return emit(value); }
-  /// Format a value into the simulated output stream.
-  size_t print(int value, int = DEC) override { return emit(value); }
-  /// Format a value into the simulated output stream.
-  size_t print(unsigned int value, int = DEC) override { return emit(value); }
-  /// Format a value into the simulated output stream.
-  size_t print(long value, int = DEC) override { return emit(value); }
-  /// Format a value into the simulated output stream.
-  size_t print(unsigned long value, int = DEC) override { return emit(value); }
-  /// Format a value into the simulated output stream.
-  size_t print(long long value, int = DEC) override { return emit(value); }
-  /// Format a value into the simulated output stream.
-  size_t print(unsigned long long value, int = DEC) override { return emit(value); }
-  /// Format a value into the simulated output stream.
-  size_t print(double value, int precision = 2) override {
-    char number[64];
-    int length = snprintf(number, sizeof(number), "%.*f", precision, value);
-    if (length < 0 || static_cast<size_t>(length) >= sizeof(number)) return 0;
-    _text.append(number, length);
-    return length;
   }
 
   /// Return captured text from the fixture stream.
@@ -132,6 +100,12 @@ TEST(CompanionNodePrefs, SettingsPreserveValidCoordinatesAndGpsInterval) {
   for (const char* input : {"", "nan", "inf", "1e999", "91", "5.0x", "0x1"}) {
     EXPECT_FALSE(settings::parseDecimal(input, -90, 90, prefs.node_lat)) << input;
   }
+  ASSERT_TRUE(prefs.setTimeZone("-12"));
+  ASSERT_TRUE(prefs.setTimeZone("+14"));
+  ASSERT_TRUE(prefs.setTimeZone("+5.75"));
+  for (const char* input : {"", "nan", "inf", "-12.01", "14.01", "5h", "1.2.3"}) {
+    EXPECT_FALSE(prefs.setTimeZone(input)) << input;
+  }
   prefs.gps_interval = 473;
   CaptureStream output;
   ASSERT_TRUE(prefs.saveSerial(output));
@@ -141,6 +115,9 @@ TEST(CompanionNodePrefs, SettingsPreserveValidCoordinatesAndGpsInterval) {
   EXPECT_EQ(loaded.node_lat, -90);
   EXPECT_DOUBLE_EQ(loaded.node_lon, 179.123456);
   EXPECT_EQ(loaded.gps_interval, 473U);
+  EXPECT_FLOAT_EQ(loaded.tz_offset, 5.75f);
+  ReplayStream invalidZone("{comp:{tz_offset:15}}");
+  EXPECT_FALSE(loaded.loadSerial(invalidZone));
   ReplayStream invalid("{lat:91,lon:181}");
   EXPECT_FALSE(loaded.loadSerial(invalid));
 }

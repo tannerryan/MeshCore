@@ -1,19 +1,19 @@
 # Install, update and recover
 
 Open [MeshCore Flasher](https://flasher.meshcore.io/) in Chrome or Edge. Use
-**Custom Firmware** to install and **Console** for USB setup. Build the
-[target for your board and role](#choose-a-target) locally.
+**Custom Firmware** to install and **Console** for text commands. Build the
+[target for your board and role](#choose-a-target)
+[locally](../CONTRIBUTING.md#prepare-the-build-tools).
 Attach the LoRa antenna before power.
 
-Fresh radio roles use the USA/Canada Recommended MeshCore profile: 910.525 MHz,
-62.5 kHz, SF7 and CR5. Before authorizing transmission, check the settings,
-antenna, requested power and duty cycle for your location and device. KISS
-radio settings remain host controlled. Compatible updates retain saved values.
+Check [radio settings and local limits](radio_presets.md) before authorizing
+transmission. A saved grant can resume at startup, even offline. Keep a used
+radio isolated until you have checked its settings.
 
-An erase removes saved identity and settings. A compatible update can preserve
-them. The public key cannot restore the private identity. These builds offer
-no supported identity backup and restore command, so do not erase a device
-whose identity you need to keep. Check the erase choice after selecting a file.
+Erasing a device removes its identity and settings. There is no identity
+backup command. The public key cannot restore the private identity. If the
+identity matters, use only a verified compatible update. Check the erase
+choice after selecting a file.
 
 ## Choose a target
 
@@ -59,60 +59,52 @@ Ethernet or RS-232 build to the attached module.
 | Recovery after failure | See [M1 recovery](#m1-recovery). | See [M7 recovery](#m7-recovery). |
 
 For first setup, follow the [M1 Bluetooth companion](atlavox_m1.md) or
-[M7 repeater](thinknode_m7.md) guide. The [MQTT reference](mqtt_observer.md)
-covers the observer and reporting. Builds are in `out/<target>/`.
+[M7 repeater](thinknode_m7.md) guide. See [MQTT reporting](mqtt_observer.md)
+for the dedicated observer.
 
 ## Connect after flashing
 
-Close other serial programs and open **Console** in MeshCore Flasher.
-Select the application port.
+Close other serial programs. For text commands, open **Console** in
+MeshCore Flasher and select the application port.
 
-- Repeaters, rooms, sensors and the observer accept USB text commands. Check
+- [Repeaters, room servers and sensors](cli_commands.md) and the observer
+  accept USB text commands. Check
   `get role`, `get public.key`, `get radio` and `get lora.tx` before enabling
   transmission. The observer always stays receive-only.
-- Bluetooth, Ethernet and Wi-Fi companions use a MeshCore client for normal
-  setup and a separate USB text console for local TX control. USB companions
-  and [KISS modems](kiss_modem_protocol.md) use binary commands.
+- Use a MeshCore client for [companion settings](companion_cli.md). Bluetooth,
+  Ethernet and Wi-Fi builds have a separate USB text console for TX control.
+  [USB companions](companion_protocol.md#console-commands) and
+  [KISS modems](kiss_modem_protocol.md) use binary commands.
 - [M1 terminal chat](terminal_chat_cli.md) uses USB text commands.
 
-A compatible update should keep the public key and saved settings. Check them
-and the [radio profile](radio_presets.md) after restart. A stored TX grant can
-resume immediately, even without a network connection. If startup reports a
-storage or identity error, stop before erasing.
+After an update, check the public key, saved settings and TX permission.
+If startup reports a storage or identity error, stop before erasing.
 
-M7 firmware uses LittleFS in the existing 896 KiB data partition. An
-application update preserves stored data only when the installed and
-replacement firmware use compatible partition layouts and LittleFS, NVS and
-role data formats. A clean installation uses the merged image with chip erase,
-which leaves the firmware to format blank storage.
+## M7 storage
 
-The M7 repeater, room server and observer use this partition for identity,
-radio settings, access lists and regions. Repeater and room packet logs
-also share that space. MQTT configuration uses a separate NVS partition.
+M7 firmware uses LittleFS in the 896 KiB data partition. On a clean install,
+the firmware formats blank storage. The repeater, room server and observer
+use this partition for identity, radio settings, access lists and regions.
+Repeater and room packet logs also share that space. MQTT configuration
+uses a separate NVS partition.
 KISS stores its identity and authorized radio profile in LittleFS.
 [Companion storage](companion_cli.md#storage) also holds contacts, channels
 and cached adverts. Free space is shared within each role's filesystem.
 
-## Advanced: updates and recovery
+## Updates and recovery
 
-Use this section when preserving an existing installation, checking a failed
-update or recovering a device. First
-[verify the replacement files](../RELEASE.md#check-the-files). Keep power stable
-during an update.
+[Verify the files](../RELEASE.md#check-the-files) and keep power stable during
+an update.
 
 ### M1 update
 
-Double-press the WisBlock reset control, then open `RAK4631/INFO_UF2.TXT` on
-the bootloader drive. Stop before flashing if the drive is missing or the
-file does not report RAK4631 and S140 6.1.1. ThinkNode M1 and RAK3401 need
-different firmware. Choose the matching application ZIP in **Custom
-Firmware**. Skip **Erase Flash** and wait for restart.
+Follow steps 1 to 3 in [Flash the companion](atlavox_m1.md#flash-the-companion)
+with your target's application ZIP. Leave **Erase Flash** off. Then
+[connect to your role](#connect-after-flashing). ThinkNode M1 and RAK3401
+devices need different firmware.
 
 Do not downgrade to firmware that uses an older M1 storage layout while
 keeping current application data. Older firmware may misread or overwrite it.
-
-After restart, check the public key, saved data and TX permission. For a
-missing or mismatched bootloader drive, see [M1 recovery](#m1-recovery).
 
 ### M1 recovery
 
@@ -145,18 +137,13 @@ repeat it with a different image.
 
 ### M7 application update
 
-The M7 does not roll back a failed application update. Use the intended
-role's application `.bin` only when the installed firmware and replacement
-are known to use compatible partition layouts and LittleFS, NVS and role
-storage formats. Matching partition layouts alone do not establish data
-compatibility. If compatibility is unknown and the identity matters, stop
-before flashing. Check the source and build history of both images.
+The M7 does not roll back a failed update. Check the source and build history
+of both images for compatible partition layouts, LittleFS, NVS and role data
+formats. Matching partitions alone do not guarantee compatibility.
 
-After [checking the files](../RELEASE.md#check-the-files), select the
-application `.bin` without `-merged` in **Custom Firmware**. Clear
-**Erase device** after file selection. Flash, then check the public key,
-settings and TX permission after restart. For an intentional clean install,
-use the matching merged image with **Erase device** on.
+For a compatible update, select the application `.bin` without `-merged` in
+**Custom Firmware**. Clear **Erase device** after file selection. Flash and
+[check the device](#connect-after-flashing).
 
 ### M7 recovery
 

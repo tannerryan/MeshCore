@@ -39,12 +39,14 @@ struct ContactInfo {
   /// Returns whether remote CLI access is permitted.
   bool isRemoteCLIAllowed() const { return flags & 0x10; }
   /// Returns whether the identity key marks an unused contact slot.
-  bool isEmptySlot() const {
+  static bool isEmptyKey(const uint8_t* key) {
     for (int i = 0; i < PUB_KEY_SIZE; i++) {
-      if (id.pub_key[i] != 0) return false;
+      if (key[i] != 0) return false;
     }
     return true;
   }
+
+  bool isEmptySlot() const { return isEmptyKey(id.pub_key); }
 
 private:
   mutable uint8_t shared_secret[PUB_KEY_SIZE];

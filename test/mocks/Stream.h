@@ -15,9 +15,7 @@
 class Print
 {
 public:
-    /// Accept bytes through the host Print contract.
     virtual size_t write(uint8_t b) { return 1; }
-    /// Accept bytes through the host Print contract.
     size_t write(const char *str)
     {
         if(str == NULL) {
@@ -25,55 +23,43 @@ public:
         }
         return write((const uint8_t *) str, strlen(str));
     }
-    /// Accept bytes through the host Print contract.
     virtual size_t write(const uint8_t *buffer, size_t size) { 
         size_t t = 0;
         for (int i = 0; i < size; i++) { t += write(buffer[i]); }
         return t;
     }
-    /// Accept bytes through the host Print contract.
     size_t write(const char *buffer, size_t size)
     {
         return write((const uint8_t *) buffer, size);
     }
 
-    /// Format a supported value or return zero for unused overloads.
-    virtual size_t print(unsigned char b, int r = DEC) { return 0; }
-    /// Format a supported value or return zero for unused overloads.
-    virtual size_t print(int v, int r = DEC) {
-        char text[48];
-        snprintf(text, sizeof(text), "%d", v);
+    // Host serializers use decimal integers. Let write() report partial output.
+    size_t print(unsigned char v, int = DEC) { return print(static_cast<unsigned long long>(v)); }
+    size_t print(int v, int = DEC) { return print(static_cast<long long>(v)); }
+    size_t print(unsigned int v, int = DEC) { return print(static_cast<unsigned long long>(v)); }
+    size_t print(long v, int = DEC) { return print(static_cast<long long>(v)); }
+    size_t print(unsigned long v, int = DEC) { return print(static_cast<unsigned long long>(v)); }
+    size_t print(long long v, int = DEC) {
+        char text[24];
+        snprintf(text, sizeof(text), "%lld", v);
         return write(text);
     }
-    /// Format a supported value or return zero for unused overloads.
-    virtual size_t print(unsigned int v, int r = DEC) {
-        char text[48];
-        snprintf(text, sizeof(text), "%u", v);
+    size_t print(unsigned long long v, int = DEC) {
+        char text[24];
+        snprintf(text, sizeof(text), "%llu", v);
         return write(text);
     }
-    /// Format a supported value or return zero for unused overloads.
-    virtual size_t print(long v, int r = DEC) { return 0; }
-    /// Format a supported value or return zero for unused overloads.
-    virtual size_t print(unsigned long v, int r = DEC) { return 0; }
-    /// Format a supported value or return zero for unused overloads.
-    virtual size_t print(long long v, int r = DEC) { return 0; }
-    /// Format a supported value or return zero for unused overloads.
-    virtual size_t print(unsigned long long v, int r = DEC) { return 0; }
-    /// Format a supported value or return zero for unused overloads.
-    virtual size_t print(double v, int p = 2) {
-        char text[48];
-        snprintf(text, sizeof(text), "%.*f", p, v);
-        return write(text);
+    size_t print(double v, int precision = 2) {
+        char text[64];
+        const int length = snprintf(text, sizeof(text), "%.*f", precision, v);
+        if (length < 0 || static_cast<size_t>(length) >= sizeof(text)) return 0;
+        return write(text, length);
     }
 
-    /// Format a supported value or return zero for unused overloads.
     size_t print(char c) { return write(c); }
-    /// Format a supported value or return zero for unused overloads.
     size_t print(const char* str) { return write(str); }
 
-    /// Pass a line break through the host Print contract.
     size_t println() { return write("\r\n"); }
-    /// Pass a line break through the host Print contract.
     size_t println(const char* text) {
         const size_t written = print(text);
         return written + println();

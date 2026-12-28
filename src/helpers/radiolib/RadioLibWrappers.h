@@ -165,15 +165,15 @@ public:
   bool updatePreamble(uint8_t sf);
   /// Estimate preamble and maximum payload deadlines in milliseconds for the selected LoRa settings.
   PacketMillis calcMaxPacketMillis(uint8_t sf, float bw, uint8_t cr, uint8_t preambleSymbols);
-  /// Run hardware channel activity detection and return the RadioLib status.
-  virtual int16_t performChannelScan();
-
   /// Return the estimated noise floor in dBm, initially zero.
   int getNoiseFloor() const override { return _noise_floor; }
   /// Set the interference threshold above the noise floor and restart a completed calibration.
   void triggerNoiseFloorCalibrate(int threshold) override;
   /// Enable or bypass hardware channel activity detection.
   void setCADEnabled(bool enable) override { _cad_enabled = enable; }
+  bool channelSettingsPending(bool cad, int threshold) const override {
+    return cad != _cad_enabled || threshold != _threshold;
+  }
   /// Reset gain and noise sampling only when no send, reception or completion is active.
   void resetAGC() override;
 

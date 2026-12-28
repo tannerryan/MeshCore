@@ -29,6 +29,7 @@ struct ClientInfo {
       uint32_t sync_since;  // sync messages SINCE this timestamp (by OUR clock)
       uint32_t pending_ack;
       uint32_t push_post_timestamp;
+      uint32_t prior_cursor;  // Reported before the room pushed this timestamp.
       unsigned long ack_timeout;
       uint8_t  push_failures;
       bool lastWasPost;
@@ -85,6 +86,11 @@ public:
    * Changes remain in RAM until save succeeds.
    */
   bool applyPermissions(const mesh::LocalIdentity& self_id, const uint8_t* pubkey, int key_len, uint8_t perms);
+
+  /// Limit a response to the companion frame or the requested flood path return.
+  static uint8_t replyCapacity(const mesh::Packet& request);
+  /// Append whole rows after a four-byte tag and return the total response length.
+  uint8_t writeAccessList(uint8_t (&reply)[MAX_PACKET_PAYLOAD], const mesh::Packet& request, bool adminsOnly) const;
 
   /// Number of active array positions, including transient entries.
   int getNumClients() const { return num_clients; }

@@ -86,6 +86,21 @@ uint32_t Dispatcher::getCADFailMaxDuration() const {
   return 4000;   // 4 seconds
 }
 
+uint32_t Dispatcher::maxSleepMillis(uint32_t limit) const {
+  if (outbound || _mgr->getOutboundTotal() || _mgr->hasInbound() ||
+      !_radio->isInRecvMode() || _radio->hasPendingReceive()) return 0;
+
+  const uint32_t now = _ms->getMillis();
+  if (getAGCResetInterval() > 0) {
+    if (!next_agc_reset_time) return 0;
+    capSleep(limit, now, next_agc_reset_time);
+  }
+  if (_radio->channelSettingsPending(getCADEnabled(), getInterferenceThreshold())) {
+    capSleep(limit, now, next_floor_calib_time);
+  }
+  return limit;
+}
+
 void Dispatcher::loop() {
   if (millisHasNowPassed(next_floor_calib_time)) {
     _radio->triggerNoiseFloorCalibrate(getInterferenceThreshold());
@@ -108,7 +123,7 @@ void Dispatcher::loop() {
 
   if (outbound) {  // waiting for outbound send to be completed
     if (_radio->isSendComplete()) {
-      long t = _ms->getMillis() - outbound_start;
+      const uint32_t t = _ms->getMillis() - outbound_start;
       total_air_time += t;
 
       updateTxBudget();

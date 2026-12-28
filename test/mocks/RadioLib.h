@@ -115,8 +115,13 @@ public:
   }
   /// Ignore transmit completion in this physical-layer stub.
   void finishTransmit() { txDone = false; g_mock_irq_high = false; }
-  /// Return the simulated channel scan result.
-  int16_t scanChannel() { return RADIOLIB_CHANNEL_FREE; }
+  bool cadCompletes = true;
+  /// Raise the CAD interrupt unless the test simulates a missing IRQ.
+  int16_t startChannelScan() {
+    g_mock_irq_high = cadCompletes;
+    return RADIOLIB_ERR_NONE;
+  }
+  int16_t getChannelScanResult() { return RADIOLIB_CHANNEL_FREE; }
   /// Return the simulated RSSI value.
   float getRSSI() const { return 0; }
   /// Return the simulated SNR value.

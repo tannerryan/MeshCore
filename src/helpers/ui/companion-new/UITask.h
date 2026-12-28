@@ -60,17 +60,16 @@ class UITask : public AbstractUITask {
 #ifdef PIN_VIBRATION
   GenericVibration vibration;
 #endif
-  unsigned long _next_refresh, _auto_off;
+  uint64_t _next_refresh, _last_activity;
   NodePrefs* _node_prefs;
   char _alert[80];
-  unsigned long _alert_expiry;
+  uint64_t _alert_expiry;
   int _msgcount;
-  unsigned long ui_started_at, next_batt_chck;
-  unsigned long next_backlight_btn_check = 0;
-  unsigned long _backlight_off = 0;
+  uint64_t ui_started_at;
+  unsigned long next_batt_chck;
 #ifdef PIN_STATUS_LED
   int led_state = 0;
-  int next_led_change = 0;
+  uint32_t next_led_change = 0;
   int last_led_increment = 0;
 #endif
 

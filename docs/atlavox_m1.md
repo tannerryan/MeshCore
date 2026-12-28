@@ -1,11 +1,9 @@
 # Set up an Atlavox M1 Bluetooth companion
 
-Open [MeshCore Flasher](https://flasher.meshcore.io/) and choose **Custom
-Firmware**. Build `RAK_4631_companion_radio_ble` using the
-[local build instructions](../CONTRIBUTING.md#prepare-the-build-tools). Select
-its application ZIP from `out/RAK_4631_companion_radio_ble/` without unzipping
-it. Use **Console** for the USB checks after flashing. For a used device, check
-the [installation path](installation.md) first.
+[Build `RAK_4631_companion_radio_ble`](../CONTRIBUTING.md)
+and [verify the files](../RELEASE.md#check-the-files). For a used device, check
+the [update instructions](installation.md#m1-update) first. A saved LoRa
+transmission (TX) grant can resume at startup.
 
 ## Flash the companion
 
@@ -14,11 +12,16 @@ the [installation path](installation.md) first.
 2. Open `INFO_UF2.TXT` on the `RAK4631` drive. Stop before flashing if the
    drive is missing, the board is not RAK4631 or S140 is not 6.1.1. See
    [M1 recovery](installation.md#m1-recovery).
-3. In **Custom Firmware**, choose the matching application ZIP. Skip **Erase
-   Flash**. Click **Flash!**, select the bootloader port and wait for
-   **Flashing complete!** and restart.
-4. Click **Close**. If startup reports a storage error, stop before erasing
-   and see [M1 storage recovery](installation.md#m1-storage-recovery).
+3. In [MeshCore Flasher](https://flasher.meshcore.io/), choose **Custom
+   Firmware**. Select the application ZIP in `out/RAK_4631_companion_radio_ble/`
+   without unzipping it. Leave **Erase Flash** off. Click **Flash!**, select
+   the bootloader port and wait for **Flashing complete!** and restart.
+4. Click **Close**. Open **Console** on the application port. If startup or
+   `get storage` reports a storage error, stop and see
+   [M1 storage recovery](installation.md#m1-storage-recovery).
+5. Run `get lora.tx`. If TX is on, enter `lora tx off` and verify `> off`
+   before changing settings.
+   [Stop if the save fails](radio_presets.md#stop-transmitting).
 
 ## Pair and configure
 
@@ -28,16 +31,16 @@ the [installation path](installation.md) first.
    headless unit. In **Bluetooth Settings**, save a unique PIN from 100000 to
    999999, reboot and reconnect. If pairing fails, forget the old phone pairing.
 3. Set a public name and sync the clock in the app. Leave precise location
-   sharing off unless intended. **Auto Add All** and delayed autosave start on.
+   sharing off unless intended.
+   [Auto Add All](companion_cli.md#auto-add-contacts) is the default.
 4. In **Radio Settings**, select the profile and power appropriate to your mesh
    and local limits. Save only values that differ. Check **Default Path-Hash
    Size**. Fresh devices use two bytes, while updates keep the saved choice.
 
 ## Authorize LoRa transmission over USB
 
-Open **Console** in MeshCore Flasher on the application USB port. The phone app
-cannot grant TX permission. Check storage, applied radio settings, requested
-power and TX state together.
+Use the flasher's **Console** for these checks. The phone app cannot grant
+TX permission.
 
 ```text
 get storage
@@ -46,19 +49,9 @@ get tx
 get lora.tx
 ```
 
-Pause here. Verify the antenna, profile, power and
-[local limits](radio_presets.md). Confirm storage reports no error, the radio
-has applied the chosen settings and `get lora.tx` returns `> off`. If TX is on
-on a used device, turn it off locally and recheck before proceeding.
-
-```text
-lora tx off
-get lora.tx
-```
-
-Stop if Off cannot be saved.
-
-Only after these checks, authorize the profile locally.
+Check the antenna, radio profile, power and [local limits](radio_presets.md).
+Confirm that storage shows `contacts saved`, `prefs clean` and `radio applied`.
+Verify that TX is off. Only then authorize transmission.
 
 ```text
 lora tx confirm
@@ -66,12 +59,12 @@ get lora.tx
 ```
 
 Expect `OK - LoRa TX on` and `> on`. To stop transmission, enter `lora tx off`
-and verify `> off`.
+and check `get lora.tx` again.
 
 ## Send and receive
 
-After TX is verified On, you may send one **Flood Routed Advert** from the
-phone app's signal icon. Companions do not schedule automatic adverts.
+To announce yourself, tap the phone app's signal icon and send a **Flood
+Routed Advert**. Companions do not schedule automatic adverts.
 Send a message on **Public** only if you want it readable by anyone.
 **Heard … repeat(s)** means a relay heard the message. If replies are missing,
 check that both devices share the radio profile and channel key, have TX

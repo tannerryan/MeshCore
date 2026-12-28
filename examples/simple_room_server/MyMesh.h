@@ -2,6 +2,7 @@
 
 #include <Arduino.h>   // needed for PlatformIO
 #include <Mesh.h>
+#include "RoomPost.h"
 
 #if defined(NRF52_PLATFORM)
   #include <InternalFileSystem.h>
@@ -17,6 +18,7 @@
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/CommonCLI.h>
 #include <helpers/StatsFormatHelper.h>
+#include <helpers/PacketLog.h>
 #include <helpers/ClientACL.h>
 #include <helpers/ReplyEchoGuard.h>
 #include <helpers/RegionMap.h>
@@ -61,25 +63,10 @@
   #define TXT_ACK_DELAY     200
 #endif
 
-#define PACKET_LOG_FILE  "/packet_log"
-
-#define MAX_POST_TEXT_LEN    (160-9)
-
-/// One pending room post with a room-clock timestamp and monotonic deadline.
-struct PostInfo {
-  mesh::Identity author;
-  /// Earliest delivery time in monotonic uptime milliseconds.
-  uint64_t readyAt;
-  /// Post timestamp in room-clock seconds.
-  uint32_t post_timestamp;
-  char text[MAX_POST_TEXT_LEN+1];
-};
 
 /// Room server mesh role with ACL, scoped replies and bounded post delivery.
 class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   FILESYSTEM* _fs;
-  uint32_t last_millis;
-  uint64_t uptime_millis;
   /// Refresh advertisement timers and clear pending push state after TX changes.
   void onTxPermissionChanged() override;
   unsigned long next_local_advert, next_flood_advert;
@@ -97,7 +84,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint16_t _num_posted, _num_post_pushes;
   int next_client_idx;  // for round-robin polling
   int next_post_idx;
-  /// Bound an initial client cursor to room time without acknowledging posts.
+  /// Bound a startup cursor or resume from a post in the current queue.
   void reconcileSync(ClientInfo* client, uint32_t since);
   PostInfo posts[MAX_UNSYNCED_POSTS];   // cyclic queue
   CayenneLPP telemetry;
@@ -111,8 +98,6 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint8_t pending_cr;
   int  matching_peer_indexes[MAX_CLIENTS];
 
-  /// Add an authenticated client post to the pending queue.
-  void addPost(ClientInfo* client, const char* postData);
   /// Assign a unique room timestamp and defer delivery by six seconds.
   void storePost(const mesh::Identity& author, const char* postData);
   /// Send one queued post and record the expected ACK.
@@ -123,10 +108,8 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   bool processAck(const uint8_t *data);
   /// Allocate an advertisement packet for this room identity.
   mesh::Packet* createSelfAdvert();
-  /// Open a file for appending under the active filesystem.
-  File openAppend(const char* fname);
   /// Write a supported client request response into reply_data.
-  int handleRequest(ClientInfo* sender, uint32_t sender_timestamp, uint8_t* payload, size_t payload_len);
+  int handleRequest(const mesh::Packet& request, ClientInfo* sender, uint32_t sender_timestamp, uint8_t* payload, size_t payload_len);
 
 protected:
   /// Return the dimensionless configured airtime pacing factor.
@@ -204,9 +187,6 @@ public:
 
   /// Load room state and configure the radio from persistent preferences.
   void begin(FILESYSTEM* fs);
-  /// Queue a local room post when text and TX permission are present.
-  void addSystemPost(const char* postData);
-
   /// Return the compiled firmware identifier.
   const char* getFirmwareVer() override { return FIRMWARE_VERSION; }
   /// Return the compiled build date.
@@ -234,7 +214,7 @@ public:
   /// Erase room storage for an explicit factory reset.
   bool formatFileSystem() override;
   /// Schedule a local or scoped flood advertisement.
-  void sendSelfAdvertisement(int delay_millis, bool flood) override;
+  bool sendSelfAdvertisement(int delay_millis, bool flood) override;
   /// Reschedule or stop the local advertisement timer.
   void updateAdvertTimer() override;
   /// Reschedule or stop the flood advertisement timer.
@@ -244,8 +224,8 @@ public:
   void setLoggingOn(bool enable) override { _logging = enable; }
 
   /// Remove the persisted packet log.
-  void eraseLogFile() override {
-    _fs->remove(PACKET_LOG_FILE);
+  bool eraseLogFile() override {
+    return !_fs->exists(packet_log::Path) || _fs->remove(packet_log::Path);
   }
 
   /// Print the persisted packet log to local serial output.
@@ -267,8 +247,6 @@ public:
   void formatPacketStatsReply(char *reply) override;
   /// Start a temporary region-map import.
   void startRegionsLoad() override;
-  /// Persist the current region map.
-  bool saveRegions() override;
   /// Refresh the default flood transport scope.
   void onDefaultRegionChanged(const RegionEntry* r) override;
 

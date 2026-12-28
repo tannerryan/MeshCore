@@ -25,12 +25,11 @@ bool SSD1306Display::begin() {
   #ifdef DISPLAY_ROTATION
   display.setRotation(DISPLAY_ROTATION);
   #endif
-  bool success = display.begin(SSD1306_SWITCHCAPVCC, DISPLAY_ADDRESS, true, false);
-  #if defined(PIN_OLED_CS) && defined(PIN_OLED_DC)
-  return success;
-  #else
-  return success && i2c_probe(Wire, DISPLAY_ADDRESS);
+  #if !defined(PIN_OLED_CS)
+  // Probe before the Adafruit driver allocates its framebuffer.
+  if (!i2c_probe(Wire, DISPLAY_ADDRESS)) return false;
   #endif
+  return display.begin(SSD1306_SWITCHCAPVCC, DISPLAY_ADDRESS, true, false);
 }
 
 void SSD1306Display::turnOn() {

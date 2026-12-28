@@ -107,12 +107,12 @@ struct BrokerSettings {
   uint32_t captureRevision;
   BrokerConfig config;
   BrokerOptions options;
-  char region[sizeof(Config::region)];
   char owner[sizeof(Config::owner)];
   char email[sizeof(Config::email)];
   char origin[sizeof(Options::origin)];
   uint16_t neighborHours;
   uint8_t statusMinutes;
+  bool statusDisabled;
   uint8_t neighbors;
 };
 
@@ -139,6 +139,8 @@ portMUX_TYPE neighborLock = portMUX_INITIALIZER_UNLOCKED;
 uint8_t activeSlots;
 bool captureNeighbors;
 bool running;
+uint32_t allocationDelay;
+uint32_t retryAllocationAt;
 std::atomic<bool> linkEnabled{false};
 std::atomic<uint32_t> linkRevision{0};
 std::atomic<bool> ethAddress{false};
@@ -163,12 +165,14 @@ void getBrokerSettings(size_t index, BrokerSettings& target) {
   target.captureRevision = brokers[index].captureRevision.load();
   target.config = runtime.brokers[index];
   target.options = runtime.options.slots[index];
-  memcpy(target.region, runtime.region, sizeof(target.region));
+  memset(target.config.region, 0, sizeof(target.config.region));
+  strlcpy(target.config.region, effectiveRegion(runtime, index), sizeof(target.config.region));
   memcpy(target.owner, runtime.owner, sizeof(target.owner));
   memcpy(target.email, runtime.email, sizeof(target.email));
   memcpy(target.origin, runtime.options.origin, sizeof(target.origin));
   target.neighborHours = runtime.options.neighborHours;
   target.statusMinutes = runtime.options.statusMinutes;
+  target.statusDisabled = runtime.statusDisabled;
   target.neighbors = runtime.options.neighbors;
   portEXIT_CRITICAL(&settingsLock);
 }
@@ -501,7 +505,7 @@ void brokerEvent(void* arg, esp_event_base_t, int32_t eventId, void* data) {
 /// Build a bounded topic for the slot, preset and record type.
 bool makeTopic(const BrokerSettings& settings, const BrokerEndpoint& endpoint,
                const char* type, char (&topic)[TopicSize]) {
-  const char* region = settings.config.region[0] ? settings.config.region : settings.region;
+  const char* region = settings.config.region;
   if (settings.options.topic[0]) {
     return expandTopic(settings.options.topic, region, deviceKey, settings.config.token, type, topic);
   }
@@ -535,14 +539,16 @@ const char* resetReason() {
   }
 }
 
-/// Request a fresh loop-task snapshot for online status and serialize it.
+/// Only the mesh task reads the dispatcher, radio driver and neighbor scopes.
+bool requestSnapshot(const Broker& broker) {
+  ulTaskNotifyTake(pdTRUE, 0);  // Discard a late response to an earlier request.
+  snapshotRequests.fetch_or(1U << (&broker - brokers));
+  return ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(250)) != 0;
+}
+
+/// Serialize online status or the offline will.
 int makeStatus(const Broker& broker, const BrokerSettings& settings, bool online, char* json, size_t capacity) {
-  if (online) {
-    // Only the mesh task reads the dispatcher, radio driver and region table.
-    ulTaskNotifyTake(pdTRUE, 0);  // Discard a late response to an earlier request.
-    snapshotRequests.fetch_or(1U << (&broker - brokers));
-    if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(250))) return 0;
-  }
+  if (online && !requestSnapshot(broker)) return 0;
   char radio[sizeof(radioDescription)];
   portENTER_CRITICAL(&radioLock);
   memcpy(radio, radioDescription, sizeof(radio));
@@ -584,9 +590,6 @@ esp_mqtt_client_handle_t connectBroker(Broker& broker, const BrokerSettings& set
   char token[TokenSize];
   char topic[TopicSize];
   char offline[768];
-  if (!makeTopic(settings, endpoint, "status", topic)) return nullptr;
-  const int offlineLength = makeStatus(broker, settings, false, offline, sizeof(offline));
-  if (offlineLength <= 0) return nullptr;
   snprintf(clientId, sizeof(clientId), "mc%.18s-%u", deviceKey,
            static_cast<unsigned>(&broker - brokers + 1));
 
@@ -602,11 +605,16 @@ esp_mqtt_client_handle_t connectBroker(Broker& broker, const BrokerSettings& set
   config.task.priority = 1;
   config.buffer.size = 1024;
   config.buffer.out_size = 2048;
-  config.session.last_will.topic = topic;
-  config.session.last_will.msg = offline;
-  config.session.last_will.msg_len = offlineLength;
-  config.session.last_will.retain = endpoint.retain;
-  config.session.last_will.qos = 1;
+  if (!settings.statusDisabled) {
+    if (!makeTopic(settings, endpoint, "status", topic)) return nullptr;
+    const int offlineLength = makeStatus(broker, settings, false, offline, sizeof(offline));
+    if (offlineLength <= 0) return nullptr;
+    config.session.last_will.topic = topic;
+    config.session.last_will.msg = offline;
+    config.session.last_will.msg_len = offlineLength;
+    config.session.last_will.retain = endpoint.retain;
+    config.session.last_will.qos = 1;
+  }
 
   if (endpoint.audience[0]) {
     snprintf(username, sizeof(username), "v1_%s", deviceKey);
@@ -623,7 +631,7 @@ esp_mqtt_client_handle_t connectBroker(Broker& broker, const BrokerSettings& set
     config.credentials.authentication.password = token;
   } else if (endpoint.passwordAuth) {
     config.credentials.username = endpoint.publicKeyUsername ? deviceKey : settings.config.username;
-    config.credentials.authentication.password = settings.config.password;
+    if (settings.config.password[0]) config.credentials.authentication.password = settings.config.password;
   }
 
   auto client = esp_mqtt_client_init(&config);
@@ -729,7 +737,8 @@ void runBroker(void* arg) {
       BrokerSettings updated;
       getBrokerSettings(index, updated);
       reconnect = memcmp(&updated.config, &settings.config, offsetof(BrokerConfig, filter)) ||
-                  strcmp(updated.options.topic, settings.options.topic) || strcmp(updated.region, settings.region) ||
+                  updated.statusDisabled != settings.statusDisabled ||  // Will is set at CONNECT.
+                  strcmp(updated.options.topic, settings.options.topic) ||
                   strcmp(updated.owner, settings.owner) || strcmp(updated.email, settings.email) ||
                   strcmp(updated.origin, settings.origin);
       settings = updated;
@@ -820,11 +829,11 @@ void runBroker(void* arg) {
       wait = pdMS_TO_TICKS(ConnectTimeoutMs - (now - startedAt));
     } else if (client && state == Connected) {
       delayMs = 2500;
-      if (statusDue || reached(now, nextStatus)) {
+      if (!settings.statusDisabled && (statusDue || reached(now, nextStatus))) {
         char topic[TopicSize];
         char json[StatusJsonSize];
         const int length = makeStatus(broker, settings, true, json, sizeof(json));
-        const bool queued = makeTopic(settings, target, "status", topic) &&
+        const bool queued = configuration == broker.revision.load() && makeTopic(settings, target, "status", topic) &&
                             publish(client, topic, json, length, 1, target.retain);
         const uint32_t interval = settings.statusMinutes ? settings.statusMinutes * 60000U : StatusIntervalMs;
         nextStatus = now + (queued ? interval : 15000);
@@ -835,7 +844,10 @@ void runBroker(void* arg) {
         const uint64_t monotonicNow = esp_timer_get_time() / 1000;
         const uint32_t request = neighborRequest.load();
         if (monotonicNow >= nextNeighbors || request != snapshotRequest) {
-          const bool queued = publishNeighbors(client, settings, target, monotonicNow, replaceRetainedNeighbors);
+          const bool queued = neighborQueue.load() &&
+                              (!settings.statusDisabled || requestSnapshot(broker)) &&
+                              configuration == broker.revision.load() &&
+                              publishNeighbors(client, settings, target, esp_timer_get_time() / 1000, replaceRetainedNeighbors);
           const uint64_t interval = (settings.neighborHours ? settings.neighborHours : 24) * 3600000ULL;
           nextNeighbors = monotonicNow + (queued ? interval : 60000);
           snapshotRequest = request;
@@ -855,14 +867,15 @@ void runBroker(void* arg) {
         taskYIELD();
         continue;
       }
-      uint32_t waitMs = nextStatus - now;
+      uint32_t waitMs = settings.statusDisabled ? UINT32_MAX : nextStatus - now;
       if (renewAt) waitMs = min<uint64_t>(waitMs, (renewAt - utc) * 1000);
       if (wantsNeighbors(settings.config, settings.neighbors, settings.options.neighbors)) {
         const uint64_t monotonicNow = esp_timer_get_time() / 1000;
         const uint64_t until = nextNeighbors > monotonicNow ? nextNeighbors - monotonicNow : 0;
         if (until < waitMs) waitMs = static_cast<uint32_t>(until);
       }
-      wait = pdMS_TO_TICKS(waitMs);
+      // Without periodic status the next deadline can exceed the SDK's 32-bit tick conversion.
+      if (waitMs != UINT32_MAX) wait = pdMS_TO_TICKS(min<uint32_t>(waitMs, 3600000U));
     }
     xSemaphoreTake(broker.wake, max<TickType_t>(wait, 1));
   }
@@ -884,8 +897,14 @@ static void retireBrokers() {
   }
 }
 
+static void startConfiguredBrokers();
+
 void poll(const mesh::Dispatcher& mesh, uint16_t errors, RegionMap& regions, const NodePrefs& prefs) {
   retireBrokers();
+  if (allocationDelay && reached(millis(), retryAllocationAt)) {
+    startConfiguredBrokers();
+    board.setInhibitSleep(active());
+  }
   if (!snapshotRequests.load(std::memory_order_relaxed)) return;
   const uint32_t requests = snapshotRequests.exchange(0);
   NodeStatus status{};
@@ -932,8 +951,15 @@ static void startConfiguredBrokers() {
     Broker& broker = brokers[i];
     BrokerEndpoint target;
     if (!endpoint(runtime.brokers[i], target)) continue;
+    if (!configured && !networkTask) {
+      if (xTaskCreatePinnedToCore(runNetwork, "observer-link", 4096, nullptr, 1, &networkTask, 0) != pdPASS) {
+        networkTask = nullptr;
+      }
+    }
     configured |= 1U << i;
+    if (!networkTask) continue;
     if (!broker.task) {
+      broker.error.store(0);
       broker.queue = xQueueCreate(QueueDepth, sizeof(Capture));
       TaskHandle_t task = nullptr;
       if (!broker.queue ||
@@ -954,29 +980,19 @@ static void startConfiguredBrokers() {
   running = activeSlots != 0;
   if (captureNeighbors && !neighborQueue.load()) {
     neighborQueue.store(xQueueCreate(4, sizeof(Capture)));
-    if (!neighborQueue.load()) Serial.println("Observer neighbor queue allocation failed");
   }
   linkEnabled.store(running);
-  if (running && !networkTask &&
-      xTaskCreatePinnedToCore(runNetwork, "observer-link", 4096, nullptr, 1, &networkTask, 0) != pdPASS) {
-    for (Broker& broker : brokers) {
-      if (!broker.task) continue;
-      vTaskDelete(broker.task);
-      vQueueDelete(broker.queue);
-      broker.task = nullptr;
-      broker.queue = nullptr;
-    }
-    if (const QueueHandle_t queue = neighborQueue.exchange(nullptr)) vQueueDelete(queue);
-    captureNeighbors = false;
-    running = false;
-    activeSlots = 0;
-    linkEnabled.store(false);
-    Serial.println("Observer network task allocation failed");
+  if (activeSlots != configured || (captureNeighbors && !neighborQueue.load())) {
+    allocationDelay = allocationDelay ? min<uint32_t>(allocationDelay * 2, 60000) : 5000;
+    retryAllocationAt = millis() + allocationDelay;
+  } else {
+    allocationDelay = 0;
   }
   if (networkTask) xTaskNotifyGive(networkTask);
 }
 
 void stop() {
+  allocationDelay = 0;
   running = false;
   linkEnabled.store(false);
   setTransport(NoLink);
@@ -992,11 +1008,11 @@ bool start(const mesh::LocalIdentity& localIdentity, const char* name, bool repe
   snprintf(origin, sizeof(origin), "%s", name);
   for (Broker& broker : brokers) broker.wake = xSemaphoreCreateBinaryStatic(&broker.wakeStorage);
   startConfiguredBrokers();
-  return running;
+  return active();
 }
 
 bool active() {
-  return running;
+  return running || allocationDelay;
 }
 
 void reportRadio(bool repeating) {
@@ -1089,11 +1105,15 @@ bool handleCommand(const char* command) {
   }
   if (strcmp(command, "get mqtt.status") == 0 || strcmp(command, "get mqtt.stats") == 0) {
     const char* linkNames[] = {"down", "ethernet", "wifi"};
-    Serial.printf("link=%s time=%s free_heap=%u min_heap=%u largest_internal=%u%s\n",
+    Serial.printf("link=%s time=%s free_heap=%u min_heap=%u largest_internal=%u status=%s%s\n",
                   linkNames[transport.load()], clockReady.load() ? "synced" : "waiting",
                   ESP.getFreeHeap(), ESP.getMinFreeHeap(),
                   static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
-                  settings ? " unsaved" : "");
+                  runtime.statusDisabled ? "off" : "on", settings ? " unsaved" : "");
+    if (allocationDelay) {
+      Serial.printf("allocation=retrying link_worker=%s neighbors=%s\n", networkTask ? "ready" : "unavailable",
+                    !captureNeighbors ? "off" : (neighborQueue.load() ? "ready" : "unavailable"));
+    }
     for (size_t i = 0; i < BrokerCount; ++i) printBroker(i);
     return true;
   }
@@ -1104,11 +1124,14 @@ bool handleCommand(const char* command) {
     const unsigned count = neighbors.count;
     const bool truncated = neighbors.truncated;
     portEXIT_CRITICAL(&neighborLock);
-    Serial.printf("passive=%s neighbors=%u%s\n", captureNeighbors ? "on" : "off", count, truncated ? " truncated" : "");
+    const char* state = !captureNeighbors ? "off" : (neighborQueue.load() ? "on" : "unavailable");
+    Serial.printf("passive=%s neighbors=%u%s\n", state, count, truncated ? " truncated" : "");
     return true;
   }
   if (strcmp(command, "mqtt neighbors") == 0) {
-    if (captureNeighbors) {
+    if (captureNeighbors && !neighborQueue.load()) {
+      Serial.println("Neighbor snapshots unavailable. Retrying allocation.");
+    } else if (captureNeighbors) {
       ++neighborRequest;
       wakeBrokers();
       Serial.println("Neighbor snapshot requested");
@@ -1127,19 +1150,17 @@ bool handleCommand(const char* command) {
     else if (!save(*settings)) Serial.println("Save failed. Check the selected brokers and regional settings.");
     else {
       bool changed[BrokerCount], discard[BrokerCount];
-      const bool commonChanged = strcmp(settings->region, runtime.region) ||
-                                 strcmp(settings->owner, runtime.owner) || strcmp(settings->email, runtime.email) ||
-                                 strcmp(settings->options.origin, runtime.options.origin) ||
-                                 settings->options.neighbors != runtime.options.neighbors ||
+      const bool commonChanged = settings->options.neighbors != runtime.options.neighbors ||
                                  settings->options.neighborHours != runtime.options.neighborHours ||
+                                 settings->statusDisabled != runtime.statusDisabled ||
                                  settings->options.statusMinutes != runtime.options.statusMinutes;
       const bool linkChanged = strcmp(settings->wifiSsid, runtime.wifiSsid) ||
                                strcmp(settings->wifiPassword, runtime.wifiPassword) || strcmp(settings->ntp, runtime.ntp);
       for (size_t i = 0; i < BrokerCount; ++i) {
-        changed[i] = commonChanged || memcmp(&settings->brokers[i], &runtime.brokers[i], sizeof(BrokerConfig)) ||
-                     memcmp(&settings->options.slots[i], &runtime.options.slots[i], sizeof(BrokerOptions));
         // Capture and configuration run on the mesh task. A worker may be draining in parallel.
-        discard[i] = changed[i] && invalidatesCaptures(runtime, *settings, i);
+        discard[i] = invalidatesCaptures(runtime, *settings, i);
+        changed[i] = discard[i] || commonChanged ||
+                     settings->options.slots[i].neighbors != runtime.options.slots[i].neighbors;
         if (discard[i] && brokers[i].queue) {
           Capture pending;
           while (xQueueReceive(brokers[i].queue, &pending, 0) == pdTRUE) ++brokers[i].dropped;
@@ -1158,7 +1179,7 @@ bool handleCommand(const char* command) {
       settings = nullptr;
       startConfiguredBrokers();
       wakeBrokers();
-      Serial.println("Saved and applied");
+      Serial.println(allocationDelay ? "Saved. Retrying unavailable observer resources." : "Saved and applied");
     }
     return true;
   }

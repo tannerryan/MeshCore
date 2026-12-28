@@ -8,6 +8,9 @@
 #define TXT_TYPE_SIGNED_PLAIN   2      // plain text, signed by sender
 #define TXT_TYPE_CLI_COMMAND    3      // a CLI command (explictly)
 
+// Signed room pushes include a timestamp, flags and a four-byte author prefix.
+constexpr size_t MAX_POST_TEXT_LEN = 160 - 9;
+
 #define DATA_TYPE_RESERVED      0x0000 // reserved for future use
 #define DATA_TYPE_DEV           0xFFFF // developer namespace for experimenting with group/channel datagrams and building apps
 

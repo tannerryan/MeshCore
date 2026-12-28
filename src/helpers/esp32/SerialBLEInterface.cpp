@@ -37,6 +37,7 @@ void SerialBLEInterface::begin(const char* prefix, char* name, uint32_t pin_code
   pTxCharacteristic = pService->createCharacteristic(CHARACTERISTIC_UUID_TX,
       BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY |
       BLECharacteristic::PROPERTY_READ_ENC | BLECharacteristic::PROPERTY_READ_AUTHEN);
+  pTxCharacteristic->setCallbacks(this);
 
   BLECharacteristic * pRxCharacteristic = pService->createCharacteristic(CHARACTERISTIC_UUID_RX,
       BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_ENC | BLECharacteristic::PROPERTY_WRITE_AUTHEN);
@@ -67,43 +68,84 @@ bool SerialBLEInterface::onSecurityRequest() {
 }
 
 void SerialBLEInterface::onAuthenticationComplete(ble_gap_conn_desc* desc, int status) {
-  if (status == 0 && desc->sec_state.encrypted && desc->sec_state.authenticated && _isEnabled) {
+  if (owner.load() == desc->conn_handle && status == 0 &&
+      desc->sec_state.encrypted && desc->sec_state.authenticated && _isEnabled) {
     BLE_DEBUG_PRINTLN(" - SecurityCallback - Authentication Success");
     deviceConnected = true;
   } else {
     BLE_DEBUG_PRINTLN(" - SecurityCallback - Authentication Failure*");
-
+    if (owner.load() == desc->conn_handle) deviceConnected = false;
     pServer->disconnect(desc->conn_handle);
-    adv_restart_time = millis() + ADVERT_RESTART_DELAY;
   }
 }
 
 
 void SerialBLEInterface::onConnect(BLEServer* pServer, ble_gap_conn_desc *desc) {
   BLE_DEBUG_PRINTLN("onConnect(), conn_id=%d, mtu=%d", desc->conn_handle, pServer->getPeerMTU(desc->conn_handle));
-  last_conn_id = desc->conn_handle;
+  uint16_t empty = BLE_HS_CONN_HANDLE_NONE;
+  if (!_isEnabled || !owner.compare_exchange_strong(empty, desc->conn_handle)) {
+    pTxCharacteristic->setValue("");
+    pServer->disconnect(desc->conn_handle);
+    return;
+  }
+  ++generation;
+  ownerSubscribed = false;
+  portENTER_CRITICAL(&replyMux);
+  lastReply.len = 0;
+  portEXIT_CRITICAL(&replyMux);
+  pTxCharacteristic->setValue("");
+  xQueueReset(recv_queue);
+  pServer->getAdvertising()->stop();
+  adv_restart_time = 0;
 }
 
 void SerialBLEInterface::onMtuChanged(BLEServer* pServer, ble_gap_conn_desc* desc, uint16_t mtu) {
   BLE_DEBUG_PRINTLN("onMtuChanged(), mtu=%d", mtu);
 }
 
-void SerialBLEInterface::onDisconnect(BLEServer* pServer) {
-  BLE_DEBUG_PRINTLN("onDisconnect()");
+void SerialBLEInterface::onDisconnect(BLEServer* pServer, ble_gap_conn_desc* desc) {
+  BLE_DEBUG_PRINTLN("onDisconnect(), conn_id=%d", desc->conn_handle);
+  uint16_t current = desc->conn_handle;
+  if (!owner.compare_exchange_strong(current, BLE_HS_CONN_HANDLE_NONE)) return;
   deviceConnected = false;
+  ownerSubscribed = false;
   ++generation;
+  portENTER_CRITICAL(&replyMux);
+  lastReply.len = 0;
+  portEXIT_CRITICAL(&replyMux);
+  pTxCharacteristic->setValue("");
   if (_isEnabled) {
     adv_restart_time = millis() + ADVERT_RESTART_DELAY;
   }
 }
 
+void SerialBLEInterface::onRead(BLECharacteristic* characteristic, ble_gap_conn_desc* desc) {
+  if (characteristic != pTxCharacteristic) return;
+  if (!deviceConnected || !_isEnabled || owner.load() != desc->conn_handle ||
+      pServer->getConnectedCount() != 1) {
+    characteristic->setValue("");
+    return;
+  }
+  Frame reply;
+  portENTER_CRITICAL(&replyMux);
+  reply = lastReply;
+  portEXIT_CRITICAL(&replyMux);
+  if (reply.len && reply.generation == generation.load()) characteristic->setValue(reply.buf, reply.len);
+  else characteristic->setValue("");
+}
+
+void SerialBLEInterface::onSubscribe(BLECharacteristic* characteristic, ble_gap_conn_desc* desc, uint16_t value) {
+  if (characteristic == pTxCharacteristic && owner.load() == desc->conn_handle) {
+    ownerSubscribed = (value & 1U) != 0; // NimBLE notification subscription bit.
+  }
+}
 
 void SerialBLEInterface::onWrite(BLECharacteristic* pCharacteristic, ble_gap_conn_desc* desc) {
   const uint32_t writeGeneration = generation.load();
   uint8_t* rxValue = pCharacteristic->getData();
   int len = pCharacteristic->getLength();
 
-  if (!deviceConnected || !_isEnabled || len <= 0) return;
+  if (!deviceConnected || !_isEnabled || owner.load() != desc->conn_handle || len <= 0) return;
   if (len > MAX_FRAME_SIZE) {
     BLE_DEBUG_PRINTLN("ERROR: onWrite(), frame too big, len=%d", len);
   } else {
@@ -142,7 +184,12 @@ void SerialBLEInterface::disable() {
   BLE_DEBUG_PRINTLN("SerialBLEInterface::disable");
 
   pServer->getAdvertising()->stop();
-  pServer->disconnect(last_conn_id);
+  const uint16_t current = owner.exchange(BLE_HS_CONN_HANDLE_NONE);
+  if (current != BLE_HS_CONN_HANDLE_NONE) pServer->disconnect(current);
+  ownerSubscribed = false;
+  portENTER_CRITICAL(&replyMux);
+  lastReply.len = 0;
+  portEXIT_CRITICAL(&replyMux);
   pTxCharacteristic->setValue("");
   oldDeviceConnected = deviceConnected = false;
   ++generation;
@@ -157,6 +204,7 @@ size_t SerialBLEInterface::writeFrame(const uint8_t src[], size_t len) {
   }
 
   if (deviceConnected && _isEnabled && len > 0) {
+    if (send_queue_len && send_queue[0].generation != writeGeneration) send_queue_len = 0;
     if (send_queue_len >= FRAME_QUEUE_SIZE) {
       BLE_DEBUG_PRINTLN("writeFrame(), send_queue is full!");
       return 0;
@@ -180,13 +228,26 @@ bool SerialBLEInterface::isWriteBusy() const {
 
 size_t SerialBLEInterface::checkRecvFrame(uint8_t dest[]) {
   const uint32_t currentGeneration = generation.load();
+  const uint16_t current = owner.load();
+  const bool ownerReady = deviceConnected && _isEnabled && current != BLE_HS_CONN_HANDLE_NONE;
+  const bool singleConnection = pServer->getConnectedCount() == 1;
   if (send_queue_len > 0
-    && (!deviceConnected || send_queue[0].generation != currentGeneration || !isWriteBusy())
+    && (!ownerReady || send_queue[0].generation != currentGeneration ||
+        (singleConnection && !isWriteBusy()))
   ) {
-    if (deviceConnected && send_queue[0].generation == generation.load()) {
+    if (ownerReady && singleConnection && send_queue[0].generation == generation.load()) {
       _last_write = millis();
-      pTxCharacteristic->setValue(send_queue[0].buf, send_queue[0].len);
-      pTxCharacteristic->notify();
+      portENTER_CRITICAL(&replyMux);
+      lastReply = send_queue[0];
+      portEXIT_CRITICAL(&replyMux);
+      ble_gap_conn_desc desc;
+      if (ownerSubscribed && pServer->getPeerMTU(current) > 3 &&
+          ble_gap_conn_find(current, &desc) == 0 &&
+          desc.sec_state.encrypted && desc.sec_state.authenticated) {
+        if (os_mbuf* packet = ble_hs_mbuf_from_flat(send_queue[0].buf, send_queue[0].len)) {
+          ble_gatts_notify_custom(current, pTxCharacteristic->getHandle(), packet);
+        }
+      }
     }
 
     send_queue_len--;

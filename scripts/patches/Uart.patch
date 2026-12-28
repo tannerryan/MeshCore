@@ -1,0 +1,52 @@
+--- a/Uart.cpp
++++ b/Uart.cpp
+@@ -153,4 +153,6 @@
+ void Uart::end()
+ {
++  // MeshCore bounded UART shutdown on 2026-12-27.
++  if (!_begun) return;
+   NVIC_DisableIRQ(IRQn);
+
+@@ -166,5 +168,8 @@
+   // This is required before disabling UART to fully power down transceiver PHY.
+   // Otherwise transceiver will continue to consume ~900uA
+-  while ( !(nrfUart->EVENTS_TXSTOPPED && nrfUart->EVENTS_RXTO) ) yield();
++  // Allow more than five character times even at 1200 baud.
++  const TickType_t start = xTaskGetTickCount();
++  while (!(nrfUart->EVENTS_TXSTOPPED && nrfUart->EVENTS_RXTO) &&
++         xTaskGetTickCount() - start < pdMS_TO_TICKS(50)) yield();
+
+   nrfUart->ENABLE = UARTE_ENABLE_ENABLE_Disabled;
+@@ -183,8 +188,17 @@
+ }
+
++// One 64-byte DMA block needs 534 ms even at the BSP minimum of 1200 baud.
++// Only the ENDTX interrupt may release a stalled buffer for reuse.
++static bool takeTxBuffer(NRF_UARTE_Type* uart, SemaphoreHandle_t ready)
++{
++  if (xSemaphoreTake(ready, pdMS_TO_TICKS(1000)) == pdTRUE) return true;
++  uart->TASKS_STOPTX = 1;
++  return false;
++}
++
+ void Uart::flush()
+ {
+   if ( _begun ) {
+-    xSemaphoreTake(_end_tx_sem, portMAX_DELAY);
++    if (!takeTxBuffer(nrfUart, _end_tx_sem)) return;
+     xSemaphoreGive(_end_tx_sem);
+   }
+@@ -232,5 +246,5 @@
+ size_t Uart::write(const uint8_t *buffer, size_t size)
+ {
+-  if(size == 0) return 0;
++  if(!_begun || size == 0) return 0;
+
+   size_t sent = 0;
+@@ -241,5 +255,5 @@
+     size_t txSize = min(remaining, (size_t)SERIAL_BUFFER_SIZE);
+
+-    xSemaphoreTake(_end_tx_sem, portMAX_DELAY);
++    if (!takeTxBuffer(nrfUart, _end_tx_sem)) return sent;
+
+     memcpy(txBuffer, buffer + sent, txSize);

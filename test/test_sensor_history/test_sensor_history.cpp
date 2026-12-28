@@ -9,8 +9,7 @@ TEST(SensorHistory, EmptyStorageAndMissedIntervalsDoNotCreateSamples) {
   TimeSeriesData history(samples, 5, 1000);
   MinMaxAvg result;
 
-  history.calcMinMaxAvg(0, 10, 0, &result, 2, 3);
-  EXPECT_TRUE(std::isnan(result._avg));
+  EXPECT_FALSE(history.calcMinMaxAvg(0, 10, 0, &result, 2, 3));
   EXPECT_EQ(result._channel, 2);
   EXPECT_EQ(result._lpp_type, 3);
 
@@ -18,10 +17,9 @@ TEST(SensorHistory, EmptyStorageAndMissedIntervalsDoNotCreateSamples) {
   history.recordData(500, 2.0f);
   history.recordData(4000, 4.0f);
 
-  history.calcMinMaxAvg(5000, 4, 2, &result, 2, 3);
-  EXPECT_TRUE(std::isnan(result._avg));
+  EXPECT_FALSE(history.calcMinMaxAvg(5000, 4, 2, &result, 2, 3));
 
-  history.calcMinMaxAvg(5000, 6, 0, &result, 2, 3);
+  ASSERT_TRUE(history.calcMinMaxAvg(5000, 6, 0, &result, 2, 3));
   EXPECT_FLOAT_EQ(result._min, 3.5f);
   EXPECT_FLOAT_EQ(result._max, 4.0f);
   EXPECT_FLOAT_EQ(result._avg, 3.75f);
@@ -38,7 +36,7 @@ TEST(SensorHistory, ReplacesOldSamplesAndHandlesMillisecondRollover) {
   history.recordData(700, 4.0f);
   history.recordData(1800, NAN);
 
-  history.calcMinMaxAvg(2000, 5, 0, &result, 0, 0);
+  ASSERT_TRUE(history.calcMinMaxAvg(2000, 5, 0, &result, 0, 0));
   EXPECT_FLOAT_EQ(result._min, 3.0f);
   EXPECT_FLOAT_EQ(result._max, 4.0f);
   EXPECT_FLOAT_EQ(result._avg, 3.5f);
@@ -53,13 +51,48 @@ TEST(SensorHistory, RejectsIncompleteAndOversizedSubscriptionDeltas) {
 
   const uint8_t overflow[] = {1, 0, 0, 2, 0, 0, 3, 0, 0, 4, LPP_GPS, 0, 0, 0};
   EXPECT_FALSE(LPPData::validDeltaRecords(overflow, sizeof(overflow), 14, hasGPS));
-  const uint8_t gps[] = {1, LPP_GPS, 0, 0, 0, 1};
-  EXPECT_TRUE(LPPData::validDeltaRecords(gps, sizeof(gps), 14, hasGPS));
-  EXPECT_TRUE(hasGPS);
-  const uint8_t trailing[] = {1, LPP_GPS, 0, 0, 0, 1, 2, 0, 0};
-  EXPECT_FALSE(LPPData::validDeltaRecords(trailing, sizeof(trailing), 14, hasGPS));
   const uint8_t vector[] = {1, LPP_ACCELEROMETER, 0, 0, 0, 0, 0, 0};
   EXPECT_FALSE(LPPData::validDeltaRecords(vector, sizeof(vector), 14, hasGPS));
+}
+
+TEST(SensorHistory, MovementThresholdUsesACompleteGpsSlot) {
+  bool hasGPS = false;
+  const uint8_t fields[] = {1, LPP_GPS, 0, 0, 0x04, 0xE2, 0, 0, 0, 0, 0, 2, 0, 1};
+  for (size_t n = 1; n < 11; ++n) {
+    EXPECT_FALSE(LPPData::validDeltaRecords(fields, n, 14, hasGPS));
+  }
+  ASSERT_TRUE(LPPData::validDeltaRecords(fields, 11, 14, hasGPS));
+  EXPECT_TRUE(hasGPS);
+  EXPECT_FLOAT_EQ(LPPData::getFloat(fields + 2, LPPData::getDataSize(LPP_DISTANCE),
+                                    LPPData::getMultiplier(LPP_DISTANCE), false), 1.25f);
+  EXPECT_FALSE(LPPData::validDeltaRecords(fields, 13, 14, hasGPS));
+  EXPECT_FALSE(LPPData::validDeltaRecords(fields, 14, 13, hasGPS));
+  EXPECT_TRUE(LPPData::validDeltaRecords(fields, 14, 14, hasGPS));
+  EXPECT_TRUE(hasGPS);
+  const uint8_t last[] = {2, 0, 1, 1, LPP_GPS, 0, 0, 0x04, 0xE2, 0, 0, 0, 0, 0};
+  EXPECT_TRUE(LPPData::validDeltaRecords(last, sizeof(last), 14, hasGPS));
+  EXPECT_TRUE(hasGPS);
+}
+
+TEST(SensorHistory, HumiditySamplesAndSubscriptionDeltasUseTheirWireWidths) {
+  const uint8_t sample[] = {1, LPP_RELATIVE_HUMIDITY, 100, 2, LPP_TEMPERATURE, 0, 215};
+  const uint8_t type = sample[1];
+  EXPECT_FLOAT_EQ(LPPData::getFloat(sample + 2, LPPData::getDataSize(type),
+                                    LPPData::getMultiplier(type), false), 50.0f);
+  LPPReader reader(sample, sizeof(sample));
+  uint8_t channel, field;
+  ASSERT_TRUE(reader.readHeader(channel, field));
+  reader.skipData(field);
+  ASSERT_TRUE(reader.readHeader(channel, field));
+  EXPECT_EQ(channel, 2);
+  EXPECT_EQ(field, LPP_TEMPERATURE);
+
+  const uint8_t delta[] = {1, LPP_RELATIVE_HUMIDITY, 0, 15};
+  bool gps;
+  EXPECT_TRUE(LPPData::validDeltaRecords(delta, sizeof(delta), 14, gps));
+  EXPECT_FALSE(LPPData::validDeltaRecords(delta, sizeof(delta) - 1, 14, gps));
+  EXPECT_FLOAT_EQ(LPPData::getFloat(delta + 2, LPPData::getDeltaSize(type),
+                                    LPPData::getDeltaMultiplier(type), false), 1.5f);
 }
 
 /// Run sample retention and clock rollover checks.

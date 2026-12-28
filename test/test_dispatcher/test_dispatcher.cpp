@@ -20,6 +20,8 @@ public:
   unsigned agcResets = 0;
   unsigned cadChecks = 0, estimates = 0;
   bool receiving = false;
+  bool armed = true;
+  bool pending = false;
   uint32_t maxAirtime = 10;
   /// Report no inbound frame in the dispatcher timing fixture.
   int recvRaw(uint8_t*, int) override { return 0; }
@@ -36,7 +38,8 @@ public:
   /// Count receiver gain resets requested by dispatcher timing.
   void resetAGC() override { ++agcResets; }
   /// Return the configured radio receive mode.
-  bool isInRecvMode() const override { return true; }
+  bool isInRecvMode() const override { return armed; }
+  bool hasPendingReceive() const override { return pending; }
   /// Count CAD checks and return the configured busy state.
   bool isReceiving() override { ++cadChecks; return receiving; }
 };
@@ -71,6 +74,56 @@ public:
     sendPacket(packet, 0);
   }
 };
+}
+
+/// A send leaves the outbound queue before its completion arrives.
+TEST(Dispatcher, SleepRequiresArmedIdleReceiverAndNoWork) {
+  Clock clock;
+  Radio radio;
+  StaticPoolPacketManager manager(4);
+  Dispatcher dispatcher(radio, clock, manager);
+  dispatcher.begin();
+  EXPECT_EQ(dispatcher.maxSleepMillis(30000), 30000U);
+  radio.armed = false;
+  EXPECT_EQ(dispatcher.maxSleepMillis(30000), 0U);
+  radio.armed = true;
+  radio.pending = true;
+  EXPECT_EQ(dispatcher.maxSleepMillis(30000), 0U);
+  radio.pending = false;
+  manager.queueInbound(manager.allocNew(), clock.now + 50);
+  EXPECT_EQ(dispatcher.maxSleepMillis(30000), 0U);
+  clock.now += 51;
+  dispatcher.loop();
+  EXPECT_EQ(dispatcher.maxSleepMillis(30000), 30000U);
+  radio.setTxAllowed(true);
+  dispatcher.queuePacket();
+  EXPECT_EQ(dispatcher.maxSleepMillis(30000), 0U);
+  dispatcher.loop();
+  ASSERT_EQ(radio.sends, 1U);
+  EXPECT_EQ(dispatcher.maxSleepMillis(30000), 0U);
+  ++clock.now;
+  dispatcher.loop();
+  EXPECT_EQ(dispatcher.maxSleepMillis(30000), 30000U);
+}
+
+TEST(Dispatcher, SleepStopsAtAgcDeadlineAcrossWrap) {
+  Clock clock;
+  Radio radio;
+  StaticPoolPacketManager manager(2);
+  clock.now = UINT32_MAX - 999;
+  Dispatcher dispatcher(radio, clock, manager);
+  dispatcher.agcInterval = 4000;
+  dispatcher.begin();
+  dispatcher.loop();
+  EXPECT_EQ(dispatcher.maxSleepMillis(30000), 4000U);
+  EXPECT_EQ(dispatcher.maxSleepMillis(20), 20U);
+  clock.now = 2999;
+  EXPECT_EQ(dispatcher.maxSleepMillis(30000), 1U);
+  clock.now = 3000;
+  EXPECT_EQ(dispatcher.maxSleepMillis(30000), 0U);
+  ++clock.now;
+  dispatcher.loop();
+  EXPECT_EQ(dispatcher.maxSleepMillis(30000), 4000U);
 }
 
 /// Verify dispatcher permission changes keep local delivery and cancel relay across wrap.

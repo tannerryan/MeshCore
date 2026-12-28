@@ -1,6 +1,7 @@
 #include "KissModem.h"
 #include <helpers/MonotonicMillis.h>
 #include <helpers/LoRaProfile.h>
+#include <helpers/SettingsValidation.h>
 #include <CayenneLPP.h>
 #include <stdio.h>
 
@@ -467,10 +468,11 @@ void KissModem::handleHardwareCommand(uint8_t sub_cmd, const uint8_t* data, uint
       handleGetAgcResetInterval();
       break;
     case HW_CMD_SET_FEM_STATE:
-      handleSetFemState(data, len);
+      if (len < 2) enqueueFemReply(HW_ERR_INVALID_LENGTH, false);
+      else enqueueFemReply(data[0] ? HW_ERR_UNSUPPORTED : 0, true);
       break;
     case HW_CMD_GET_FEM_STATE:
-      handleGetFemState();
+      enqueueFemReply(0, false);
       break;
     case HW_CMD_SET_RX_BOOSTED_GAIN:
       handleSetRxBoostedGain(data, len);
@@ -835,7 +837,7 @@ void KissModem::handleGetSensors(const uint8_t* data, uint16_t len) {
 
 void KissModem::handleGetMCUTemp() {
   float temp = _board.getMCUTemperature();
-  if (isnan(temp)) {
+  if (!settings::isFinite(temp)) {
     writeHardwareError(HW_ERR_NO_CALLBACK);
     return;
   }
@@ -872,10 +874,6 @@ void KissModem::handleGetSignalReport() {
 
 void KissModem::handleGetCapabilities() {
   uint32_t caps = HW_CAP_AGC_RESET;
-  uint8_t fem_caps, fem_values;
-  readFemState(&fem_caps, &fem_values);
-  if (fem_caps & HW_FEM_RX_GAIN) caps |= HW_CAP_FEM_RX_GAIN;
-  if (fem_caps & HW_FEM_TX_GAIN) caps |= HW_CAP_FEM_TX_GAIN;
   if (_setRxBoostedGainCallback && _getRxBoostedGainCallback) caps |= HW_CAP_RX_BOOSTED_GAIN;
   uint8_t buf[4] = { (uint8_t)caps, (uint8_t)(caps >> 8), (uint8_t)(caps >> 16), (uint8_t)(caps >> 24) };
   writeHardwareFrame(HW_RESP(HW_CMD_GET_CAPABILITIES), buf, 4);
@@ -901,119 +899,30 @@ void KissModem::handleGetAgcResetInterval() {
   writeHardwareFrame(HW_RESP(HW_CMD_GET_AGC_RESET_INTERVAL), buf, 2);
 }
 
-// FEM gain is reached through the board's own "radio.fem.*" CLI commands, the same ones users run.
-/// Return a display name for a front-end gain capability bit.
-static const char* femGainName(uint8_t bit) {
-  return bit == HW_FEM_RX_GAIN ? "rxgain" : "txgain";
-}
-
-// Anything but an exact "> on" / "> off" (not handled, "Error: ...", unexpected text) means unsupported.
-bool KissModem::queryFemGain(uint8_t bit, bool* enabled) {
-  char cmd[32];
-  char reply[KISS_BOARD_REPLY_SIZE] = { 0 };
-  snprintf(cmd, sizeof(cmd), "get radio.fem.%s", femGainName(bit));
-  if (!_board.handleCommand(cmd, 0, reply)) return false;
-  if (strcmp(reply, "> on") == 0) {
-    *enabled = true;
-  } else if (strcmp(reply, "> off") == 0) {
-    *enabled = false;
-  } else {
-    return false;
-  }
-  return true;
-}
-
-// Success is judged by reading the state back, not by the wording of the set reply.
-bool KissModem::setFemGain(uint8_t bit, bool enable) {
-  char cmd[32];
-  char reply[KISS_BOARD_REPLY_SIZE] = { 0 };
-  snprintf(cmd, sizeof(cmd), "set radio.fem.%s %s", femGainName(bit), enable ? "on" : "off");
-  _board.handleCommand(cmd, 0, reply);
-  bool now;
-  return queryFemGain(bit, &now) && now == enable;
-}
-
-void KissModem::readFemState(uint8_t* caps, uint8_t* values) {
-  *caps = 0;
-  *values = 0;
-  const uint8_t bits[] = { HW_FEM_RX_GAIN, HW_FEM_TX_GAIN };
-  for (uint8_t bit : bits) {
-    bool enabled;
-    if (queryFemGain(bit, &enabled)) {
-      *caps |= bit;
-      if (enabled) *values |= bit;
-    }
-  }
-}
-
-bool KissModem::queueFemReply() {
-  uint8_t buf[2];
-  readFemState(&buf[0], &buf[1]);
-  return queueHardwareFrame(HW_RESP(HW_CMD_GET_FEM_STATE), buf, 2, false);
-}
-
-// The reply always carries the read-back state, so a bit that failed to apply shows its real value.
-void KissModem::applyFemState(uint8_t apply_mask, uint8_t value_mask) {
-  if (apply_mask & HW_FEM_RX_GAIN) {
-    setFemGain(HW_FEM_RX_GAIN, (value_mask & HW_FEM_RX_GAIN) != 0);
-  }
-  if (apply_mask & HW_FEM_TX_GAIN) {
-    setFemGain(HW_FEM_TX_GAIN, (value_mask & HW_FEM_TX_GAIN) != 0);
-  }
-}
-
-void KissModem::enqueueFemOp(FemOpKind kind, uint8_t apply_mask, uint8_t value_mask) {
+void KissModem::enqueueFemReply(uint8_t error, bool waitForTx) {
   if (_fem_op_count >= KISS_FEM_OP_QUEUE_DEPTH) {
-    writeHardwareError(HW_ERR_TX_BUSY);  // too many FEM requests waiting
+    writeHardwareError(HW_ERR_TX_BUSY);
     return;
   }
-  FemOp& op = _fem_ops[(_fem_op_head + _fem_op_count) % KISS_FEM_OP_QUEUE_DEPTH];
-  op.kind = kind;
-  op.apply_mask = apply_mask;
-  op.value_mask = value_mask;
-  op.applied = false;
+  _fem_ops[(_fem_op_head + _fem_op_count) % KISS_FEM_OP_QUEUE_DEPTH] = {error, waitForTx};
   _fem_op_count++;
   processFemOps();
 }
 
-// Every FEM reply goes out in request order. A Set waits until TxDone is queued, since board
-// FEM setters drive pins directly. Replies wait until the outbox has room.
 void KissModem::processFemOps() {
-  while (_fem_op_count > 0) {
-    FemOp& op = _fem_ops[_fem_op_head];
-    if (op.kind == FEM_OP_ERROR) {
-      if (!queueHardwareFrame(HW_RESP_ERROR, &op.value_mask, 1, false)) return;
-    } else {
-      if (op.kind == FEM_OP_SET && !op.applied) {
-        if (_tx_state == TX_SENDING || _tx_state == TX_DONE_PENDING) return;
-        uint8_t caps, values;
-        readFemState(&caps, &values);
-        if (op.apply_mask & ~caps) {
-          // all-or-nothing: any bit the board cannot control rejects the whole request
-          op.kind = FEM_OP_ERROR;
-          op.value_mask = HW_ERR_UNSUPPORTED;
-          continue;
-        }
-        applyFemState(op.apply_mask, op.value_mask);
-        op.applied = true;
-      }
-      if (!queueFemReply()) return;
+  // Neither board has a controllable front end. Preserve reply order across TxDone.
+  static constexpr uint8_t state[] = {0, 0};
+  while (_fem_op_count) {
+    const auto& reply = _fem_ops[_fem_op_head];
+    if (reply.waitForTx && (_tx_state == TX_SENDING || _tx_state == TX_DONE_PENDING)) return;
+    if (reply.error) {
+      if (!queueHardwareFrame(HW_RESP_ERROR, &reply.error, 1, false)) return;
+    } else if (!queueHardwareFrame(HW_RESP(HW_CMD_GET_FEM_STATE), state, sizeof(state), false)) {
+      return;
     }
-    _fem_op_head = (uint8_t)((_fem_op_head + 1) % KISS_FEM_OP_QUEUE_DEPTH);
+    _fem_op_head = (_fem_op_head + 1) % KISS_FEM_OP_QUEUE_DEPTH;
     _fem_op_count--;
   }
-}
-
-void KissModem::handleSetFemState(const uint8_t* data, uint16_t len) {
-  if (len < 2) {
-    enqueueFemOp(FEM_OP_ERROR, 0, HW_ERR_INVALID_LENGTH);
-    return;
-  }
-  enqueueFemOp(FEM_OP_SET, data[0], data[1]);
-}
-
-void KissModem::handleGetFemState() {
-  enqueueFemOp(FEM_OP_GET, 0, 0);
 }
 
 void KissModem::handleSetRxBoostedGain(const uint8_t* data, uint16_t len) {
@@ -1025,8 +934,7 @@ void KissModem::handleSetRxBoostedGain(const uint8_t* data, uint16_t len) {
     writeHardwareError(HW_ERR_UNSUPPORTED);
     return;
   }
-  // some drivers (LR2021) drop to standby to apply the gain, which would abort a TX and
-  // Drain RX before discarding a completed packet, and never discard during TX.
+  // Drain completed RX before changing gain and leave an active TX alone.
   if (_tx_state == TX_SENDING || isHostOutputBackedUp()) {
     writeHardwareError(HW_ERR_TX_BUSY);
     return;

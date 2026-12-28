@@ -33,12 +33,7 @@ bool SH1106Display::begin()
   } else if (i2c_probe(Wire, DISPLAY_ADDRESS ^ 1)) {
     addr = DISPLAY_ADDRESS ^ 1;
   }
-  // Run the Adafruit init even when no panel answered: it is what allocates
-  // the frame buffer and the I2C device. Skipping it leaves i2c_dev and
-  // spi_dev NULL, and UITask::begin() calls turnOn() regardless of our
-  // return value, which then dereferences the null spi_dev.
-  bool ok = display.begin(addr ? addr : DISPLAY_ADDRESS, true);
-  return addr != 0 && ok;
+  return addr != 0 && display.begin(addr, true);
 }
 
 void SH1106Display::turnOn()

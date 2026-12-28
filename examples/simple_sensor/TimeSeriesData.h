@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/// Summarize a telemetry channel and type, with NaN statistics for an empty interval.
+/// Summarize a telemetry channel and type.
 struct MinMaxAvg {
   float _min, _max, _avg;
   uint8_t _lpp_type, _channel;
@@ -25,7 +25,8 @@ public:
   /// Record a finite sample when due, overwriting the oldest entry at capacity.
   void recordData(uint32_t now_ms, float value);
   /// Summarize sample ages from end_secs_ago inclusive to start_secs_ago exclusive.
-  void calcMinMaxAvg(uint32_t now_ms, uint32_t start_secs_ago, uint32_t end_secs_ago,
+  /// Return false when there is no finite summary to send.
+  bool calcMinMaxAvg(uint32_t now_ms, uint32_t start_secs_ago, uint32_t end_secs_ago,
                      MinMaxAvg* dest, uint8_t channel, uint8_t lpp_type) const;
 
 private:

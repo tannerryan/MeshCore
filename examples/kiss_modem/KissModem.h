@@ -102,10 +102,6 @@
 #define HW_FEM_RX_GAIN           (1 << 0)
 #define HW_FEM_TX_GAIN           (1 << 1)
 
-/* Matches the CLI reply buffer boards write into from handleCommand() */
-#define KISS_BOARD_REPLY_SIZE    160
-
-/* FEM requests are answered strictly in arrival order; this many may wait (e.g. during a TX) */
 #define KISS_FEM_OP_QUEUE_DEPTH  4
 
 #define KISS_AGC_RESET_DEFAULT_SEC 32  // a multiple of the 4 s step, so hosts can set it back
@@ -138,19 +134,10 @@ struct RadioConfig {
   uint8_t tx_power;
 };
 
-/// Kind of queued front-end module request.
-enum FemOpKind : uint8_t {
-  FEM_OP_SET,
-  FEM_OP_GET,
-  FEM_OP_ERROR
-};
-
-/// One ordered front-end module operation or deferred reply.
-struct FemOp {
-  FemOpKind kind;
-  uint8_t apply_mask;  // FEM_OP_SET
-  uint8_t value_mask;  // FEM_OP_SET value or FEM_OP_ERROR code.
-  bool applied;        // FEM_OP_SET: hardware changed, reply still to be queued
+/// Ordered protocol response for the unsupported external front end.
+struct FemReply {
+  uint8_t error;
+  bool waitForTx;
 };
 
 /// KISS transmit scheduling and completion states.
@@ -212,7 +199,7 @@ class KissModem {
   bool _signal_report_enabled;
   uint16_t _agc_reset_interval_sec;
   uint32_t _next_agc_reset_ms;
-  FemOp _fem_ops[KISS_FEM_OP_QUEUE_DEPTH];
+  FemReply _fem_ops[KISS_FEM_OP_QUEUE_DEPTH];
   uint8_t _fem_op_head;
   uint8_t _fem_op_count;
   uint8_t _tx_frame_buf[KISS_TX_FRAME_QUEUE_DEPTH][KISS_MAX_ENCODED_FRAME_SIZE];
@@ -258,19 +245,7 @@ class KissModem {
   void processTx();
   /// Perform a scheduled AGC reset when the receiver is idle.
   void maybeResetAgc();
-  /// Read one supported front-end gain bit into enabled.
-  bool queryFemGain(uint8_t bit, bool* enabled);
-  /// Apply one supported front-end gain bit.
-  bool setFemGain(uint8_t bit, bool enable);
-  /// Read supported and enabled front-end gain masks.
-  void readFemState(uint8_t* caps, uint8_t* values);
-  /// Queue the oldest front-end operation response.
-  bool queueFemReply();
-  /// Apply the selected front-end gain mask.
-  void applyFemState(uint8_t apply_mask, uint8_t value_mask);
-  /// Append one ordered front-end operation if space remains.
-  void enqueueFemOp(FemOpKind kind, uint8_t apply_mask, uint8_t value_mask);
-  /// Apply and acknowledge queued front-end operations.
+  void enqueueFemReply(uint8_t error, bool waitForTx);
   void processFemOps();
 
   /// Reply with the device public identity.
@@ -331,10 +306,6 @@ class KissModem {
   void handleSetAgcResetInterval(const uint8_t* data, uint16_t len);
   /// Reply with the AGC reset interval in seconds.
   void handleGetAgcResetInterval();
-  /// Queue a front-end gain change.
-  void handleSetFemState(const uint8_t* data, uint16_t len);
-  /// Queue a front-end gain readback.
-  void handleGetFemState();
   /// Apply receiver boosted-gain request if supported.
   void handleSetRxBoostedGain(const uint8_t* data, uint16_t len);
   /// Reply with receiver boosted-gain state.

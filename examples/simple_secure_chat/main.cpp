@@ -70,6 +70,7 @@ struct NodePrefs {
 /// Run the local terminal, contact store and mesh callbacks.
 class MyMesh : public BaseChatMesh, ContactVisitor {
   FILESYSTEM* _fs;
+  Adafruit_LittleFS terminalContacts;
   NodePrefs _prefs;
   float bandwidth = LORA_BW;
   uint8_t sf = LORA_SF, cr = LORA_CR;
@@ -81,9 +82,8 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
     if (_prefs.share_location) return createSelfAdvert(_prefs.node_name, _prefs.node_lat, _prefs.node_lon);
     return createSelfAdvert(_prefs.node_name);
   }
-  uint32_t expected_ack_crc;
+  PendingAck pending_ack{};
   ChannelDetails* _public;
-  unsigned long last_msg_sent;
   ContactInfo* curr_recipient;
   char command[512+10];
   uint8_t tmp_buf[256];
@@ -109,11 +109,12 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
 
   /// Load the validated contact snapshot, keeping stored encoded paths.
   void loadContacts() {
-    File file = contact_snapshot::open(_fs, "/contacts");
+    if (!m1::mountTerminal(terminalContacts)) m1::storageError();
+    File file = contact_snapshot::open(&terminalContacts, "/contacts", validContacts);
     if (file) {
       bool full = false;
       while (!full && file.position() < file.size() - 4) {
-        ContactInfo c;
+        ContactInfo c{};
         uint8_t pub_key[32];
         uint8_t unused;
         uint32_t reserved;
@@ -140,6 +141,23 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
     }
   }
 
+  /// Check all saved terminal records before adding any live contact.
+  static bool validContacts(File& file) {
+    constexpr size_t RecordSize = 140;
+    constexpr size_t TypeOffset = 32 + 32;
+    constexpr size_t PathLengthOffset = TypeOffset + 1 + 1 + 1 + 4;
+    const size_t end = file.size() - 4;
+    uint8_t record[RecordSize];
+    while (file.position() < end) {
+      if (file.read(record, sizeof(record)) != sizeof(record) ||
+          ContactInfo::isEmptyKey(record) ||
+          record[TypeOffset] == ADV_TYPE_NONE ||
+          (record[PathLengthOffset] != OUT_PATH_UNKNOWN &&
+           !mesh::Packet::isValidPathLen(record[PathLengthOffset]))) return false;
+    }
+    return file.position() == end && m1::healthy();
+  }
+
   /// Save a verified contact snapshot and report whether it committed.
   bool saveContacts() {
     const auto write = [&](File& file) {
@@ -163,7 +181,8 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
       }
       return true;
     };
-    return contact_snapshot::save(_fs, "/contacts", write);
+    return contact_snapshot::save(&terminalContacts, "/contacts", write,
+                                  file_snapshot::acceptContents, validContacts);
   }
 
   bool contactsPending = false;
@@ -245,7 +264,7 @@ protected:
     Serial.printf("  type: %s\n", getTypeName(contact.type));
     Serial.print("   public key: "); mesh::Utils::printHex(Serial, contact.id.pub_key, PUB_KEY_SIZE); Serial.println();
 
-    queueContacts();
+    if (!is_new) queueContacts();
   }
 
   /// Report a learned route and schedule the contact snapshot.
@@ -254,14 +273,15 @@ protected:
     queueContacts();
   }
 
-  /// Print the expected ACK round-trip time and clear the pending ACK code.
-  ContactInfo* processAck(const uint8_t *data) override {
-    if (memcmp(data, &expected_ack_crc, 4) == 0) {     // got an ACK from recipient
-      Serial.printf("   Got ACK! (round trip: %d millis)\n", _ms->getMillis() - last_msg_sent);
-      expected_ack_crc = 0;  // reset our expected hash, now that we have received ACK
-      return NULL;
-    }
-    return NULL;
+  bool processAck(const uint8_t* data, ContactInfo*& peer) override {
+    if (!consumeAck(pending_ack, data, peer)) return false;
+    Serial.printf("   Got ACK! (round trip: %lu millis)\n", _ms->getMillis() - pending_ack.msg_sent);
+    return true;
+  }
+
+  void onTxPermissionChanged() override {
+    BaseChatMesh::onTxPermissionChanged();
+    pending_ack.occupied = false;
   }
 
   /// Print a received peer message and apply an explicit clock-sync request.
@@ -318,6 +338,7 @@ protected:
 
   /// Tell the local operator that the expected ACK did not arrive in time.
   void onSendTimeout() override {
+    pending_ack.occupied = false;
     Serial.println("   ERROR: timed out, no ACK.");
   }
 
@@ -449,13 +470,18 @@ public:
     } else if (memcmp(command, "send ", 5) == 0) {
       if (curr_recipient) {
         const char *text = &command[5];
+        if (curr_recipient->type == ADV_TYPE_ROOM && (!*text || strlen(text) > MAX_POST_TEXT_LEN)) {
+          Serial.println("   ERROR: room posts require 1 to 151 bytes.");
+          return;
+        }
         uint32_t est_timeout;
 
+        uint32_t expected_ack_crc;
         int result = sendMessage(*curr_recipient, getRTCClock()->getCurrentTime(), 0, text, expected_ack_crc, est_timeout);
         if (result == MSG_SEND_FAILED) {
           Serial.println("   ERROR: unable to send.");
         } else {
-          last_msg_sent = _ms->getMillis();
+          pending_ack = {uint32_t(_ms->getMillis()), expected_ack_crc, curr_recipient->id, true};
           Serial.printf("   (message sent - %s)\n", result == MSG_SEND_SENT_FLOOD ? "FLOOD" : "DIRECT");
         }
       } else {

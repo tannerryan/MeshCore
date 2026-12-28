@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <helpers/UTF8Helpers.h>
+#include "../../examples/simple_room_server/RoomPost.h"
 
 /// Verify UTF-8 helpers keeps complete name within limit.
 TEST(UTF8Helpers, KeepsCompleteNameWithinLimit) {
@@ -34,6 +35,16 @@ TEST(UTF8Helpers, RejectsUnexpectedContinuationByte) {
   const char invalid[] = {'A', static_cast<char>(0x80), 'B', 0};
 
   EXPECT_EQ(1u, mesh::validUtf8PrefixLength(invalid, sizeof(invalid)));
+}
+
+TEST(UTF8Helpers, RoomPostFitsTheSignedPayloadInFull) {
+  const std::string prefix(149, 'A');
+  const std::string full = prefix + "é";
+  EXPECT_TRUE(PostInfo::validText(full.c_str()));
+  EXPECT_FALSE(PostInfo::validText((full + "B").c_str()));
+  EXPECT_FALSE(PostInfo::validText((prefix + "\xc3").c_str()));
+  EXPECT_FALSE(PostInfo::validText((prefix + "\xc0\x80").c_str()));
+  EXPECT_FALSE(PostInfo::validText(""));
 }
 
 /// Run UTF-8 length and malformed input checks.

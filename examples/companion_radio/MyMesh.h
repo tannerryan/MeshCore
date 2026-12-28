@@ -66,7 +66,6 @@
 struct AdvertPath {
   uint8_t pubkey_prefix[7];
   uint8_t path_len;
-  char    name[32];
   uint32_t recv_timestamp;
   uint8_t path[MAX_PATH_SIZE];
 };
@@ -180,7 +179,11 @@ protected:
   /// Schedule persistence and notify listeners when a path changes.
   void onContactPathUpdated(const ContactInfo &contact) override;
   /// Match an ACK to an expected message and its contact.
-  ContactInfo* processAck(const uint8_t *data) override;
+  bool processAck(const uint8_t* data, ContactInfo*& peer) override;
+  void onTxPermissionChanged() override {
+    BaseChatMesh::onTxPermissionChanged();
+    for (auto& entry : expected_ack_table) entry.occupied = false;
+  }
   /// Encode and queue a received direct message for the companion.
   void queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packet *pkt, uint32_t sender_timestamp,
                     const uint8_t *extra, int extra_len, const char *text);
@@ -255,7 +258,7 @@ public:
   }
 #endif
 
-  /// Report queued RF sends or unsaved contact changes.
+  /// Keep M1 awake for queued sends and imminent contact saves.
   bool hasPendingWork() const;
 
 private:
@@ -354,6 +357,7 @@ private:
 
   ContactsIterator _iter;
   uint32_t _iter_filter_since;
+  uint32_t _iter_started_at;
   uint32_t _most_recent_lastmod;
   uint32_t _active_ble_pin;
   bool _iter_started;
@@ -388,14 +392,8 @@ private:
   int offline_queue_len;
   Frame offline_queue[OFFLINE_QUEUE_SIZE];
 
-  /// Outbound message tag and contact awaiting an acknowledgement.
-  struct AckTableEntry {
-    unsigned long msg_sent;
-    uint32_t ack;
-    ContactInfo* contact;
-  };
   #define EXPECTED_ACK_TABLE_SIZE 8
-  AckTableEntry expected_ack_table[EXPECTED_ACK_TABLE_SIZE]; // circular table
+  PendingAck expected_ack_table[EXPECTED_ACK_TABLE_SIZE]{}; // circular table
   int next_ack_idx;
 
   #define ADVERT_PATH_TABLE_SIZE   16

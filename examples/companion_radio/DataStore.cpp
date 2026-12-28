@@ -19,6 +19,7 @@ void DataStore::begin(FILESYSTEM* extra) {
 
 #if defined(ESP32)
   #include <LittleFS.h>
+  #include <helpers/esp32/StorageReserve.h>
 #endif
 
 #if defined(NRF52_PLATFORM)
@@ -311,7 +312,7 @@ uint8_t DataStore::getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_b
   char path[64];
   makeBlobPath(key, key_len, path, sizeof(path));
 
-  File f = file_snapshot::open(_fs, path);
+  File f = file_snapshot::openExisting(_fs, path);
   if (!f) return 0;
   const size_t size = f.size();
   const bool ok = size <= MAX_TRANS_UNIT && size <= dest_capacity && f.read(dest_buf, size) == size;
@@ -324,12 +325,17 @@ bool DataStore::putBlobByKey(const uint8_t key[], int key_len, const uint8_t src
   char path[64];
   makeBlobPath(key, key_len, path, sizeof(path));
 
-  return file_snapshot::save(_fs, path, [&](File& f) {
+  if (!canStoreOptional()) return false;
+  // One cache writer, one staging file. LittleFS replaces a closed file
+  // atomically, leaving the previous advert readable until the rename.
+  constexpr char pending[] = "/bl/.tmp";
+  if (!file_snapshot::writePending(_fs, pending, [&](File& f) {
     return f.write(src_buf, len) == len;
   }, [&](File& check) {
     uint8_t data[MAX_TRANS_UNIT];
     return check.size() == len && check.read(data, len) == len && !memcmp(data, src_buf, len);
-  });
+  })) return false;
+  return _fs->rename(pending, path);
 }
 
 bool DataStore::deleteBlobByKey(const uint8_t key[], int key_len) {
@@ -337,6 +343,6 @@ bool DataStore::deleteBlobByKey(const uint8_t key[], int key_len) {
   char path[64];
   makeBlobPath(key, key_len, path, sizeof(path));
 
-  return file_snapshot::remove(_fs, path) && !_fs->exists(path);
+  return file_snapshot::removeIfPresent(_fs, path) && !_fs->exists(path);
 }
 #endif

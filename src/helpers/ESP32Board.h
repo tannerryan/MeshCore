@@ -15,7 +15,6 @@
 #include "soc/rtc.h"
 #include "esp_system.h"
 #include <driver/rtc_io.h>
-#include <helpers/KeyValueStore.h>
 
 /// Provide ESP32 board initialization, sleep, reset diagnostics and optional battery sensing.
 class ESP32Board : public mesh::MainBoard {
@@ -52,9 +51,6 @@ public:
   #endif    
   }
 
-  /// Accept the common preferences hook without retaining a board-specific reference.
-  void attachDynamicPrefs(KeyValueStore* prefs) { }
-
   /// Return the mean of four MCU temperature readings in degrees Celsius.
   float getMCUTemperature() override {
     float raw = 0;
@@ -78,9 +74,9 @@ public:
   }
 #endif
 
-  /// Attempt light sleep until a radio interrupt or optional timeout in seconds.
-  void sleep(uint32_t secs) override {
-    if (inhibit_sleep) {
+  /// Attempt light sleep until a radio interrupt or the millisecond deadline.
+  void sleepMillis(uint32_t duration) {
+    if (!duration || inhibit_sleep) {
       delay(1);
       return;
     }
@@ -91,9 +87,7 @@ public:
       return;
     }
 
-    if (secs > 0) {
-      esp_sleep_enable_timer_wakeup(secs * 1000000ULL); // Wake up periodically to do scheduled jobs
-    }
+    if (esp_sleep_enable_timer_wakeup(duration * 1000ULL) != ESP_OK) return;
 
     portENTER_CRITICAL(&sleepMux);
 
@@ -104,10 +98,10 @@ public:
       return;
     }
 
-    esp_sleep_enable_gpio_wakeup();
-    gpio_wakeup_enable((gpio_num_t)wakeupPin, GPIO_INTR_HIGH_LEVEL); // Wake up when receiving a LoRa packet
-
-    esp_light_sleep_start();
+    if (esp_sleep_enable_gpio_wakeup() == ESP_OK &&
+        gpio_wakeup_enable(wakeupPin, GPIO_INTR_HIGH_LEVEL) == ESP_OK) {
+      esp_light_sleep_start();
+    }
 
     // Avoid ISR flood during wakeup due to HIGH LEVEL interrupt
     gpio_wakeup_disable(wakeupPin);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "SettingsValidation.h"
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
@@ -34,9 +35,7 @@ struct LoRaProfile {
 
   /// Accept finite frequencies from 150 through 960 MHz.
   static bool validFrequency(float f) {
-    uint32_t bits;
-    memcpy(&bits, &f, sizeof(bits));
-    return (bits & 0x7f800000U) != 0x7f800000U && f >= 150 && f <= 960;
+    return settings::isFinite(f) && f >= 150 && f <= 960;
   }
 
   /// Check the board's discrete bandwidths and supported SF/CR range.

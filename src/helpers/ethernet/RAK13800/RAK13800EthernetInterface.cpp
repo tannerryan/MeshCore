@@ -6,6 +6,7 @@
 
 namespace {
 constexpr TickType_t RetryInterval = pdMS_TO_TICKS(30000);
+constexpr TickType_t LeaseInterval = pdMS_TO_TICKS(1000);
 SPIClass ethernetSpi(NRF_SPIM1, 29, 3, 30);
 
 /// Wait for link and acquire a verified static address or DHCP lease.
@@ -24,12 +25,13 @@ bool configureAddress(uint8_t* mac) {
 }
 
 void RAK13800EthernetInterface::begin() {
-  if (started) return;
+  if (worker) return;
   lastAttempt = xTaskGetTickCount();
-  started = xTaskCreate([](void* context) {
+  if (xTaskCreate([](void* context) {
     static_cast<RAK13800EthernetInterface*>(context)->run();
-  }, "eth_tcp", 1024, this, 1, nullptr) == pdPASS;
-  if (!started) Serial.println("Ethernet worker unavailable, retrying in 30s");
+  }, "eth_tcp", 1024, this, 1, &worker) != pdPASS) {
+    Serial.println("Ethernet worker unavailable, retrying in 30s");
+  }
 }
 
 void RAK13800EthernetInterface::run() {
@@ -53,7 +55,7 @@ void RAK13800EthernetInterface::run() {
     TickType_t lastCheck = xTaskGetTickCount();
     size_t sent = 0;
     for (;;) {
-      if (xTaskGetTickCount() - lastCheck >= pdMS_TO_TICKS(1000)) {
+      if (xTaskGetTickCount() - lastCheck >= LeaseInterval) {
         if (Ethernet.linkStatus() != LinkON) break;
         const int lease = Ethernet.maintain();
         if (lease == 1 || lease == 3 || uint32_t(Ethernet.localIP()) != address) break;
@@ -107,7 +109,12 @@ void RAK13800EthernetInterface::run() {
           if (count > 0) rxSize.store(count);
         }
       }
-      vTaskDelay(pdMS_TO_TICKS(client ? 2 : 25));
+      if (!listening && !accepting.load()) {
+        const TickType_t elapsed = xTaskGetTickCount() - lastCheck;
+        if (elapsed < LeaseInterval) ulTaskNotifyTake(pdTRUE, LeaseInterval - elapsed);
+      } else {
+        vTaskDelay(pdMS_TO_TICKS(client ? 2 : 25));
+      }
     }
     if (client) {
       state.store(State::Closed);
@@ -154,7 +161,7 @@ void RAK13800EthernetInterface::stopClient() {
 }
 
 void RAK13800EthernetInterface::loop() {
-  if (!started && xTaskGetTickCount() - lastAttempt >= RetryInterval) begin();
+  if (!worker && xTaskGetTickCount() - lastAttempt >= RetryInterval) begin();
   const State current = state.load();
   if (current == State::Closed) {
     if (connected) resetSession();

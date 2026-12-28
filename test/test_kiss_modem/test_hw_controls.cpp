@@ -86,53 +86,9 @@ public:
   int agc_resets = 0;
 };
 
-/// Board double exposing FEM command readbacks.
-class FemBoard : public mesh::MainBoard {
+class TestBoard : public mesh::MainBoard {
 public:
-  /// Return the synthetic board manufacturer.
-  const char* getManufacturerName() override { return "fem-board"; }
-
-  /// Process a board command in the synthetic fixture.
-  bool handleCommand(const char* command, uint32_t, char* reply) override {
-    commands++;
-    if (handleGain(command, reply, "rxgain", has_lna, lna, lna_sets, lna_sticks)) return true;
-    if (handleGain(command, reply, "txgain", has_pa, pa, pa_sets, pa_sticks)) return true;
-    return false;
-  }
-
-  bool has_lna = false, has_pa = false;
-  bool lna = false, pa = false;
-  int lna_sets = 0, pa_sets = 0;
-  bool lna_sticks = false, pa_sticks = false;  // set reports OK but the state does not change
-  bool unhandled = false;                       // board does not implement radio.fem.* at all
-  const char* odd_get_reply = nullptr;          // unexpected get wording
-  int commands = 0;
-
-private:
-  /// Apply a synthetic FEM gain command and format its readback.
-  bool handleGain(const char* command, char* reply, const char* name, bool has, bool& state, int& sets, bool sticks) {
-    if (unhandled) return false;
-    char get_cmd[32], set_cmd[32];
-    snprintf(get_cmd, sizeof(get_cmd), "get radio.fem.%s", name);
-    snprintf(set_cmd, sizeof(set_cmd), "set radio.fem.%s ", name);
-    if (strcmp(command, get_cmd) == 0) {
-      if (!has) strcpy(reply, "Error: unsupported");
-      else if (odd_get_reply) strcpy(reply, odd_get_reply);
-      else sprintf(reply, "> %s", state ? "on" : "off");
-      return true;
-    }
-    if (strncmp(command, set_cmd, strlen(set_cmd)) == 0) {
-      if (!has) {
-        strcpy(reply, "Error: unsupported");
-      } else {
-        sets++;
-        if (!sticks) state = strcmp(command + strlen(set_cmd), "on") == 0;
-        strcpy(reply, "OK - LoRa FEM gain changed");
-      }
-      return true;
-    }
-    return false;
-  }
+  float getMCUTemperature() override { return NAN; }
 };
 
 /// Sensor double with no telemetry.
@@ -149,7 +105,7 @@ protected:
   mesh::LocalIdentity identity;
   ZeroRNG rng;
   AgcRadio radio;
-  FemBoard board;
+  TestBoard board;
   NoSensors sensors;
   KissModem modem;
 
@@ -293,12 +249,8 @@ TEST_F(KissHwControlTest, CapabilitiesOnBareBoardAreAgcOnly) {
   EXPECT_EQ(hw1({HW_CMD_GET_CAPABILITIES}), (std::vector<uint8_t>{0x9B, 0x01, 0x00, 0x00, 0x00}));
 }
 
-/// Verify kiss hw control capabilities reflect board FEM.
-TEST_F(KissHwControlTest, CapabilitiesReflectBoardFem) {
-  board.has_lna = true;
-  EXPECT_EQ(hw1({HW_CMD_GET_CAPABILITIES}), (std::vector<uint8_t>{0x9B, 0x03, 0x00, 0x00, 0x00}));
-  board.has_pa = true;
-  EXPECT_EQ(hw1({HW_CMD_GET_CAPABILITIES}), (std::vector<uint8_t>{0x9B, 0x07, 0x00, 0x00, 0x00}));
+TEST_F(KissHwControlTest, UnavailableTemperatureHasNoNumericReading) {
+  EXPECT_EQ(hw1({HW_CMD_GET_MCU_TEMP}), (std::vector<uint8_t>{HW_RESP_ERROR, HW_ERR_NO_CALLBACK}));
 }
 
 /// Verify kiss hw control AGC interval defaults to thirty two seconds.
@@ -373,61 +325,8 @@ TEST_F(KissHwControlTest, FemUnsupportedOnBareBoard) {
   EXPECT_EQ(hw1({HW_CMD_GET_FEM_STATE}), (std::vector<uint8_t>{0x9F, 0x00, 0x00}));
   EXPECT_EQ(hw1({HW_CMD_SET_FEM_STATE, HW_FEM_RX_GAIN, HW_FEM_RX_GAIN}), ERR_UNSUPPORTED);
   EXPECT_EQ(hw1({HW_CMD_SET_FEM_STATE, HW_FEM_TX_GAIN, 0}), ERR_UNSUPPORTED);
-}
-
-/// Verify kiss hw control FEM set RX leaves TX untouched.
-TEST_F(KissHwControlTest, FemSetRxLeavesTxUntouched) {
-  board.has_lna = board.has_pa = true;
-  board.pa = true;
-  EXPECT_EQ(hw1({HW_CMD_SET_FEM_STATE, HW_FEM_RX_GAIN, HW_FEM_RX_GAIN}), (std::vector<uint8_t>{0x9F, 0x03, 0x03}));
-  EXPECT_TRUE(board.lna);
-  EXPECT_EQ(board.pa_sets, 0);
-
-  EXPECT_EQ(hw1({HW_CMD_SET_FEM_STATE, HW_FEM_TX_GAIN, 0}), (std::vector<uint8_t>{0x9F, 0x03, 0x01}));
-  EXPECT_FALSE(board.pa);
-  EXPECT_EQ(board.lna_sets, 1);
-}
-
-/// Verify kiss hw control FEM partial capability rejects whole request.
-TEST_F(KissHwControlTest, FemPartialCapabilityRejectsWholeRequest) {
-  board.has_lna = true;
-  EXPECT_EQ(hw1({HW_CMD_SET_FEM_STATE, HW_FEM_RX_GAIN | HW_FEM_TX_GAIN, HW_FEM_RX_GAIN | HW_FEM_TX_GAIN}), ERR_UNSUPPORTED);
-  EXPECT_EQ(board.lna_sets, 0);
-  EXPECT_EQ(hw1({HW_CMD_GET_FEM_STATE}), (std::vector<uint8_t>{0x9F, 0x01, 0x00}));
-}
-
-/// Verify kiss hw control FEM unknown bits are unsupported.
-TEST_F(KissHwControlTest, FemUnknownBitsAreUnsupported) {
-  board.has_lna = board.has_pa = true;
-  EXPECT_EQ(hw1({HW_CMD_SET_FEM_STATE, 0x04, 0x04}), ERR_UNSUPPORTED);
-}
-
-/// Verify kiss hw control FEM unhandled commands mean unsupported.
-TEST_F(KissHwControlTest, FemUnhandledCommandsMeanUnsupported) {
-  board.has_lna = board.has_pa = true;
-  board.unhandled = true;
-  EXPECT_EQ(hw1({HW_CMD_GET_FEM_STATE}), (std::vector<uint8_t>{0x9F, 0x00, 0x00}));
-  EXPECT_EQ(hw1({HW_CMD_GET_CAPABILITIES}), (std::vector<uint8_t>{0x9B, 0x01, 0x00, 0x00, 0x00}));
-  EXPECT_EQ(hw1({HW_CMD_SET_FEM_STATE, HW_FEM_RX_GAIN, HW_FEM_RX_GAIN}), ERR_UNSUPPORTED);
-}
-
-/// Verify kiss hw control FEM unexpected get wording means unsupported.
-TEST_F(KissHwControlTest, FemUnexpectedGetWordingMeansUnsupported) {
-  board.has_lna = true;
-  board.odd_get_reply = "> enabled";
-  EXPECT_EQ(hw1({HW_CMD_GET_FEM_STATE}), (std::vector<uint8_t>{0x9F, 0x00, 0x00}));
-  EXPECT_EQ(hw1({HW_CMD_SET_FEM_STATE, HW_FEM_RX_GAIN, HW_FEM_RX_GAIN}), ERR_UNSUPPORTED);
-  EXPECT_EQ(board.lna_sets, 0);
-}
-
-/// Verify kiss hw control FEM set that does not take replies with read back state.
-TEST_F(KissHwControlTest, FemSetThatDoesNotTakeRepliesWithReadBackState) {
-  board.has_lna = board.has_pa = true;
-  board.lna_sticks = true;  // board says OK but LNA stays off
-  EXPECT_EQ(hw1({HW_CMD_SET_FEM_STATE, HW_FEM_RX_GAIN | HW_FEM_TX_GAIN, HW_FEM_RX_GAIN | HW_FEM_TX_GAIN}),
-            (std::vector<uint8_t>{0x9F, 0x03, 0x02}));
-  EXPECT_FALSE(board.lna);
-  EXPECT_TRUE(board.pa);
+  EXPECT_EQ(hw1({HW_CMD_SET_FEM_STATE, 0x80, 0}), ERR_UNSUPPORTED);
+  EXPECT_EQ(hw1({HW_CMD_SET_FEM_STATE, 0, 0}), (std::vector<uint8_t>{0x9F, 0, 0}));
 }
 
 /// Verify kiss hw control FEM short payload is invalid length.
@@ -435,32 +334,8 @@ TEST_F(KissHwControlTest, FemShortPayloadIsInvalidLength) {
   EXPECT_EQ(hw1({HW_CMD_SET_FEM_STATE, HW_FEM_RX_GAIN}), (std::vector<uint8_t>{HW_RESP_ERROR, HW_ERR_INVALID_LENGTH}));
 }
 
-/// Verify kiss hw control FEM set during TX is deferred until after TX done.
-TEST_F(KissHwControlTest, FemSetDuringTxIsDeferredUntilAfterTxDone) {
-  board.has_lna = true;
-  startTxAndHold();
-  serial.takeHardwareFrames();
-
-  EXPECT_TRUE(hw({HW_CMD_SET_FEM_STATE, HW_FEM_RX_GAIN, HW_FEM_RX_GAIN}).empty());
-  EXPECT_TRUE(hw({HW_CMD_SET_FEM_STATE, HW_FEM_RX_GAIN, 0}).empty());  // queued behind the first
-  EXPECT_EQ(board.lna_sets, 0);
-
-  radio.send_complete = true;
-  modem.loop();  // TX done, with the FEM still held.
-  modem.loop();  // The queued completion releases the FEM in order.
-  for (int i = 0; i < 3; i++) modem.loop();
-  auto frames = serial.takeHardwareFrames();
-  ASSERT_EQ(frames.size(), 3U);
-  EXPECT_EQ(frames[0], (std::vector<uint8_t>{HW_RESP_TX_DONE, 0x01}));
-  EXPECT_EQ(frames[1], (std::vector<uint8_t>{0x9F, 0x01, 0x01}));
-  EXPECT_EQ(frames[2], (std::vector<uint8_t>{0x9F, 0x01, 0x00}));
-  EXPECT_FALSE(board.lna);
-  EXPECT_EQ(board.lna_sets, 2);
-}
-
 /// Verify kiss hw control pipelined FEM requests are answered in arrival order.
 TEST_F(KissHwControlTest, PipelinedFemRequestsAreAnsweredInArrivalOrder) {
-  board.has_lna = true;
   startTxAndHold();
   serial.takeHardwareFrames();
 
@@ -474,55 +349,31 @@ TEST_F(KissHwControlTest, PipelinedFemRequestsAreAnsweredInArrivalOrder) {
   auto frames = serial.takeHardwareFrames();
   ASSERT_EQ(frames.size(), 5U);
   EXPECT_EQ(frames[0], (std::vector<uint8_t>{HW_RESP_TX_DONE, 0x01}));
-  EXPECT_EQ(frames[1], (std::vector<uint8_t>{0x9F, 0x01, 0x01}));
-  EXPECT_EQ(frames[2], (std::vector<uint8_t>{0x9F, 0x01, 0x01}));
+  EXPECT_EQ(frames[1], ERR_UNSUPPORTED);
+  EXPECT_EQ(frames[2], (std::vector<uint8_t>{0x9F, 0, 0}));
   EXPECT_EQ(frames[3], ERR_UNSUPPORTED);
   EXPECT_EQ(frames[4], (std::vector<uint8_t>{HW_RESP_ERROR, HW_ERR_INVALID_LENGTH}));
-  EXPECT_EQ(board.lna_sets, 1);
 }
 
 /// Verify kiss hw control FEM queue overflow replies TX busy immediately.
 TEST_F(KissHwControlTest, FemQueueOverflowRepliesTxBusyImmediately) {
-  board.has_lna = true;
   startTxAndHold();
   serial.takeHardwareFrames();
   for (int i = 0; i < KISS_FEM_OP_QUEUE_DEPTH; i++) {
     EXPECT_TRUE(hw({HW_CMD_SET_FEM_STATE, HW_FEM_RX_GAIN, HW_FEM_RX_GAIN}).empty());
   }
   EXPECT_EQ(hw1({HW_CMD_GET_FEM_STATE}), (std::vector<uint8_t>{HW_RESP_ERROR, HW_ERR_TX_BUSY}));
-  EXPECT_EQ(board.lna_sets, 0);
 }
 
 /// Verify kiss hw control FEM get with nothing queued is answered during TX.
 TEST_F(KissHwControlTest, FemGetWithNothingQueuedIsAnsweredDuringTx) {
-  board.has_lna = true;
   startTxAndHold();
   serial.takeHardwareFrames();
-  EXPECT_EQ(hw1({HW_CMD_GET_FEM_STATE}), (std::vector<uint8_t>{0x9F, 0x01, 0x00}));
-}
-
-/// Verify kiss hw control FEM get during deferred set is answered after set.
-TEST_F(KissHwControlTest, FemGetDuringDeferredSetIsAnsweredAfterSet) {
-  board.has_lna = true;
-  startTxAndHold();
-  serial.takeHardwareFrames();
-
-  EXPECT_TRUE(hw({HW_CMD_SET_FEM_STATE, HW_FEM_RX_GAIN, HW_FEM_RX_GAIN}).empty());
-  EXPECT_TRUE(hw({HW_CMD_GET_FEM_STATE}).empty());
-
-  radio.send_complete = true;
-  modem.loop();
-  modem.loop();
-  auto frames = serial.takeHardwareFrames();
-  ASSERT_EQ(frames.size(), 3U);
-  EXPECT_EQ(frames[0], (std::vector<uint8_t>{HW_RESP_TX_DONE, 0x01}));
-  EXPECT_EQ(frames[1], (std::vector<uint8_t>{0x9F, 0x01, 0x01}));
-  EXPECT_EQ(frames[2], (std::vector<uint8_t>{0x9F, 0x01, 0x01}));
+  EXPECT_EQ(hw1({HW_CMD_GET_FEM_STATE}), (std::vector<uint8_t>{0x9F, 0, 0}));
 }
 
 /// Verify kiss hw control deferred FEM replies survive host backpressure.
 TEST_F(KissHwControlTest, DeferredFemRepliesSurviveHostBackpressure) {
-  board.has_lna = true;
   hw({HW_CMD_SET_SIGNAL_REPORT, 0});  // one output frame per RX packet
   startTxAndHold();
   serial.takeHardwareFrames();
@@ -535,22 +386,19 @@ TEST_F(KissHwControlTest, DeferredFemRepliesSurviveHostBackpressure) {
   modem.onPacketReceived(0, 0, PKT, sizeof(PKT));
   radio.send_complete = true;
   for (int i = 0; i < 5; i++) modem.loop();
-  EXPECT_TRUE(board.lna);  // applied once TxDone was queued, reply still held
 
   serial.blocked = false;
   for (int i = 0; i < 5; i++) modem.loop();
-  EXPECT_EQ(board.lna_sets, 1);
 
   auto frames = serial.takeHardwareFrames();
   ASSERT_EQ(frames.size(), 3U);
   EXPECT_EQ(frames[0], (std::vector<uint8_t>{HW_RESP_TX_DONE, 0x01}));
-  EXPECT_EQ(frames[1], (std::vector<uint8_t>{0x9F, 0x01, 0x01}));
-  EXPECT_EQ(frames[2], (std::vector<uint8_t>{0x9F, 0x01, 0x01}));
+  EXPECT_EQ(frames[1], ERR_UNSUPPORTED);
+  EXPECT_EQ(frames[2], (std::vector<uint8_t>{0x9F, 0, 0}));
 }
 
 /// Verify kiss hw control immediate FEM reply survives host backpressure.
 TEST_F(KissHwControlTest, ImmediateFemReplySurvivesHostBackpressure) {
-  board.has_lna = true;
   hw({HW_CMD_SET_SIGNAL_REPORT, 0});
 
   serial.blocked = true;
@@ -559,14 +407,12 @@ TEST_F(KissHwControlTest, ImmediateFemReplySurvivesHostBackpressure) {
   modem.onPacketReceived(0, 0, PKT, sizeof(PKT));  // output queue now full
   serial.pushRx({KISS_FEND, KISS_CMD_SETHARDWARE, HW_CMD_SET_FEM_STATE, HW_FEM_RX_GAIN, HW_FEM_RX_GAIN, KISS_FEND});
   modem.loop();
-  EXPECT_TRUE(board.lna);
 
   serial.blocked = false;
   for (int i = 0; i < 5; i++) modem.loop();
   auto frames = serial.takeHardwareFrames();
-  ASSERT_EQ(frames.size(), 1U);  // FemState, not TxBusy
-  EXPECT_EQ(frames[0], (std::vector<uint8_t>{0x9F, 0x01, 0x01}));
-  EXPECT_EQ(board.lna_sets, 1);
+  ASSERT_EQ(frames.size(), 1U);
+  EXPECT_EQ(frames[0], ERR_UNSUPPORTED);
 }
 
 /// Fixture adding radio RX gain callbacks.

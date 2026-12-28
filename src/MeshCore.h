@@ -56,10 +56,6 @@ public:
   virtual uint16_t getBattMilliVolts() = 0;
   /// Return MCU temperature in degrees Celsius, or NAN if unavailable.
   virtual float getMCUTemperature() { return NAN; }
-  /// Apply an ADC scale factor. Returns false when the board does not support it.
-  virtual bool setAdcMultiplier(float multiplier) { return false; };
-  /// Return the current ADC scale factor, or zero if unsupported.
-  virtual float getAdcMultiplier() const { return 0.0f; }
   /// Return a board-owned, persistent manufacturer name string.
   virtual const char* getManufacturerName() const = 0;
   /// Prepare board peripherals immediately before radio transmission.
@@ -76,10 +72,6 @@ public:
   virtual uint32_t getIRQGpio() { return -1; }
   /// Sleep for secs seconds where the board supports low-power sleep.
   virtual void sleep(uint32_t secs)  { /* no op */ }
-  /// Read the board GPIO value mask, or zero if unsupported.
-  virtual uint32_t getGpio() { return 0; }
-  /// Write a board GPIO value mask where supported.
-  virtual void setGpio(uint32_t values) {}
   /// Return a BD_STARTUP code.
   virtual uint8_t getStartupReason() const = 0;
   /// Write the bootloader version to version. Returns false if unavailable.

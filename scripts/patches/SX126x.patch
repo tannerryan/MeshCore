@@ -1,0 +1,13 @@
+--- a/SX126x.cpp
++++ b/SX126x.cpp
+@@ -1119,6 +1119,10 @@
+
+       // wait for BUSY to go low (= PA ramp up done)
++      const TickType_t busyStart = xTaskGetTickCount();
+       while(this->mod->hal->digitalRead(this->mod->getGpio())) {
+         this->mod->hal->yield();
++        if(xTaskGetTickCount() - busyStart >= pdMS_TO_TICKS(100)) {
++          return(RADIOLIB_ERR_SPI_CMD_TIMEOUT);
++        }
+       }
+     } break;

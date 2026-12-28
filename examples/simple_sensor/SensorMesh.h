@@ -62,15 +62,15 @@ public:
   /// Erase the node filesystem and report whether the reset succeeded.
   bool formatFileSystem() override;
   /// Queue a local or flooded self-advertisement after the requested millisecond delay.
-  void sendSelfAdvertisement(int delay_millis, bool flood) override;
+  bool sendSelfAdvertisement(int delay_millis, bool flood) override;
   /// Schedule or disable local advertisements in two-minute increments.
   void updateAdvertTimer() override;
   /// Schedule or disable flood advertisements in hourly increments.
   void updateFloodAdvertTimer() override;
   /// Ignore logging requests because the sensor role keeps no packet log.
   void setLoggingOn(bool enable) override {  }
-  /// Accept log removal as a no-op for this role.
-  void eraseLogFile() override { }
+  /// Report that this role has no packet log.
+  bool eraseLogFile() override { return false; }
   /// Produce no log output for this role.
   void dumpLogFile() override { }
   /// Request the transmit power in dBm from the radio driver.
@@ -93,8 +93,6 @@ public:
   void applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) override;
   /// Start assembling a temporary region map for a multiline import.
   void startRegionsLoad() override;
-  /// Persist the active region map and report success.
-  bool saveRegions() override;
   /// Refresh the default flood scope or clear it when the region is removed.
   void onDefaultRegionChanged(const RegionEntry* r) override;
 
@@ -150,8 +148,6 @@ protected:
   virtual void onSensorDataRead(uint32_t sample_time_ms) = 0;
   /// Write up to max_num summaries for the requested sample ages in seconds and return the count.
   virtual int querySeriesData(uint32_t start_secs_ago, uint32_t end_secs_ago, MinMaxAvg dest[], int max_num) = 0;
-  /// Let the application claim a command before common CLI processing.
-  virtual bool handleCustomCommand(uint32_t sender_timestamp, char* command, char* reply) { return false; }
 
   /// Return the configured airtime budget multiplier.
   float getAirtimeBudgetFactor() const override;
@@ -223,7 +219,7 @@ private:
   /// Process an access list or password login and return the reply length, or zero on rejection.
   uint8_t handleLoginReq(const mesh::Identity& sender, const uint8_t* secret, uint32_t sender_timestamp, const uint8_t* data, bool is_flood);
   /// Dispatch a client request and return the response length, or zero for no reply.
-  uint8_t handleRequest(ClientInfo* from, uint32_t sender_timestamp, uint8_t req_type, uint8_t* payload, size_t payload_len);
+  uint8_t handleRequest(const mesh::Packet& request, ClientInfo* from, uint32_t sender_timestamp, uint8_t req_type, uint8_t* payload, size_t payload_len);
   /// Build a sensor advertisement using this node identity and current preferences.
   mesh::Packet* createSelfAdvert();
 

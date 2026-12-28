@@ -27,7 +27,7 @@
 #define LPP_UNIXTIME 133            // 4 bytes, unsigned
 #define LPP_GYROMETER 134           // 2 bytes per axis, 0.01 °/s
 #define LPP_COLOUR 135              // 1 byte per RGB Color
-#define LPP_GPS 136                 // 3 byte lon/lat 0.0001 °, 3 bytes alt 0.01 meter
+#define LPP_GPS 136                 // 3 bytes each for latitude and longitude (0.0001°), then altitude (0.01 m).
 #define LPP_SWITCH 142              // 1 byte, 0/1
 #define LPP_POLYLINE 240            // 1 byte size, 1 byte delta factor, 3 byte lon/lat 0.0001° * factor, n (size-8) bytes deltas
 
@@ -91,7 +91,6 @@ public:
       case LPP_TEMPERATURE:
       case LPP_CONCENTRATION:
       case LPP_BAROMETRIC_PRESSURE:
-      case LPP_RELATIVE_HUMIDITY:
       case LPP_ALTITUDE:
       case LPP_VOLTAGE:
       case LPP_CURRENT:
@@ -102,7 +101,16 @@ public:
     return 1;
   }
 
-  /// Check complete sensor delta records and the larger GPS snapshot footprint.
+  /// Subscription thresholds retain the two-byte humidity field in tenths.
+  static uint8_t getDeltaSize(uint8_t type) {
+    return type == LPP_RELATIVE_HUMIDITY ? 2 : getDataSize(type);
+  }
+
+  static uint32_t getDeltaMultiplier(uint8_t type) {
+    return type == LPP_RELATIVE_HUMIDITY ? 10 : getMultiplier(type);
+  }
+
+  /// GPS thresholds use the first four bytes of a full nine-byte GPS slot.
   static bool validDeltaRecords(const uint8_t* data, size_t length, size_t snapshotCapacity, bool& hasGPS) {
     hasGPS = false;
     if (!data || length > snapshotCapacity) return false;
@@ -110,14 +118,9 @@ public:
       if (length - i < 3) return false;
       const uint8_t type = data[i + 1];
       const bool gps = type == LPP_GPS;
-      const size_t deltaSize = gps ? getDataSize(LPP_DISTANCE) : getDataSize(type);
-      const size_t snapshotSize = gps ? getDataSize(LPP_GPS) : deltaSize;
-      if ((!gps && deltaSize > 4) || i + 2 + deltaSize > length ||
-          i + 2 + snapshotSize > snapshotCapacity) return false;
-      if (gps) {
-        if (i + 2 + deltaSize != length) return false;
-        hasGPS = true;
-      }
+      const size_t deltaSize = getDeltaSize(type);
+      if ((!gps && deltaSize > 4) || deltaSize > length - i - 2) return false;
+      if (gps) hasGPS = true;
       i += 2 + deltaSize;
     }
     return true;
@@ -136,8 +139,9 @@ public:
         return 100;
       case LPP_TEMPERATURE:
       case LPP_BAROMETRIC_PRESSURE:
-      case LPP_RELATIVE_HUMIDITY:
         return 10;
+      case LPP_RELATIVE_HUMIDITY:
+        return 2;
     }
     return 1;
   }

@@ -81,4 +81,5 @@ public:
   void queueInbound(mesh::Packet* packet, uint32_t scheduled_for) override;
   /// Take the earliest queued inbound packet that is due, or return null.
   mesh::Packet* getNextInbound(uint32_t now) override;
+  bool hasInbound() const override { return rx_queue.count() != 0; }
 };

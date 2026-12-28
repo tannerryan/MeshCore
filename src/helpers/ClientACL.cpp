@@ -1,12 +1,14 @@
 #include "ClientACL.h"
 #include <helpers/FileSnapshot.h>
+#include <helpers/BaseSerialInterface.h>
+
+static constexpr size_t ClientBytes = PUB_KEY_SIZE + 1 + 4 + 2 + 1 + MAX_PATH_SIZE;
 
 /** Validate all serialized entries before optionally copying them to clients. */
 static bool readClients(File& file, ClientInfo* clients = nullptr) {
-  constexpr unsigned size = 136;
-  if (file.size() % size || file.size() > MAX_CLIENTS * size) return false;
+  if (file.size() % ClientBytes || file.size() > MAX_CLIENTS * ClientBytes) return false;
   uint8_t keys[MAX_CLIENTS][PUB_KEY_SIZE];
-  for (size_t i = 0; i < file.size() / size; ++i) {
+  for (size_t i = 0; i < file.size() / ClientBytes; ++i) {
     ClientInfo c{};
     uint16_t reserved;
     if (file.read(keys[i], PUB_KEY_SIZE) != PUB_KEY_SIZE ||
@@ -15,8 +17,7 @@ static bool readClients(File& file, ClientInfo* clients = nullptr) {
         file.read(reinterpret_cast<uint8_t*>(&reserved), 2) != 2 || reserved ||
         file.read(&c.out_path_len, 1) != 1 ||
         (c.out_path_len != OUT_PATH_UNKNOWN && !mesh::Packet::isValidPathLen(c.out_path_len)) ||
-        file.read(c.out_path, MAX_PATH_SIZE) != MAX_PATH_SIZE ||
-        file.read(c.shared_secret, PUB_KEY_SIZE) != PUB_KEY_SIZE) return false;
+        file.read(c.out_path, MAX_PATH_SIZE) != MAX_PATH_SIZE) return false;
     for (size_t j = 0; j < i; ++j) if (!memcmp(keys[j], keys[i], PUB_KEY_SIZE)) return false;
     if (clients) {
       c.id = mesh::Identity(keys[i]);
@@ -33,7 +34,7 @@ void ClientACL::load(FILESYSTEM* fs, const mesh::LocalIdentity& self_id) {
   if (!file_snapshot::load(fs, "/s_contacts", [](File& file) { return readClients(file); },
       [&](File& file) {
         if (!readClients(file, clients)) return false;
-        num_clients = file.size() / 136;
+        num_clients = file.size() / ClientBytes;
         return true;
       }, found)) file_snapshot::storageError();
   for (int i = 0; i < num_clients; ++i) {
@@ -51,13 +52,12 @@ bool ClientACL::save(FILESYSTEM* fs, bool (*filter)(ClientInfo*)) {
       auto c = &clients[i];
       if (c->permissions == 0 || c->shared_login || (filter && !filter(c))) continue;    // skip deleted/transient entries, or by filter function
 
-      bool success = (file.write(c->id.pub_key, 32) == 32);
+      bool success = (file.write(c->id.pub_key, PUB_KEY_SIZE) == PUB_KEY_SIZE);
       success = success && (file.write((uint8_t *) &c->permissions, 1) == 1);
       success = success && (file.write((uint8_t *) &c->extra.room.sync_since, 4) == 4);
       success = success && (file.write(unused, 2) == 2);
       success = success && (file.write((uint8_t *)&c->out_path_len, 1) == 1);
-      success = success && (file.write(c->out_path, 64) == 64);
-      success = success && (file.write(c->shared_secret, PUB_KEY_SIZE) == PUB_KEY_SIZE);
+      success = success && (file.write(c->out_path, MAX_PATH_SIZE) == MAX_PATH_SIZE);
 
       if (!success) return false;
     }
@@ -125,6 +125,7 @@ bool ClientACL::applyPermissions(const mesh::LocalIdentity& self_id, const uint8
       clients[i] = clients[i + 1];
       i++;
     }
+    clients[num_clients] = ClientInfo{};
   } else {
     if (key_len < PUB_KEY_SIZE) return false;   // need complete pubkey when adding/modifying
 
@@ -137,4 +138,24 @@ bool ClientACL::applyPermissions(const mesh::LocalIdentity& self_id, const uint8
     self_id.calcSharedSecret(c->shared_secret, pubkey);
   }
   return true;
+}
+
+uint8_t ClientACL::replyCapacity(const mesh::Packet& request) {
+  // Direct replies are padded to whole blocks. Flood replies include the path in the encrypted data.
+  if (request.isRouteFlood()) return MAX_PACKET_PAYLOAD - 2 - CIPHER_BLOCK_SIZE - 5 - request.getPathByteLen();
+  return (MAX_FRAME_SIZE - 2) / CIPHER_BLOCK_SIZE * CIPHER_BLOCK_SIZE;
+}
+
+uint8_t ClientACL::writeAccessList(uint8_t (&reply)[MAX_PACKET_PAYLOAD], const mesh::Packet& request,
+                                   bool adminsOnly) const {
+  const uint8_t capacity = replyCapacity(request);
+  uint8_t offset = 4;
+  for (int i = 0; i < num_clients && offset + 7 <= capacity; ++i) {
+    const auto& client = clients[i];
+    if (!client.permissions || (adminsOnly && !client.isAdmin())) continue;
+    memcpy(reply + offset, client.id.pub_key, 6);
+    offset += 6;
+    reply[offset++] = client.permissions;
+  }
+  return offset;
 }

@@ -51,6 +51,11 @@ NOTICE_FILE = re.compile(r"^(licen[cs]es?|copying|notices?|copyrights?)([ ._-].*
 NRF_CRYPTO = "libraries/Adafruit_nRFCrypto/src"
 M7_SDK = "framework-arduinoespressif32-esp32s3-libs"
 CH390_PATCH = "variants/thinknode_m7/ch390-startup.patch"
+DRIVER_PATCHES = {
+    "rak4631": {"RadioLib": ("SX126x", "SX126x_config"),
+                "framework-arduinoadafruitnrf52": ("Uart",), "Wire": ("Wire_nRF52",)},
+    "thinknode_m7": {"RadioLib": ("LR11x0",)},
+}
 EMBEDDED = {
     "rak4631": {
         "ARM CryptoCell CC310": (
@@ -239,12 +244,6 @@ def installed_package(core, name, version):
     return roots[0]
 
 
-def linked_bsec(toolchain, executable):
-    nm = toolchain / "bin" / ("arm-none-eabi-nm.exe" if os.name == "nt" else "arm-none-eabi-nm")
-    symbols = captured(str(nm), "--defined-only", str(executable))
-    return bool(re.search(r"^\w+\s+[Tt]\s+bsec_(?:init|do_steps)\b", symbols, re.MULTILINE))
-
-
 def linked_libraries(core, versions, board, executable):
     package, target = (("toolchain-gccarmnoneeabi", "arm-none-eabi") if board == "rak4631" else
                        ("toolchain-xtensa-esp-elf", "xtensa-esp32s3-elf"))
@@ -253,11 +252,13 @@ def linked_libraries(core, versions, board, executable):
     output = captured(str(nm), "--defined-only", str(executable))
     symbols = re.findall(r"^\w+\s+[Tt]\s+(\S+)", output, re.MULTILINE)
     linked = {name for name, prefix in LINK_PREFIX.items() if any(s.startswith(prefix) for s in symbols)}
+    bsec = False
     if board == "rak4631":
         linked.difference_update(("esp_littlefs", "littlefs"))
+        bsec = bool(re.search(r"^\w+\s+[Tt]\s+bsec_(?:init|do_steps)\b", output, re.MULTILINE))
     if "FreeRTOS" not in linked or (board == "rak4631" and "ARM CryptoCell CC310" not in linked):
         raise ValueError(f"Missing expected SDK symbols in {executable}")
-    return linked
+    return linked, bsec
 
 
 def embedded_components(archive, framework, board):
@@ -310,7 +311,7 @@ def library_inputs(log, installed, framework):
     return result
 
 
-def write_inventory(directory, stem, board, paths, log, version, target, git_sha, bsec):
+def write_inventory(directory, stem, board, paths, log, version, target, git_sha):
     core = Path(paths["core_dir"])
     platform = "nordicnrf52" if board == "rak4631" else "espressif32"
     sources = [(core / "platforms" / platform, "platform", None)]
@@ -327,7 +328,7 @@ def write_inventory(directory, stem, board, paths, log, version, target, git_sha
     if board == "rak4631":
         sources.append((Path("lib/nrf52"), "library", None))
     build_path = Path(paths["build_dir"]) / target
-    linked = linked_libraries(core, versions, board, build_path / "firmware.elf")
+    linked, bsec = linked_libraries(core, versions, board, build_path / "firmware.elf")
     components = []
     with ZipFile(directory / f"{stem}-notices.zip", "w") as archive:
         add_notices(archive, Path("."), "MeshCore", recursive=False)
@@ -379,6 +380,16 @@ def write_inventory(directory, stem, board, paths, log, version, target, git_sha
                 })
         for path, kind, resolved_version in sources:
             part = component(path, kind, resolved_version)
+            for driver in DRIVER_PATCHES[board].get(part["name"], ()):
+                patch = f"scripts/patches/{driver}.patch"
+                patched = build_path / f"drivers/{driver}.cpp"
+                archive.writestr(stable_zipinfo(f"MeshCore/{patch}"), Path(patch).read_bytes())
+                if part["name"] != "RadioLib":
+                    add_header_notices(archive, patched, f"{kind}/{part['name']}")
+                part.setdefault("properties", []).extend([
+                    {"name": "meshcore:patch", "value": patch},
+                    {"name": "meshcore:patched-source-sha256", "value": sha256(patched)},
+                ])
             if part["name"] in ("Crypto", "Adafruit BMP085 Library", "Adafruit BMP280 Library",
                                 "Adafruit_VL53L0X", "RAK13800-W5100S", "Arduino_LPS22HB", "nrf52",
                                 "CayenneLPP"):
@@ -494,6 +505,7 @@ def write_inventory(directory, stem, board, paths, log, version, target, git_sha
     }
     write_json(directory / f"{stem}.cdx.json", result)
     validate_inventory(directory, stem, target, version, git_sha)
+    return bsec
 
 
 def stable_zipinfo(name, compression=ZIP_DEFLATED):
@@ -601,7 +613,7 @@ def validate_esp(app, merged, flash_limit):
     validate_esp_image(combined[:PARTITION_OFFSET_M7])
     partitions = []
     for offset in range(PARTITION_OFFSET_M7, PARTITION_OFFSET_M7 + 0xc00, 32):
-        magic, kind, _, start, size = struct.unpack_from("<HBBII", combined, offset)
+        magic, kind, subtype, start, size, label = struct.unpack_from("<HBBII16s", combined, offset)
         if magic == 0xebeb:
             expected_digest = hashlib.md5(combined[PARTITION_OFFSET_M7:offset], usedforsecurity=False).digest()
             if combined[offset + 2:offset + 16] != b"\xff" * 14 or combined[offset + 16:offset + 32] != expected_digest:
@@ -609,15 +621,19 @@ def validate_esp(app, merged, flash_limit):
             break
         if magic != 0x50aa or start < 0x9000 or not size or start + size > FLASH_SIZE_M7:
             raise ValueError("ESP32-S3 merged image has an invalid partition table")
-        partitions.append((start, start + size, kind))
+        partitions.append((start, start + size, kind, subtype, label.rstrip(b"\0")))
     else:
         raise ValueError("ESP32-S3 merged image partition table is incomplete")
     partitions.sort()
     if any(first[1] > second[0] for first, second in zip(partitions, partitions[1:])):
         raise ValueError("ESP32-S3 merged image contains overlapping partitions")
-    if [(start, end) for start, end, kind in partitions if kind == 0] != [
+    if [(start, end) for start, end, kind, _, _ in partitions if kind == 0] != [
             (APP_OFFSET_M7, APP_OFFSET_M7 + flash_limit)]:
         raise ValueError("ESP32-S3 merged image application partition does not match the board")
+    # Arduino LittleFS mounts the spiffs-labelled partition in huge_app.csv.
+    for entry in ((0x9000, 0xe000, 1, 2, b"nvs"), (0x310000, 0x3f0000, 1, 0x82, b"spiffs")):
+        if entry not in partitions:
+            raise ValueError("ESP32-S3 data partition does not match the board")
     if combined[APP_OFFSET_M7:] != application:
         raise ValueError("ESP32-S3 merged image does not contain the built application")
     return application
@@ -683,12 +699,7 @@ def build(paths, board, target):
             shutil.copyfile(app, stage / f"{stem}.bin")
             shutil.copyfile(merged, stage / f"{stem}-merged.bin")
         check_identifier(application, firmware_version)
-        bsec = board == "rak4631" and linked_bsec(
-            installed_package(Path(paths["core_dir"]), "toolchain-gccarmnoneeabi",
-                              installed_packages(log)["toolchain-gccarmnoneeabi"]),
-            build_path / "firmware.elf",
-        )
-        write_inventory(stage, stem, board, paths, log, version, target, commit, bsec)
+        bsec = write_inventory(stage, stem, board, paths, log, version, target, commit)
         write_json(stage / f"{stem}-build.json", {
             "commit": commit, "version": version, "firmware_version": firmware_version,
             "target": target, "board": board,
@@ -721,6 +732,8 @@ def validate_inventory(directory, stem, target, version, commit):
         board = "rak4631" if target.startswith(BOARDS["rak4631"]) else "thinknode_m7"
         if board == "rak4631":
             required.update(("framework/framework-arduinoadafruitnrf52/LICENSE",
+                             "framework/framework-arduinoadafruitnrf52/SOURCE-NOTICES.txt",
+                             "library/Wire/SOURCE-NOTICES.txt",
                              "library/ARM CryptoCell CC310/license.txt",
                              "library/Arduino_LPS22HB/LICENSE.txt", "library/Arduino_LPS22HB/SOURCE-NOTICES.txt",
                              "library/MicroNMEA/LICENSE", "MeshCore/variants/rak4631/SOURCE-NOTICES.txt",
@@ -784,6 +797,13 @@ def validate_inventory(directory, stem, target, version, commit):
         if f"MeshCore/{CH390_PATCH}" in required and (
                 "ESP32-CH390" not in parts or archive.read(f"MeshCore/{CH390_PATCH}") != Path(CH390_PATCH).read_bytes()):
             raise ValueError(f"Missing or mismatched CH390 patch or inventory for {target}")
+        for name, drivers in DRIVER_PATCHES[board].items():
+            properties = parts.get(name, {}).get("properties", [])
+            for driver in drivers:
+                patch = f"scripts/patches/{driver}.patch"
+                if ({"name": "meshcore:patch", "value": patch} not in properties or
+                        f"MeshCore/{patch}" not in names or archive.read(f"MeshCore/{patch}") != Path(patch).read_bytes()):
+                    raise ValueError(f"Invalid {driver} inventory or patch notices for {target}")
         for name, (sdk_version, _, _, copyright_text, binary) in EMBEDDED[board].items():
             part = parts.get(name, {})
             props = {p["name"]: p["value"] for p in part.get("properties", [])}

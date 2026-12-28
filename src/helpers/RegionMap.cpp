@@ -1,7 +1,6 @@
 #include "RegionMap.h"
 #include <helpers/FileSnapshot.h>
 #include <helpers/TxtDataHelpers.h>
-#include <SHA256.h>
 
 /// Adapt a fixed text buffer to the write-only stream used by the region exporter.
 class BufStream : public Stream {
@@ -105,10 +104,11 @@ bool RegionMap::importLine(char* line, RegionEntry* (&stack)[8], RegionMap& acti
 }
 
 bool RegionMap::readMap(File& file) {
-  uint8_t pad[128];
+  constexpr size_t header = 11, entry = 36;
   num_regions = 0;
-  if (file.size() < 10 || (file.size() - 10) % 164 || file.size() > 10 + MAX_REGION_ENTRIES * 164 ||
-      file.read(pad, 3) != 3 || pad[0] || pad[1] || pad[2] ||
+  if (file.size() < header || (file.size() - header) % entry ||
+      file.size() > header + MAX_REGION_ENTRIES * entry ||
+      file.read((uint8_t*)&modified, sizeof(modified)) != sizeof(modified) ||
       file.read((uint8_t*)&default_id, 2) != 2 || file.read((uint8_t*)&home_id, 2) != 2 ||
       file.read(&wildcard.flags, 1) != 1 || (wildcard.flags & ~3) ||
       file.read((uint8_t*)&next_id, 2) != 2 || !next_id) return false;
@@ -117,8 +117,7 @@ bool RegionMap::readMap(File& file) {
     if (file.read((uint8_t*)&r.id, 2) != 2 || !r.id || r.id >= next_id || findById(r.id) ||
         file.read((uint8_t*)&r.parent, 2) != 2 || file.read((uint8_t*)r.name, 31) != 31 ||
         !r.name[0] || !memchr(r.name, 0, sizeof(r.name)) || findByName(r.name) ||
-        file.read(&r.flags, 1) != 1 || (r.flags & ~3) || file.read(pad, 128) != 128) return false;
-    for (auto byte : pad) if (byte) return false;
+        file.read(&r.flags, 1) != 1 || (r.flags & ~3)) return false;
     for (auto p = r.name; *p; ++p) if (!is_name_char(*p)) return false;
     ++num_regions;
   }
@@ -143,12 +142,9 @@ bool RegionMap::load(FILESYSTEM* fs, const char* path) {
   return found;
 }
 
-bool RegionMap::save(FILESYSTEM* _fs, const char* path) {
-  return file_snapshot::save(_fs, path ? path : "/regions2", [&](File& file) {
-    uint8_t pad[128];
-    memset(pad, 0, sizeof(pad));
-
-    bool success = file.write(pad, 3) == 3;  // reserved header
+bool RegionMap::save(FILESYSTEM* fs, uint32_t timestamp) {
+  const bool saved = file_snapshot::save(fs, "/regions2", [&](File& file) {
+    bool success = file.write((uint8_t*)&timestamp, sizeof(timestamp)) == sizeof(timestamp);
     success = success && file.write((uint8_t *) &default_id, sizeof(default_id)) == sizeof(default_id);
     success = success && file.write((uint8_t *) &home_id, sizeof(home_id)) == sizeof(home_id);
     success = success && file.write((uint8_t *) &wildcard.flags, sizeof(wildcard.flags)) == sizeof(wildcard.flags);
@@ -162,7 +158,6 @@ bool RegionMap::save(FILESYSTEM* _fs, const char* path) {
         success = success && file.write((uint8_t *) &r->parent, sizeof(r->parent)) == sizeof(r->parent);
         success = success && file.write((uint8_t *) r->name, sizeof(r->name)) == sizeof(r->name);
         success = success && file.write((uint8_t *) &r->flags, sizeof(r->flags)) == sizeof(r->flags);
-        success = success && file.write(pad, sizeof(pad)) == sizeof(pad);
         if (!success) break; // write failed
       }
     }
@@ -171,6 +166,8 @@ bool RegionMap::save(FILESYSTEM* _fs, const char* path) {
     RegionMap candidate(*_store);
     return candidate.readMap(file);
   });
+  if (saved) modified = timestamp;
+  return saved;
 }
 
 RegionEntry* RegionMap::putRegion(const char* name, uint16_t parent_id, uint16_t id) {
@@ -327,11 +324,9 @@ void RegionMap::printChildRegions(int indent, const RegionEntry* parent, Stream&
     out.print(' ');
   }
 
-  if (parent->flags & REGION_DENY_FLOOD) {
-    out.printf("%s%s\n", skip_hash(parent->name), parent->id == home_id ? "^" : "");
-  } else {
-    out.printf("%s%s F\n", skip_hash(parent->name), parent->id == home_id ? "^" : "");
-  }
+  out.print(skip_hash(parent->name));
+  if (parent->id == home_id) out.print('^');
+  out.print((parent->flags & REGION_DENY_FLOOD) ? "\n" : " F\n");
 
   for (int i = 0; i < num_regions; i++) {
     auto r = &regions[i];

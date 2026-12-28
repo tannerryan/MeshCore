@@ -1,5 +1,6 @@
 #include "UITask.h"
 #include <helpers/ui/UITiming.h>
+#include <helpers/MonotonicMillis.h>
 #include <Arduino.h>
 #include <helpers/TxtDataHelpers.h>
 #include "target.h"
@@ -98,7 +99,7 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
   _userButtonAnalog->onLongPress([this]() { handleButtonLongPress(); });
   _userButtonAnalog->onAnyPress([this]() { handleButtonAnyPress(); });
 #endif
-  ui_started_at = millis();
+  ui_started_at = arduinoUptimeMillis();
 }
 
 void UITask::notify(UIEventType t) {
@@ -265,7 +266,7 @@ void UITask::renderCurrScreen() {
     sprintf(tmp, "%d", _msgcount);
     _display->print(tmp);
     _display->setColor(UIColor::secondary_txt); // last color will be kept on T114
-  } else if ((millis() - ui_started_at) < BOOT_SCREEN_MILLIS) { // boot screen
+  } else if ((arduinoUptimeMillis() - ui_started_at) < BOOT_SCREEN_MILLIS) { // boot screen
     // meshcore logo
     _display->setColor(UIColor::corp_blue);
     int logoWidth = 128;
@@ -402,7 +403,7 @@ void UITask::userLedHandler() {
   }
 #endif
 
-  if (cur_time > next_change) {
+  if (uiDeadlinePassed(cur_time, next_change)) {
     if (state == 0) {
       state = 1;
       last_increment = (_msgcount > 0) ? LED_ON_MSG_MILLIS : LED_ON_MILLIS;
@@ -424,11 +425,11 @@ void UITask::userLedHandler() {
   }
 #elif defined(PIN_STATUS_LED)
   static int state = 0;
-  static int next_change = 0;
+  static uint32_t next_change = 0;
   static int last_increment = 0;
 
-  int cur_time = millis();
-  if (cur_time > next_change) {
+  uint32_t cur_time = millis();
+  if (uiDeadlinePassed(cur_time, next_change)) {
     if (state == 0) {
       state = 1;
       if (_msgcount > 0) {
@@ -489,7 +490,7 @@ void UITask::loop() {
 
   if (_display != NULL && _display->isOn()) {
     static bool _firstBoot = true;
-    if(_firstBoot && (millis() - ui_started_at) >= BOOT_SCREEN_MILLIS) {
+    if(_firstBoot && (arduinoUptimeMillis() - ui_started_at) >= BOOT_SCREEN_MILLIS) {
       _need_refresh = true;
       _firstBoot = false;
     }
@@ -638,7 +639,7 @@ void UITask::handleButtonQuadruplePress() {
 
 void UITask::handleButtonLongPress() {
   MESH_DEBUG_PRINTLN("UITask: long press triggered");
-  if (millis() - ui_started_at < 8000) {   // long press in first 8 seconds since startup -> CLI/rescue
+  if (arduinoUptimeMillis() - ui_started_at < 8000) {   // long press in first 8 seconds since startup -> CLI/rescue
     the_mesh->enterCLIRescue();
   } else {
     shutdown();

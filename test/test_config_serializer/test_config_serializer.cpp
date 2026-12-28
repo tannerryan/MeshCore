@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 #include "helpers/ConfigSerializer.h"
-#include "helpers/DynamicConfigSerializer.h"
 
 #define TEST_INT_S  "56"
 #define TEST_INT     56
@@ -29,20 +28,6 @@ class MockPrintStream : public Stream {
     int len = 0;
     uint8_t _buf[1024];
 
-    /// Append a signed decimal value to captured output.
-    size_t printSigned(long long value) {
-        char text[24];
-        snprintf(text, sizeof(text), "%lld", value);
-        return Print::print(text);
-    }
-
-    /// Append an unsigned decimal value to captured output.
-    size_t printUnsigned(unsigned long long value) {
-        char text[24];
-        snprintf(text, sizeof(text), "%llu", value);
-        return Print::print(text);
-    }
-
 public:
     /// Write bytes to the simulated output stream.
     size_t write(uint8_t b) override {
@@ -51,27 +36,6 @@ public:
             return 1;
         }
         return 0;
-    }
-
-    /// Format a value into the simulated output stream.
-    size_t print(unsigned char v, int r) override { return printUnsigned(v); }
-    /// Format a value into the simulated output stream.
-    size_t print(int v, int r) override { return printSigned(v); }
-    /// Format a value into the simulated output stream.
-    size_t print(unsigned int v, int r) override { return printUnsigned(v); }
-    /// Format a value into the simulated output stream.
-    size_t print(long v, int r) override { return printSigned(v); }
-    /// Format a value into the simulated output stream.
-    size_t print(unsigned long v, int r) override { return printUnsigned(v); }
-    /// Format a value into the simulated output stream.
-    size_t print(long long v, int r) override { return printSigned(v); }
-    /// Format a value into the simulated output stream.
-    size_t print(unsigned long long v, int r) override { return printUnsigned(v); }
-    /// Format a value into the simulated output stream.
-    size_t print(double v, int p = 2) override {
-        char text[32];
-        snprintf(text, sizeof(text), "%.*f", p, v);
-        return Print::print(text);
     }
 
     /// Return captured output length in bytes.
@@ -261,97 +225,23 @@ TEST(ConfigSerializer, LoadSerial_EmptyObjectWithWhitespace) {
     EXPECT_TRUE(match);
 }
 
-/// Return stored values under their own keys.
-TEST(DynamicConfigSerializer, GetSet_Basic) {
-    DynamicConfigSerializer data;
+/// Accept the full unsigned period range without wrapping invalid values.
+TEST(ConfigSerializer, UnsignedSeconds) {
+    struct Period : ConfigSerializer {
+        uint32_t seconds = 0;
+        void structure() override { def("seconds", seconds); }
+    } period;
+    MockInputStream maximum("{seconds:4294967295}");
+    ASSERT_TRUE(period.loadSerial(maximum));
+    EXPECT_EQ(period.seconds, UINT32_MAX);
 
-    bool s1 = data.setByKey("age", "11");
-    bool s2 = data.setByKey("name", "Scott");
-    EXPECT_TRUE(s1 && s2);
-
-    char tmp[32];
-    bool g1 = data.getByKey("age", tmp, 31);
-    EXPECT_TRUE(g1);
-    EXPECT_STREQ("11", tmp);
-
-    bool g2 = data.getByKey("name", tmp, 31);
-    EXPECT_TRUE(g2);
-    EXPECT_STREQ("Scott", tmp);
+    for (const char* input : {"{seconds:4294967296}", "{seconds:-1}", "{seconds:12x}"}) {
+        MockInputStream invalid(input);
+        period.seconds = 77;
+        period.loadSerial(invalid);
+        EXPECT_EQ(period.seconds, 77U);
+    }
 }
-
-/// Replace one value without changing another stored key.
-TEST(DynamicConfigSerializer, Set_Replaces) {
-    DynamicConfigSerializer data;
-
-    bool s1 = data.setByKey("age", "11");
-    bool s2 = data.setByKey("name", "Scott");
-    EXPECT_TRUE(s1 && s2);
-
-    bool s3 = data.setByKey("age", "333");
-    EXPECT_TRUE(s3);
-
-    char tmp[32];
-    bool g1 = data.getByKey("age", tmp, 31);
-    EXPECT_TRUE(g1);
-    EXPECT_STREQ("333", tmp);
-
-    bool g2 = data.getByKey("name", tmp, 31);
-    EXPECT_TRUE(g2);
-    EXPECT_STREQ("Scott", tmp);
-}
-
-/// Report a missing key without treating it as a stored value.
-TEST(DynamicConfigSerializer, GetUnknown_Fail) {
-    DynamicConfigSerializer data;
-
-    bool s1 = data.setByKey("age", "11");
-    EXPECT_TRUE(s1);
-
-    char tmp[32];
-    bool g2 = data.getByKey("name", tmp, 31);
-    EXPECT_FALSE(g2);
-}
-
-/// Serialize dynamic string values with their keys in insertion order.
-TEST(DynamicConfigSerializer, SaveCustom_Basic) {
-    MockPrintStream s;
-    DynamicConfigSerializer data;
-
-    bool s1 = data.setByKey("age", "11");
-    bool s2 = data.setByKey("name", "Scott");
-    EXPECT_TRUE(s1 && s2);
-
-    bool success = data.saveSerial(s);
-    EXPECT_TRUE(success);
-
-    auto l = s.getLength();
-    char tmp[128];
-    memcpy(tmp, s.getBytes(), l);
-    tmp[l] = 0;
-
-    const char* expect = "{age:\"11\",name:\"Scott\"}";
-    EXPECT_STREQ(expect, tmp);
-}
-
-/// Restore keyed string values from a serialized object.
-TEST(DynamicConfigSerializer, LoadCustom_Basic) {
-    MockInputStream s("{age:\"" TEST_INT_S "\",name:\"Scott\"}");
-    DynamicConfigSerializer data;
-
-    bool success = data.loadSerial(s);
-    EXPECT_TRUE(success);
-
-    char tmp[32];
-    bool g1 = data.getByKey("age", tmp, 31);
-    EXPECT_TRUE(g1);
-    EXPECT_STREQ(TEST_INT_S, tmp);
-
-    bool g2 = data.getByKey("name", tmp, 31);
-    EXPECT_TRUE(g2);
-    EXPECT_STREQ("Scott", tmp);
-}
-
-// ── main ───────────────────────────────────────────────────────
 
 /// Run configuration serialization and parsing checks.
 int main(int argc, char** argv) {

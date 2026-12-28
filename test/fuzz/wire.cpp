@@ -23,7 +23,7 @@ struct Input {
     return *bytes++;
   }
 
-  /// Consume two fuzz bytes as a little-endian value.
+  /// Consume two fuzz bytes, high byte first.
   uint16_t word() {
     const uint16_t high = take();
     return (high << 8) | take();

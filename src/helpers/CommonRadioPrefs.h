@@ -37,9 +37,8 @@ public:
   /// Set channel-activity detection preference.
   virtual void setCadEnabled(bool en) = 0;
 
-  /// Return raw radio interrupt threshold setting.
+  /// Interference threshold in dB above the noise floor. Zero disables the check.
   virtual uint8_t getIntThresh() const = 0;
-  /// Set raw radio interrupt threshold setting.
   virtual void setIntThresh(uint8_t t) = 0;
 
   /// Return boosted receive-gain preference.

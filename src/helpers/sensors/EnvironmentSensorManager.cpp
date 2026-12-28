@@ -404,7 +404,7 @@ static uint8_t init_rak12035(TwoWire* wire, uint8_t addr) {
   // RAK12035 requires setup() before begin().
   RAK12035.setup(*wire);
   if (!RAK12035.begin(addr)) return 0;
-#ifdef ENABLE_RAK12035_CALIBRATION
+#if ENABLE_RAK12035_CALIBRATION
   return 2;  // moisture channel + calibration channel
 #else
   return 1;
@@ -413,13 +413,16 @@ static uint8_t init_rak12035(TwoWire* wire, uint8_t addr) {
 /// Report soil conditions or publish and update the calibration limits.
 static void query_rak12035(uint8_t ch, uint8_t sub_ch, CayenneLPP& lpp) {
   if (sub_ch == 0) {
-    lpp.addTemperature(ch, RAK12035.get_sensor_temperature());
-    lpp.addPercentage(ch, RAK12035.get_sensor_moisture());
+    float temperature;
+    if (RAK12035.get_sensor_temperature(temperature)) lpp.addTemperature(ch, temperature);
+    const uint8_t moisture = RAK12035.get_sensor_moisture();
+    if (moisture <= 100) lpp.addPercentage(ch, moisture);
   } else {
-#ifdef ENABLE_RAK12035_CALIBRATION
-    float cap = RAK12035.get_sensor_capacitance();
-    float wet = RAK12035.get_humidity_full();
-    float dry = RAK12035.get_humidity_zero();
+#if ENABLE_RAK12035_CALIBRATION
+    const uint16_t cap = RAK12035.get_sensor_capacitance();
+    const uint16_t wet = RAK12035.get_humidity_full();
+    const uint16_t dry = RAK12035.get_humidity_zero();
+    if (cap == UINT16_MAX || wet == UINT16_MAX || dry == UINT16_MAX) return;
     lpp.addFrequency(ch, cap);
     lpp.addTemperature(ch, wet);
     lpp.addPower(ch, dry);
@@ -647,31 +650,31 @@ bool EnvironmentSensorManager::querySensors(uint8_t requester_permissions, Cayen
 
 
 int EnvironmentSensorManager::getNumSettings() const {
-  int settings = 0;
-  #if ENV_INCLUDE_GPS
-    if (gps_detected) settings += 1;  // GPS enablement
-  #endif
-  return settings;
+#if ENV_INCLUDE_GPS
+  return gps_detected ? 2 : 1;
+#else
+  return 0;
+#endif
 }
 
 const char* EnvironmentSensorManager::getSettingName(int i) const {
-  int settings = 0;
-  #if ENV_INCLUDE_GPS
-    if (gps_detected && i == settings++) {
-      return "gps";
-    }
-  #endif
-  return NULL;
+#if ENV_INCLUDE_GPS
+  if (gps_detected && i == 0) return "gps";
+  if (i == getNumSettings() - 1) return "gps_interval";
+#endif
+  return nullptr;
 }
 
 const char* EnvironmentSensorManager::getSettingValue(int i) const {
-  int settings = 0;
-  #if ENV_INCLUDE_GPS
-    if (gps_detected && i == settings++) {
-      return _location->isGpsOn() ? "1" : "0";
-    }
-  #endif
-  return NULL;
+#if ENV_INCLUDE_GPS
+  if (gps_detected && i == 0) return _location->isGpsOn() ? "1" : "0";
+  if (i == getNumSettings() - 1) {
+    static char seconds[11];
+    snprintf(seconds, sizeof(seconds), "%lu", (unsigned long)gps_update_interval_sec);
+    return seconds;
+  }
+#endif
+  return nullptr;
 }
 
 bool EnvironmentSensorManager::setSettingValue(const char* name, const char* value) {
@@ -702,18 +705,16 @@ void EnvironmentSensorManager::initBasicGPS() {
 void EnvironmentSensorManager::loop() {
 
   #if ENV_INCLUDE_GPS
-  static unsigned long next_gps_update = 0;
   _location->loop();
-  if ((long)(millis() - next_gps_update) > 0) {
-
-    if (_location->isGpsOn() && _location->hasValidFix()) {
+  if (_location->isGpsOn() && arduinoUptimeMillis() >= next_gps_update) {
+    if (_location->hasValidFix()) {
       node_lat = ((double)_location->getLatitude())/1000000.;
       node_lon = ((double)_location->getLongitude())/1000000.;
       MESH_DEBUG_PRINTLN("lat %f lon %f", node_lat, node_lon);
       node_altitude = ((double)_location->getAltitude()) / 1000.0;
       MESH_DEBUG_PRINTLN("lat %f lon %f alt %f", node_lat, node_lon, node_altitude);
+      next_gps_update = arduinoUptimeMillis() + (gps_update_interval_sec ? gps_update_interval_sec : 1) * 1000ULL;
     }
-    next_gps_update = millis() + (gps_update_interval_sec * 1000);
   }
   #endif
   #if ENV_INCLUDE_BME680_BSEC

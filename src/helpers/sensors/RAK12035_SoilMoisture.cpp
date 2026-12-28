@@ -36,33 +36,13 @@ void RAK12035_SoilMoisture::setup(TwoWire &i2c)
 
 bool RAK12035_SoilMoisture::begin(uint8_t addr)
 {
-    if (_i2c == nullptr) {
-        MESH_DEBUG_PRINTLN("RAK12035 ERROR: I2C bus not set!");
-        return false;
-}
-
-    uint16_t _dry_cal = 200;
-    uint16_t _wet_cal = 600;
-    uint8_t _version = 0;
-    uint8_t _addr;
-
-#if ENABLE_RAK12035_CALIBRATION 
-    // Calibration builds seed both limits. Telemetry queries then track the dry maximum and wet minimum.
-    uint16_t _wet = 2000;
-     set_humidity_full(_wet);
-
-   uint16_t _dry = 50;
-   set_humidity_zero(_dry);
+    _addr = addr;
+    if (!_i2c || !query_sensor()) return false;
+#if ENABLE_RAK12035_CALIBRATION
+    // Track the dry maximum and wet minimum on the calibration channel.
+    if (!set_humidity_full(2000) || !set_humidity_zero(50)) return false;
 #endif
-
-       if (query_sensor()) {
-             MESH_DEBUG_PRINTLN("begin() - Sensor responded with valid version");
-             return true;
-    }
-    else {
-        MESH_DEBUG_PRINTLN("begin() - Sensor version FAIL");
-        return false;
-    }
+    return true;
 }
 
 uint16_t RAK12035_SoilMoisture::get_sensor_capacitance()            //Command 01 - (r) 2 byte
@@ -70,7 +50,7 @@ uint16_t RAK12035_SoilMoisture::get_sensor_capacitance()            //Command 01
     uint8_t buf[2] = {0};
     if (!read_rak12035(SOILMOISTURESENSOR_GET_CAPACITANCE, buf, 2)) {
         MESH_DEBUG_PRINTLN("Function 1: get_capacitance() FAIL: Bad data returned = %02X %02X", buf[0], buf[1]);
-        return (buf[0] << 8) | buf[1];   // return raw for debugging
+        return UINT16_MAX;
     }
     uint16_t cap = (buf[0] << 8) | buf[1];
     MESH_DEBUG_PRINTLN("Function 1: get_capacitance() SUCCESS: Capacitance = %d", cap);
@@ -105,30 +85,17 @@ uint8_t RAK12035_SoilMoisture::get_sensor_version()                 // Command 0
 {
     uint8_t v = 0;
 
-    read_rak12035(SOILMOISTURESENSOR_GET_VERSION, &v, 1);
-    if (!read_rak12035(SOILMOISTURESENSOR_GET_VERSION, &v, 1)) {
-    MESH_DEBUG_PRINTLN("Function 4: get_sensor_version() FAIL: Bad data returned = %02X", v);
-        return v;
-    }
-    MESH_DEBUG_PRINTLN("Function 4: get_sensor_version() SUCCESS: Version = %02X", v);
-    return v;
+    return read_rak12035(SOILMOISTURESENSOR_GET_VERSION, &v, 1) ? v : 0;
 }
 
-
-float RAK12035_SoilMoisture::get_sensor_temperature()               //Command 05 - (r) 2 bytes
+bool RAK12035_SoilMoisture::get_sensor_temperature(float& celsius)
 {
-    uint8_t buf[2] = {0};
-    if (!read_rak12035(SOILMOISTURESENSOR_GET_TEMPERATURE, buf, 2)) {
-        MESH_DEBUG_PRINTLN("Function 5: get_temperature() FAIL: Bad data returned = %02X %02X", buf[0], buf[1]);
-        return (buf[0] << 8) | buf[1];   // raw data returned for debugging 0XFFFF is error
-    }
-    // Sensor returns a 16-bit signed integer (°C * 10)
-    int16_t raw = (buf[0] << 8) | buf[1];
-    float tempC = raw / 10.0f;
-    MESH_DEBUG_PRINTLN("Function 5: get_temperature() SUCCESS: Raw=%04X  Temp=%.1f C", raw, tempC);
-    return tempC;
+    uint8_t buf[2];
+    if (!read_rak12035(SOILMOISTURESENSOR_GET_TEMPERATURE, buf, 2)) return false;
+    const int16_t raw = (buf[0] << 8) | buf[1];
+    celsius = raw / 10.0f;
+    return true;
 }
-
 
 bool RAK12035_SoilMoisture::sensor_sleep()                          //Command 06 - (w) 1 byte
 {
@@ -176,62 +143,21 @@ bool RAK12035_SoilMoisture::set_humidity_zero(uint16_t zero)          //Command 
 
 uint8_t RAK12035_SoilMoisture::get_sensor_moisture()                    //Command 09 - (r) 1 byte
 {
-// Load calibration values from sensor 
-    _wet_cal = get_humidity_full();
-    _dry_cal = get_humidity_zero();
-
-    MESH_DEBUG_PRINTLN("Function 9: get_moisture() - Read from sensor or calculate from capacitance");
-
-    // Read sensor version
-    uint8_t v = get_sensor_version();
-
-    // If version > 2, read moisture directly from the sensor
-    if (v > 2) {
-        MESH_DEBUG_PRINTLN("Version > 02 - Reading moisture directly from sensor");
-        uint8_t moisture = get_sensor_humid();
-        MESH_DEBUG_PRINTLN("get_moisture() Direct Read = %d%%", moisture);
+    if (_version > 2) {
+        uint8_t moisture;
+        if (!read_rak12035(SOILMOISTURESENSOR_GET_MOISTURE, &moisture, 1) || moisture > 100)
+            return UINT8_MAX;
         return moisture;
     }
-    // Otherwise calculate moisture from capacitance
-    MESH_DEBUG_PRINTLN("Calculating moisture from capacitance");
 
-    uint16_t cap = get_sensor_capacitance();
-
-    // Clamp capacitance between calibration points
-    if (_dry_cal < _wet_cal) {
-        if (cap <= _dry_cal) cap = _dry_cal;
-        if (cap >= _wet_cal) cap = _wet_cal;
-
-        float pct = (_wet_cal - cap) * 100.0f / (_wet_cal - _dry_cal);
-        if (pct > 100.0f) pct = 100.0f;
-
-        MESH_DEBUG_PRINTLN("get_moisture Case 1() Calculated = %d%%", (uint8_t)pct);
-        return (uint8_t)pct;
-    } else {
-        if (cap >= _dry_cal) cap = _dry_cal;
-        if (cap <= _wet_cal) cap = _wet_cal;
-
-        float pct = (_dry_cal - cap) * 100.0f / (_dry_cal - _wet_cal);
-        if (pct > 100.0f) pct = 100.0f;
-
-        MESH_DEBUG_PRINTLN("get_moisture Case 2() Calculated = %d%%", (uint8_t)pct);
-        return (uint8_t)pct;
-    }
+    const int32_t dry = get_humidity_zero();
+    const int32_t wet = get_humidity_full();
+    if (dry == UINT16_MAX || wet == UINT16_MAX || dry == wet) return UINT8_MAX;
+    const int32_t cap = get_sensor_capacitance();
+    if (cap == UINT16_MAX) return UINT8_MAX;
+    const int32_t percent = (cap - dry) * 100 / (wet - dry);
+    return constrain(percent, 0, 100);
 }
-
-
-uint8_t RAK12035_SoilMoisture::get_sensor_humid()                   //Command 09 - (r) 1 byte
-{
-    uint8_t moisture = 0;
-
-    if (!read_rak12035(SOILMOISTURESENSOR_GET_MOISTURE, &moisture, 1)) {
-        MESH_DEBUG_PRINTLN("Function 9: get_sensor_humid() FAIL: Bad data returned = %02X", moisture);
-        return moisture; // raw fallback
-    }
-    MESH_DEBUG_PRINTLN("Function 9: get_sensor_humid() SUCCESS: Moisture = %d%%",moisture);
-    return moisture;
-}
-
 
 uint16_t RAK12035_SoilMoisture::get_humidity_full()                 //Command 0A - (r) 2 bytes
 {
@@ -265,42 +191,6 @@ uint16_t RAK12035_SoilMoisture::get_humidity_zero()                 //Command 0B
 }
 
 
-bool RAK12035_SoilMoisture::getEvent(uint8_t *humidity, uint16_t *temp)
-{
-    // Read moisture (0-100%)
-    uint8_t moist = get_sensor_moisture();
-    if (moist == 0xFF)      //error indicator
-        return false;
-    MESH_DEBUG_PRINTLN("getEvent() - Humidity = %d", moist);  
-    *humidity = moist;
-
-    //Read temperature (degrees C)
-    uint16_t t = get_sensor_temperature();
-    if (t == 0XFFFF) // error indicator
-    return false;
-    
-    *temp = t; 
-    MESH_DEBUG_PRINTLN("getEvent() - Temperature = %d", t);   
-    return true;
-}
-
-bool RAK12035_SoilMoisture::sensor_on()
-{
-    uint8_t data;
-	uint8_t v = 0;
-    uint32_t timeout = millis();
-	while ((!query_sensor()))
-	{
-		if ((millis() - timeout) > 50){
-            MESH_DEBUG_PRINTLN("reset() - Timeout, no response from I2C commands");
-            return false;
-        }
-        else {
-			delay(10);
-        }
-    }
-}
-
 bool RAK12035_SoilMoisture::reset()
 {
     MESH_DEBUG_PRINTLN("reset() - Begin poling in 100mS intervals for a non-zero version");
@@ -330,20 +220,11 @@ bool RAK12035_SoilMoisture::reset()
     }
 }
 
- bool RAK12035_SoilMoisture::query_sensor()
+bool RAK12035_SoilMoisture::query_sensor()
 {
-    uint8_t v = 0;
-    v = get_sensor_version();
-
-   // Treat 0x00 and 0xFF as invalid / bootloader / garbage
-    if (v == 0x00 || v == 0xFF) {
-        MESH_DEBUG_PRINTLN("query_sensor() FAIL: Version value invalid: %02X", v);
-        return false;
-    }
-        MESH_DEBUG_PRINTLN("query_sensor() SUCCESS: Sensor Present, Version = %02X", v);
-        return true;
+    _version = get_sensor_version();
+    return _version != 0 && _version != UINT8_MAX;
 }
-
 
 bool RAK12035_SoilMoisture::read_rak12035(uint8_t cmd, uint8_t *data, uint8_t length)
 {
@@ -358,8 +239,11 @@ bool RAK12035_SoilMoisture::read_rak12035(uint8_t cmd, uint8_t *data, uint8_t le
     if (received != length)
         return false;
 
-    for (int i = 0; i < length; i++)
-        data[i] = _i2c->read();
+    for (int i = 0; i < length; i++) {
+        const int value = _i2c->read();
+        if (value < 0) return false;
+        data[i] = value;
+    }
 
     return true;
 }

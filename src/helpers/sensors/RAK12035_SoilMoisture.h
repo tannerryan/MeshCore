@@ -14,10 +14,6 @@
  */
 #ifndef RAK12035_SOILMOISTURE_H
 #define RAK12035_SOILMOISTURE_H
-#endif
-
-#ifndef ENABLE_RAK12025_CALIBRATION
-#define ENABLE_RAK12025_CALIBRATION = 0
 
 #include <Arduino.h>
 #include <Wire.h>
@@ -49,12 +45,9 @@ public:
 
     /// Borrow and initialize the selected I2C bus before calling begin().
     void setup(TwoWire& i2c);
-    /// Probe the constructor address after optional calibration setup. The address argument is unused.
+    /// Probe the specified address and remember its firmware version.
     bool begin(uint8_t addr);
-    /// Write moisture percentage and whole degrees Celsius, returning false for detected error markers.
-    bool getEvent(uint8_t *humidity, uint16_t *temperature);
-   
-    /// Read the raw two-byte capacitance value.
+    /// Return raw capacitance or 0xFFFF if unavailable.
     uint16_t get_sensor_capacitance();
     /// Read the address reported by the probe.
     uint8_t get_I2C_address();
@@ -62,8 +55,8 @@ public:
     bool set_sensor_addr(uint8_t addr);
     /// Read the sensor firmware version byte.
     uint8_t get_sensor_version();
-    /// Return temperature in degrees Celsius on success or the raw word on read failure.
-    float get_sensor_temperature();
+    /// Read a signed temperature in degrees Celsius.
+    bool get_sensor_temperature(float& celsius);
     /// Send the sleep command without switching the shared slot supply.
     bool sensor_sleep();
     /// Store the raw capacitance corresponding to fully wet soil.
@@ -72,8 +65,6 @@ public:
     bool set_humidity_zero(uint16_t zero_val);
     /// Read moisture percentage directly on firmware above version 2 or calculate it from capacitance.
     uint8_t get_sensor_moisture();
-    /// Read the moisture percentage byte directly from the sensor.
-    uint8_t get_sensor_humid();
     /// Return the wet calibration word or 0xFFFF if the read fails.
     uint16_t get_humidity_full();
     /// Return the dry calibration word or 0xFFFF if the read fails.
@@ -86,27 +77,12 @@ public:
 
     /// Accept a sensor version other than 0x00 or 0xFF as a response.
     bool query_sensor(); 
-    /// Poll an already powered sensor. Timeout returns false and the success path has no return value.
-    bool sensor_on();
     /// Poll for a valid version with a 500 ms timeout, leaving the reset pin untouched.
     bool reset();
 
-    uint16_t _dry_cal;
-    uint16_t _wet_cal;
-
 private:
-    /// Declare a register read hook with no implementation in this driver.
-    bool read_reg(uint8_t reg, uint8_t *data, uint8_t len);
-    /// Declare a register write hook with no implementation in this driver.
-    bool write_reg(uint8_t reg, uint8_t *data, uint8_t len);
-
-    TwoWire *_i2c = &Wire;
+    TwoWire* _i2c;
     uint8_t _addr;
-
-    uint16_t default_dry_cal = 2000;
-    uint16_t default_wet_cal = 50;
-    uint8_t _capacitance = 0;
-    uint16_t _temperature = 0;
-    uint8_t _moisture = 0;
+    uint8_t _version = 0;
 };
 #endif

@@ -25,6 +25,9 @@ inline void delay(uint32_t ms) {
   g_mock_millis += ms;
 }
 
+/// Advance time while the synthetic radio waits for an interrupt.
+inline void yield() { delay(1); }
+
 /// Clamp a value between the supplied limits.
 template<class T>
 constexpr T constrain(T value, T lower, T upper) {

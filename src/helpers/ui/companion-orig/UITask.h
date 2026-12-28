@@ -40,7 +40,7 @@ class UITask : public AbstractUITask {
   int _msgcount;
   bool _need_refresh = true;
   bool _displayWasOn = false;  // Track display state before button press
-  unsigned long ui_started_at;
+  uint64_t ui_started_at;
 
   // Button handlers
 #ifdef PIN_USER_BTN

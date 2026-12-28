@@ -2,8 +2,9 @@
 
 ## Prepare the build tools
 
-From a complete checkout, install Python 3.11 or newer and Bash. In the project
-directory, create a build environment and list the targets.
+Install Git, Bash and Python 3.11 or newer. In a Git checkout of
+[tannerryan/MeshCore](https://github.com/tannerryan/MeshCore), create a build
+environment and list the targets.
 
 ```sh
 python3 -m venv .venv
@@ -34,10 +35,10 @@ The first build downloads dependencies. Files appear in `out/<target>/`.
 
 ## Run the tests
 
-Use a C++ compiler for native tests. MQTT tests require C99, C++17, OpenSSL
-headers and libcrypto. CI uses Clang 22 with compiler-rt for fuzzing. Set
-`OPENSSL_PREFIX` to the OpenSSL installation directory if the compiler cannot
-find them.
+Native tests require a C++17 compiler. MQTT tests also need a C99 compiler,
+OpenSSL headers and libcrypto. If the compiler cannot find OpenSSL, set
+`OPENSSL_PREFIX` to its installation directory. CI uses Clang 22 with
+compiler-rt for fuzzing.
 
 ```sh
 pio test -e native -e native_kiss_modem

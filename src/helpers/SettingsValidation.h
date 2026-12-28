@@ -28,11 +28,21 @@ inline bool parseUnsigned(const char* text, long maximum, long& value) {
 }
 
 /// Check IEEE-754 finiteness even on targets compiled with fast-math.
+inline bool isFinite(float value) {
+  uint32_t bits;
+  static_assert(sizeof(value) == sizeof(bits), "settings require binary32 float");
+  memcpy(&bits, &value, sizeof(bits));
+  // Force an integer load. Fast-math can fold an inlined exponent test.
+  const volatile uint32_t checked = bits;
+  return (checked & 0x7f800000U) != 0x7f800000U;
+}
+
 inline bool inRange(double value, double minimum, double maximum) {
   uint64_t bits;
   static_assert(sizeof(value) == sizeof(bits), "settings require binary64 double");
   memcpy(&bits, &value, sizeof(bits));
-  return (bits & UINT64_C(0x7ff0000000000000)) != UINT64_C(0x7ff0000000000000) &&
+  const volatile uint64_t checked = bits;
+  return (checked & UINT64_C(0x7ff0000000000000)) != UINT64_C(0x7ff0000000000000) &&
       value >= minimum && value <= maximum;
 }
 

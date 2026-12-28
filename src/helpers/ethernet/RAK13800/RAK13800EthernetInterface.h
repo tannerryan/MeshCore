@@ -17,7 +17,7 @@ class RAK13800EthernetInterface : public TcpSerialInterface {
   size_t consumed = 0;
   size_t submitted = 0;
   bool connected = false;
-  bool started = false;
+  TaskHandle_t worker = nullptr;
   TickType_t lastAttempt = 0;
 
   /// Own all W5100S calls and retry link, lease and socket failures.
@@ -40,6 +40,7 @@ public:
   void enable() override {
     TcpSerialInterface::enable();
     accepting.store(true);
+    if (worker) xTaskNotifyGive(worker);
   }
   /// Stop accepting and close the current TCP session.
   void disable() override {

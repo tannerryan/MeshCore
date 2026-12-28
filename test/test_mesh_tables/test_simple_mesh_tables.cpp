@@ -23,35 +23,15 @@ static Packet makeDirectPacket(uint8_t seed) {
     return p;
 }
 
-// ── wasSeen: pure query ───────────────────────────────────────────────────────
-
-/// Verify simple mesh tables was seen returns false for unseen.
-TEST(SimpleMeshTables, WasSeen_ReturnsFalseForUnseen) {
-    SimpleMeshTables t;
-    Packet p = makeFloodPacket(0x01);
-    EXPECT_FALSE(t.wasSeen(&p));
-}
-
-// wasSeen shouldn't change state
-/// Verify simple mesh tables was seen is pure query does not insert.
-TEST(SimpleMeshTables, WasSeen_IsPureQuery_DoesNotInsert) {
+TEST(SimpleMeshTables, WasSeenDoesNotInsert) {
     SimpleMeshTables t;
     Packet p = makeFloodPacket(0x01);
     EXPECT_FALSE(t.wasSeen(&p));
     EXPECT_FALSE(t.wasSeen(&p));
-}
-
-// ── markSeen + wasSeen ───────────────────────────────────────────────────────
-
-/// Verify simple mesh tables mark seen makes was seen return true.
-TEST(SimpleMeshTables, MarkSeen_MakesWasSeenReturnTrue) {
-    SimpleMeshTables t;
-    Packet p = makeFloodPacket(0x01);
     t.markSeen(&p);
     EXPECT_TRUE(t.wasSeen(&p));
 }
 
-/// Verify simple mesh tables mark seen does not affect other packets.
 TEST(SimpleMeshTables, MarkSeen_DoesNotAffectOtherPackets) {
     SimpleMeshTables t;
     Packet p1 = makeFloodPacket(0x01);
@@ -60,19 +40,6 @@ TEST(SimpleMeshTables, MarkSeen_DoesNotAffectOtherPackets) {
     EXPECT_FALSE(t.wasSeen(&p2));
 }
 
-// Canonical pattern used at every onRecvPacket call site:
-/// Verify simple mesh tables query then mark works correctly.
-TEST(SimpleMeshTables, QueryThenMark_WorksCorrectly) {
-    SimpleMeshTables t;
-    Packet p = makeFloodPacket(0x01);
-    EXPECT_FALSE(t.wasSeen(&p));
-    t.markSeen(&p);
-    EXPECT_TRUE(t.wasSeen(&p));
-}
-
-// ── dup stats ────────────────────────────────────────────────────────────────
-
-/// Verify simple mesh tables was seen increments flood dup stat.
 TEST(SimpleMeshTables, WasSeen_IncrementsFloodDupStat) {
     SimpleMeshTables t;
     Packet p = makeFloodPacket(0x01);
@@ -82,7 +49,6 @@ TEST(SimpleMeshTables, WasSeen_IncrementsFloodDupStat) {
     EXPECT_EQ(0u, t.getNumDirectDups());
 }
 
-/// Verify simple mesh tables was seen increments direct dup stat.
 TEST(SimpleMeshTables, WasSeen_IncrementsDirectDupStat) {
     SimpleMeshTables t;
     Packet p = makeDirectPacket(0x01);
@@ -92,9 +58,6 @@ TEST(SimpleMeshTables, WasSeen_IncrementsDirectDupStat) {
     EXPECT_EQ(1u, t.getNumDirectDups());
 }
 
-// ── clear ────────────────────────────────────────────────────────────────────
-
-/// Verify simple mesh tables clear removes seen packet.
 TEST(SimpleMeshTables, Clear_RemovesSeenPacket) {
     SimpleMeshTables t;
     Packet p = makeFloodPacket(0x01);

@@ -202,6 +202,7 @@ int main() {
   packet.snr = 12.5;
   packet.rssi = -65;
   packet.score = 0.234;
+  packet.profile = {910.525f, 62.5f, 7, 5, 22};
   char json[observer::JsonSize];
   if (!print(json, observer::packetJson(packet, name, key, timestamp, false, json, sizeof(json)))) return 4;
 

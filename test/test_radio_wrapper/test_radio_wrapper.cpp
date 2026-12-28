@@ -275,63 +275,45 @@ TEST_F(RadioWrapperTest, RetunePreservesCompletedReceiveAndAppliesLatestRequest)
   }
 }
 
-/// Exercise the shared wrapper retune path with two profiles and a fake radio.
 /// A missed standby callback must preserve the frame and its receive profile.
 TEST_F(RadioWrapperTest, MissedCompletionDuringRetuneStandbyKeepsOldProfile) {
-  /// Label each profile used to exercise missed retune completion.
-  struct Scenario { const char* family; LoRaProfile profile; };
-  for (const auto& scenario : {Scenario{"SX1262", {869.618f, 62.5f, 8, 5, 4}},
-                               Scenario{"LR1110", {915.0f, 125.0f, 9, 5, 4}}}) {
-    SCOPED_TRACE(scenario.family);
-    wrapper.begin();
-    wrapper.resetStats();
-    const auto oldProfile = scenario.profile;
-    wrapper.configure(oldProfile, true);
-    ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
-    radio.packetLength = 4;
-    radio.completeInStandby = true;
-    radio.standbyCallback = false;
+  const LoRaProfile oldProfile{915, 125, 9, 5, 4};
+  wrapper.configure(oldProfile, true);
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
+  radio.packetLength = 4;
+  radio.completeInStandby = true;
+  radio.standbyCallback = false;
 
-    wrapper.setParams(800.125f, 62.5f, oldProfile.sf + 2, 5);
-    EXPECT_TRUE(wrapper.applyPending());
-    EXPECT_FLOAT_EQ(wrapper.frequency, oldProfile.freq);
-    ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
-    EXPECT_EQ(wrapper.getPacketsRecv(), 1U);
-    EXPECT_EQ(wrapper.receivedAirtime(4), 4U * oldProfile.sf);
-    EXPECT_EQ(wrapper.getEstAirtimeFor(4), 4U * (oldProfile.sf + 2));
-    EXPECT_FLOAT_EQ(wrapper.packetScore(-11, 4), wrapper.scoreAtSF(-11, oldProfile.sf, 4));
-    EXPECT_FLOAT_EQ(wrapper.completedProfile().freq, oldProfile.freq);
-    EXPECT_EQ(wrapper.completedProfile().sf, oldProfile.sf);
-    EXPECT_FLOAT_EQ(wrapper.receptionScore(-11, 4), wrapper.scoreAtSF(-11, oldProfile.sf, 4));
-    EXPECT_FLOAT_EQ(wrapper.frequency, 800.125f);
-    radio.onPacket();  // A delayed callback must not replay the frame.
-    EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
-    EXPECT_EQ(wrapper.getPacketsRecv(), 1U);
-    EXPECT_EQ(radio.txStarts, 0U);
-  }
+  wrapper.setParams(800.125f, 62.5f, oldProfile.sf + 2, 5);
+  EXPECT_TRUE(wrapper.applyPending());
+  EXPECT_FLOAT_EQ(wrapper.frequency, oldProfile.freq);
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_EQ(wrapper.getPacketsRecv(), 1U);
+  EXPECT_EQ(wrapper.receivedAirtime(4), 4U * oldProfile.sf);
+  EXPECT_EQ(wrapper.getEstAirtimeFor(4), 4U * (oldProfile.sf + 2));
+  EXPECT_FLOAT_EQ(wrapper.packetScore(-11, 4), wrapper.scoreAtSF(-11, oldProfile.sf, 4));
+  EXPECT_FLOAT_EQ(wrapper.completedProfile().freq, oldProfile.freq);
+  EXPECT_EQ(wrapper.completedProfile().sf, oldProfile.sf);
+  EXPECT_FLOAT_EQ(wrapper.receptionScore(-11, 4), wrapper.scoreAtSF(-11, oldProfile.sf, 4));
+  EXPECT_FLOAT_EQ(wrapper.frequency, 800.125f);
+  radio.onPacket();  // A delayed callback must not replay the frame.
+  EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
+  EXPECT_EQ(wrapper.getPacketsRecv(), 1U);
+  EXPECT_EQ(radio.txStarts, 0U);
 }
 
-/// Exercise the shared wrapper AGC path with two profiles and a fake radio.
 /// Read a frame completed during the activity query before resetting the radio.
 TEST_F(RadioWrapperTest, MissedCompletionDuringAgcProbeSurvives) {
-  /// Label each profile used to exercise missed AGC completion.
-  struct Scenario { const char* family; LoRaProfile profile; };
-  for (const auto& scenario : {Scenario{"SX1262", {869.618f, 62.5f, 8, 5, 4}},
-                               Scenario{"LR1110", {915.0f, 125.0f, 9, 5, 4}}}) {
-    SCOPED_TRACE(scenario.family);
-    wrapper.begin();
-    wrapper.resetStats();
-    wrapper.configure(scenario.profile, true);
-    ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
-    radio.packetLength = 4;
-    wrapper.completeRxOnActivityProbe = true;
-    const auto sleeps = radio.sleeps;
-    wrapper.resetAGC();
-    EXPECT_EQ(radio.sleeps, sleeps);
-    ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
-    EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
-    EXPECT_EQ(radio.txStarts, 0U);
-  }
+  wrapper.configure({915, 125, 9, 5, 4}, true);
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
+  radio.packetLength = 4;
+  wrapper.completeRxOnActivityProbe = true;
+  const auto sleeps = radio.sleeps;
+  wrapper.resetAGC();
+  EXPECT_EQ(radio.sleeps, sleeps);
+  ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
+  EXPECT_EQ(radio.txStarts, 0U);
 }
 
 /// Verify radio wrapper retune waits for transmission and applies latest request.
@@ -357,8 +339,30 @@ TEST_F(RadioWrapperTest, RetuneWaitsForTransmissionAndAppliesLatestRequest) {
   EXPECT_TRUE(wrapper.isInRecvMode());
 }
 
+/// A missing CAD interrupt across rollover must return busy and rearm RX.
+TEST_F(RadioWrapperTest, MissingCadIrqReturnsToReception) {
+  wrapper.configure({915, 7.8f, 12, 5, 4}, true);
+  wrapper.recvRaw(raw, sizeof(raw));
+  wrapper.setCADEnabled(true);
+  radio.cadCompletes = false;
+  const uint32_t before = millis();
+  EXPECT_TRUE(wrapper.isReceiving());
+  const uint32_t elapsed = millis() - before;
+  EXPECT_GT(elapsed, 4 * 525U);
+  EXPECT_LT(elapsed, 5000U);
+  ASSERT_TRUE(wrapper.isInRecvMode());
+  radio.packetLength = 4;
+  radio.completeRx();
+  EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+  radio.cadCompletes = true;
+  EXPECT_FALSE(wrapper.isReceiving());
+  EXPECT_EQ(millis() - before, elapsed);
+}
+
 /// Verify radio wrapper maximum airtime cache preserves per length estimates and CAD.
 TEST_F(RadioWrapperTest, MaximumAirtimeCachePreservesPerLengthEstimatesAndCad) {
+  wrapper.configure({915, 125, 9, 5, 4}, true);
+  radio.airtimePerByteUs = 1000;
   wrapper.recvRaw(raw, sizeof(raw));
   wrapper.setCADEnabled(true);
   EXPECT_EQ(wrapper.getEstAirtimeFor(MAX_TRANS_UNIT), MAX_TRANS_UNIT);

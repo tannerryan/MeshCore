@@ -13,17 +13,16 @@ class AutoDetectDisplay : public DisplayDriver {
   /// Probe an I2C address and identify the display controller.
   int getDisplayStatus(TwoWire& wire, uint8_t addr);
 public:
-  /// Start with SSD1306 until controller detection selects a driver.
-  AutoDetectDisplay() : DisplayDriver(128, 64), _impl(&_ssd1306) { }
+  AutoDetectDisplay() : DisplayDriver(128, 64), _impl(nullptr) { }
   /// Probe and initialize the display controller and report readiness.
   bool begin();
 
   /// Return whether the display panel is powered for drawing.
-  bool isOn() override { return _impl->isOn(); }
+  bool isOn() override { return _impl && _impl->isOn(); }
   /// Power on the selected display.
-  void turnOn() override { _impl->turnOn(); }
+  void turnOn() override { if (_impl) _impl->turnOn(); }
   /// Power off the selected display.
-  void turnOff() override { _impl->turnOff(); }
+  void turnOff() override { if (_impl) _impl->turnOff(); }
   /// Clear the active frame or panel.
   void clear() override { _impl->clear(); }
   /// Begin drawing a frame with the selected background color.

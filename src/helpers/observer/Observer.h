@@ -12,7 +12,7 @@ namespace observer {
 // All calls below are on the firmware loop task. The observer owns its network tasks.
 /// Inhibit capture and new connections before a storage reset.
 void stop();
-/// Load settings for a verified identity. Return true when reporting workers are running.
+/// Load settings for a verified identity. Return true while running or retrying startup.
 bool start(const mesh::LocalIdentity& identity, const char* name, bool repeater);
 /// Service worker requests and refresh radio and packet statistics on the loop task.
 void poll(const mesh::Dispatcher& mesh, uint16_t errors, RegionMap& regions, const NodePrefs& prefs);
@@ -23,7 +23,7 @@ void reportRadio(bool repeating);
 /** Copy the frame and completed radio profile on the loop task before queuing without waiting. */
 void capture(const uint8_t* raw, uint8_t length, float snr, float rssi, float score,
              bool transmitted);
-/// Return whether at least one reporting worker is configured and running.
+/// Return whether reporting or a pending allocation retry needs the board awake.
 bool active();
 
 }

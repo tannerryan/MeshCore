@@ -241,23 +241,21 @@ void setup() {
 
 #ifdef DISPLAY_CLASS
   ui_task.begin(disp, &sensors, the_mesh.getNodePrefs(), &interface_manager, &the_mesh, the_mesh.getBLEPin(), FIRMWARE_VERSION, FIRMWARE_BUILD_DATE);
-  the_mesh.setListener(&ui_task);
+#if defined(NRF52_PLATFORM)
+  if (disp) the_mesh.setListener(&ui_task);
+#else
+  the_mesh.setListener(&ui_task); // The headless M7 uses message events for its LED.
+#endif
 #endif
 
   board.onBootComplete();
 }
 
-/// Service transports, mesh and sensors during display refresh waits.
-/// Called from loop and the display busy hook.
-static void loopCore() {
+/// Advance device work, UI, clock, watchdog and idle sleep.
+void loop() {
   interface_manager.loop();
   the_mesh.loop();
   sensors.loop();
-}
-
-/// Advance device work, UI, clock, watchdog and idle sleep.
-void loop() {
-  loopCore();
 #ifdef DISPLAY_CLASS
   ui_task.loop();
 #endif
@@ -267,10 +265,7 @@ void loop() {
   external_watchdog.loop();
 #endif
 
-  if (!the_mesh.hasPendingWork()) {
 #if defined(NRF52_PLATFORM)
-    board.sleep(0); // nrf ignores seconds param, sleeps whenever possible
+  if (!the_mesh.hasPendingWork()) board.sleep(0);
 #endif
-  }
-
 }

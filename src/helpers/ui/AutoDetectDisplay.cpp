@@ -33,13 +33,13 @@ bool AutoDetectDisplay::begin() {
   // detect SH1106
   if(status == 0x00 || status == 0x08){
     MESH_DEBUG_PRINTLN("AutoDetectDisplay: SH1106 detected");
-    _impl = &_sh1106;
-    return _sh1106.begin();
+    _impl = _sh1106.begin() ? &_sh1106 : nullptr;
+    return _impl != nullptr;
   }
 
   // fallback to SSD1306
   MESH_DEBUG_PRINTLN("AutoDetectDisplay: falling back to SSD1306");
-  _impl = &_ssd1306;
-  return _ssd1306.begin();
+  _impl = _ssd1306.begin() ? &_ssd1306 : nullptr;
+  return _impl != nullptr;
 
 }

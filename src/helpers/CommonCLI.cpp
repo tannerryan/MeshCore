@@ -6,8 +6,13 @@
 #include <helpers/LoRaStorage.h>
 #include <helpers/radiolib/RadioLibWrappers.h>
 
-#ifndef BRIDGE_MAX_BAUD
-#define BRIDGE_MAX_BAUD 115200
+#ifdef WITH_RS232_BRIDGE
+/// Reject rates the M1 UART would silently round up.
+static bool validBridgeBaud(uint32_t baud) {
+  static constexpr uint32_t rates[] = {9600, 14400, 19200, 28800, 31250, 38400, 56000, 57600, 76800, 115200};
+  for (auto rate : rates) if (rate == baud) return true;
+  return false;
+}
 #endif
 
 /// Parse an unsigned decimal prefix for CLI numeric settings.
@@ -38,6 +43,9 @@ bool CommonCLI::loadPrefs(FILESYSTEM* fs, RadioLibWrapper& radio) {
   if (loaded && state == lora::State::Unknown) {
     _prefs->advert_interval = _prefs->flood_advert_interval = 0;
   }
+#ifdef WITH_RS232_BRIDGE
+  if (!validBridgeBaud(_prefs->bridge_baud)) _prefs->bridge_baud = 115200;
+#endif
   return state == lora::State::On;
 }
 
@@ -155,13 +163,9 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
       getRTCClock()->setCurrentTime(1715770351);  // 15 May 2024, 8:50pm
       _board->reboot();  // doesn't return
      } else if (memcmp(command, "advert.zerohop", 14) == 0 && (command[14] == 0 || command[14] == ' ')) {
-      // send zerohop advert
-      _callbacks->sendSelfAdvertisement(1500, false);  // longer delay, give CLI response time to be sent first
-      strcpy(reply, "OK - zerohop advert sent");
+      strcpy(reply, _callbacks->sendSelfAdvertisement(1500, false) ? "OK - zerohop advert queued" : "Error: advert not queued");
     } else if (memcmp(command, "advert", 6) == 0) {
-      // send flood advert
-      _callbacks->sendSelfAdvertisement(1500, true);  // longer delay, give CLI response time to be sent first
-      strcpy(reply, "OK - Advert sent");
+      strcpy(reply, _callbacks->sendSelfAdvertisement(1500, true) ? "OK - advert queued" : "Error: advert not queued");
     } else if (memcmp(command, "clock sync", 10) == 0) {
       uint32_t curr = getRTCClock()->getCurrentTime();
       if (sender_timestamp > curr && sender_timestamp != UINT32_MAX) {
@@ -406,6 +410,8 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
       } else {
         strcpy(reply, "off");
       }
+    } else if (sensor && !strncmp(command, "log", 3)) {
+      strcpy(reply, "Error: unsupported");
     } else if (memcmp(command, "log start", 9) == 0) {
       _callbacks->setLoggingOn(true);
       strcpy(reply, "   logging on");
@@ -413,8 +419,7 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
       _callbacks->setLoggingOn(false);
       strcpy(reply, "   logging off");
     } else if (memcmp(command, "log erase", 9) == 0) {
-      _callbacks->eraseLogFile();
-      strcpy(reply, "   log erased");
+      strcpy(reply, _callbacks->eraseLogFile() ? "   log erased" : "Error: log erase failed");
     } else if (sender_timestamp == 0 && memcmp(command, "log", 3) == 0) {
       _callbacks->dumpLogFile();
       strcpy(reply, "   EOF");
@@ -641,30 +646,14 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
 #ifdef WITH_RS232_BRIDGE
   } else if (memcmp(config, "bridge.baud ", 12) == 0) {
     long baud;
-    if (settings::parseUnsigned(config + 12, BRIDGE_MAX_BAUD, baud) && baud >= 9600) {
+    if (settings::parseUnsigned(config + 12, 115200, baud) && validBridgeBaud(baud)) {
       _prefs->bridge_baud = (uint32_t)baud;
       _callbacks->restartBridge();
       savePrefs(reply, "OK");
     } else {
-      sprintf(reply, "Error: baud rate must be between 9600-%d",BRIDGE_MAX_BAUD);
+      strcpy(reply, "Error: unsupported baud rate");
     }
 #endif
-  } else if (memcmp(config, "adc.multiplier ", 15) == 0) {
-    double parsed;
-    if (!settings::parseDecimal(config + 15, 0.0, 10.0, parsed)) {
-      strcpy(reply, "Error, must be from 0 to 10");
-    } else if (_board->setAdcMultiplier(static_cast<float>(parsed))) {
-      const float multiplier = static_cast<float>(parsed);
-      _prefs->adc_multiplier = multiplier;
-      if (!savePrefs(reply)) return;
-      if (_prefs->adc_multiplier == 0.0f) {
-        strcpy(reply, "OK - using default board multiplier");
-      } else {
-        sprintf(reply, "OK - multiplier set to %.3f", _prefs->adc_multiplier);
-      }
-    } else {
-      strcpy(reply, "Error: unsupported");
-    }
   } else {
     strcpy(reply, "unknown config: ");
     StrHelper::strncpy(&reply[16], config, 160-17);
@@ -767,13 +756,6 @@ void CommonCLI::handleGetCmd(uint32_t sender_timestamp, char* command, char* rep
   #else
       strcpy(reply, "Error: unsupported");
   #endif
-  } else if (memcmp(config, "adc.multiplier", 14) == 0) {
-    float adc_mult = _board->getAdcMultiplier();
-    if (adc_mult == 0.0f) {
-      strcpy(reply, "Error: unsupported");
-    } else {
-      sprintf(reply, "> %.3f", adc_mult);
-    }
   // Power management commands
   } else if (memcmp(config, "pwrmgt.support", 14) == 0) {
 #ifdef NRF52_POWER_MANAGEMENT
@@ -884,10 +866,7 @@ void CommonCLI::handleRegionCmd(char* command, char* reply) {
   } else if (n >= 2 && strcmp(parts[1], "load") == 0) {
     _callbacks->startRegionsLoad();
   } else if (n >= 2 && strcmp(parts[1], "save") == 0) {
-    _prefs->discovery_mod_timestamp = getRTCClock()->getCurrentTime();   // this node is now 'modified' (for discovery info)
-    const bool settingsSaved = savePrefs(reply);
-    const bool success = _callbacks->saveRegions() && settingsSaved;
-    strcpy(reply, success ? "OK" : "Err - save failed");
+    strcpy(reply, saveRegions() ? "OK" : "Err - save failed");
   } else if (n >= 3 && strcmp(parts[1], "allowf") == 0) {
     auto region = _region_map->findByNamePrefix(parts[2]);
     if (region) {
@@ -931,7 +910,7 @@ void CommonCLI::handleRegionCmd(char* command, char* reply) {
     if (strcmp(parts[2], "<null>") == 0) {
       _region_map->setDefaultRegion(NULL);
       _callbacks->onDefaultRegionChanged(NULL);
-      strcpy(reply, _callbacks->saveRegions() ? " default scope is now <null>" : "Err - scope changed but not saved");
+      strcpy(reply, saveRegions() ? " default scope is now <null>" : "Err - scope changed but not saved");
     } else {
       auto def = _region_map->findByNamePrefix(parts[2]);
       if (def == NULL) {
@@ -941,7 +920,7 @@ void CommonCLI::handleRegionCmd(char* command, char* reply) {
         def->flags = 0;   // make sure allow flood enabled
         _region_map->setDefaultRegion(def);
         _callbacks->onDefaultRegionChanged(def);
-        if (_callbacks->saveRegions()) sprintf(reply, " default scope is now %s", def->name);
+        if (saveRegions()) sprintf(reply, " default scope is now %s", def->name);
         else strcpy(reply, "Err - scope changed but not saved");
       } else {
         strcpy(reply, "Err - region table full");

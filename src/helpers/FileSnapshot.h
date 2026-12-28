@@ -116,16 +116,10 @@ inline bool remove(FILESYSTEM* fs, const char* path) {
 /// Default validation for records without a content schema.
 inline bool acceptContents(File&) { return true; }
 
-/** Write and verify a pending snapshot, then promote it with backup recovery.
- * True requires validation, promotion and backup cleanup. A false result can
- * follow a committed primary if cleanup fails, so callers must re-read media.
- */
-template <typename Writer, typename Validator = bool (*)(File&)>
-bool save(FILESYSTEM* fs, const char* path, Writer write, Validator validate = acceptContents) {
-  char backup[64], pending[64];
-  if (!suffixPath(backup, path, ".bak") || !suffixPath(pending, path, ".tmp") ||
-      !removeIfPresent(fs, pending)) return false;
-
+/// Close and re-read staged data before any committed name is changed.
+template<typename Writer, typename Validator>
+bool writePending(FILESYSTEM* fs, const char* pending, Writer write, Validator validate) {
+  if (!removeIfPresent(fs, pending)) return false;
 #if defined(NRF52_PLATFORM)
   File output = fs->open(pending, FILE_O_WRITE);
 #else
@@ -144,6 +138,19 @@ bool save(FILESYSTEM* fs, const char* path, Writer write, Validator validate = a
     fs->remove(pending);
     return false;
   }
+
+  return true;
+}
+
+/** Write and verify a pending snapshot, then promote it with backup recovery.
+ * True requires validation, promotion and backup cleanup. A false result can
+ * follow a committed primary if cleanup fails, so callers must re-read media.
+ */
+template <typename Writer, typename Validator = bool (*)(File&)>
+bool save(FILESYSTEM* fs, const char* path, Writer write, Validator validate = acceptContents) {
+  char backup[64], pending[64];
+  if (!suffixPath(backup, path, ".bak") || !suffixPath(pending, path, ".tmp") ||
+      !writePending(fs, pending, write, validate)) return false;
 
   // The backup stays readable across a failed promotion and across resets.
   if (fs->exists(path)) {

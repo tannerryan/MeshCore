@@ -27,6 +27,7 @@
 #include <helpers/SimpleMeshTables.h>
 #include <helpers/StaticPoolPacketManager.h>
 #include <helpers/StatsFormatHelper.h>
+#include <helpers/PacketLog.h>
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/RegionMap.h>
 #include <helpers/RoutingPolicy.h>
@@ -55,21 +56,17 @@ struct RepeaterStats {
   uint32_t n_recv_errors;
 };
 
-/// Record a nearby repeater, its advertised time and when it was heard locally.
+/// Last local reception of a neighbouring repeater.
 struct NeighbourInfo {
   mesh::Identity id;
-  uint32_t advert_timestamp;
   uint32_t heard_timestamp;
-  int8_t snr; // multiplied by 4, user should divide to get float value
+  int8_t snr; // Quarter dB.
 };
 
-#define PACKET_LOG_FILE  "/packet_log"
 
 /// Run repeater routing, remote administration and optional observation services.
 class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   FILESYSTEM* _fs;
-  uint32_t last_millis;
-  uint64_t uptime_millis;
   /// Reset advertisement and sampling timers and invalidate the pending discovery tag.
   void onTxPermissionChanged() override;
   unsigned long next_local_advert, next_flood_advert;
@@ -107,7 +104,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
 #endif
 
   /// Refresh the matching neighbour or replace the least recently heard entry.
-  void putNeighbour(const mesh::Identity& id, uint32_t timestamp, float snr);
+  void putNeighbour(const mesh::Identity& id, float snr);
   /// Process an access list or password login and return the reply length, or zero on rejection.
   uint8_t handleLoginReq(const mesh::Identity& sender, const uint8_t* secret, uint32_t sender_timestamp, const uint8_t* data, bool is_flood);
   /// Prepare a rate-limited region list reply using the supplied return path.
@@ -117,14 +114,12 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   /// Prepare a rate-limited clock reply with bridge and forwarding flags.
   uint8_t handleAnonClockReq(const mesh::Identity& sender, uint32_t sender_timestamp, const uint8_t* data, size_t data_len);
   /// Dispatch a tagged client request and return its reply length, or zero for no reply.
-  int handleRequest(ClientInfo* sender, uint32_t sender_timestamp, uint8_t* payload, size_t payload_len);
+  int handleRequest(const mesh::Packet& request, ClientInfo* sender, uint32_t sender_timestamp, uint8_t* payload, size_t payload_len);
   /// Process a typed telemetry subscription or cancellation and return its reply length.
   int handleRequest(ClientInfo *sender, uint32_t sender_timestamp, uint8_t req_type, uint8_t *payload, size_t payload_len);
   /// Build a repeater advertisement from the local identity and current preferences.
   mesh::Packet* createSelfAdvert();
 
-  /// Open a packet log for append using the platform filesystem.
-  File openAppend(const char* fname);
   /// Check local path occurrences against the limit for this path hash width.
   bool isLooped(const mesh::Packet* packet, const uint8_t max_counters[]);
   /// Refresh the client baseline when a monitored change exceeds its threshold.
@@ -210,7 +205,7 @@ public:
   /// Load preferences, contacts and regions from the mounted filesystem and configure the radio.
   void begin(FILESYSTEM* fs);
   /// Request nearby repeater identities and accept matching replies for one minute.
-  void sendNodeDiscoverReq();
+  bool sendNodeDiscoverReq();
   /// Return the firmware version advertised by the CLI.
   const char* getFirmwareVer() override { return FIRMWARE_VERSION; }
   /// Return the build date embedded in this image.
@@ -246,7 +241,7 @@ public:
   /// Reset role storage. On the M7, restart on success or enter serial recovery on failure.
   bool formatFileSystem() override;
   /// Queue a local or flooded self-advertisement after the requested millisecond delay.
-  void sendSelfAdvertisement(int delay_millis, bool flood) override;
+  bool sendSelfAdvertisement(int delay_millis, bool flood) override;
   /// Update the local advertisement timer in repeater builds.
   void updateAdvertTimer() override;
   /// Update the flood advertisement timer in repeater builds.
@@ -256,8 +251,8 @@ public:
   void setLoggingOn(bool enable) override { _logging = enable; }
 
   /// Remove the persisted packet log.
-  void eraseLogFile() override {
-    _fs->remove(PACKET_LOG_FILE);
+  bool eraseLogFile() override {
+    return !_fs->exists(packet_log::Path) || _fs->remove(packet_log::Path);
   }
 
   /// Stream the packet log to the serial console.
@@ -276,8 +271,6 @@ public:
   void formatPacketStatsReply(char *reply) override;
   /// Start assembling a temporary region map for a multiline import.
   void startRegionsLoad() override;
-  /// Persist the active region map and report success.
-  bool saveRegions() override;
   /// Refresh the default flood scope or clear it when the region is removed.
   void onDefaultRegionChanged(const RegionEntry* r) override;
 
@@ -314,8 +307,13 @@ public:
   }
 #endif
 
+#if defined(NRF52_PLATFORM)
   /// Keep the board awake for a running bridge or queued transmissions.
   bool hasPendingWork() const;
+#else
+  /// Return the M7 sleep window, or zero while work needs immediate service.
+  uint32_t idleSleepMillis() const;
+#endif
 
   /// Request boosted receive gain and report driver success.
   bool setRxBoostedGain(bool enable) override;

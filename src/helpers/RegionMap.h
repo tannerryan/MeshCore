@@ -27,6 +27,7 @@ class RegionMap {
   TransportKeyStore* _store;
   uint16_t next_id, home_id, default_id;
   uint16_t num_regions;
+  uint32_t modified = 0;
   RegionEntry regions[MAX_REGION_ENTRIES];
   RegionEntry wildcard;
 
@@ -44,8 +45,10 @@ public:
 
   /// Load a verified snapshot and replace the active map only when a candidate is found.
   bool load(FILESYSTEM* _fs, const char* path=NULL);
-  /// Save the binary map and validate the snapshot by reading it back.
-  bool save(FILESYSTEM* _fs, const char* path=NULL);
+  /// Save and validate the map and its discovery timestamp together.
+  bool save(FILESYSTEM* fs, uint32_t timestamp);
+  /// Return the saved modification time in mesh-clock seconds.
+  uint32_t lastModified() const { return modified; }
 
   /// Create or reparent a region by name, returning null on failure.
   RegionEntry* putRegion(const char* name, uint16_t parent_id, uint16_t id = 0);
@@ -75,6 +78,7 @@ public:
   void resetFrom(const RegionMap& src) {
     num_regions = 0;
     next_id = src.next_id;
+    modified = src.modified;
     home_id = src.home_id;
     default_id = src.default_id;
     wildcard.flags = src.wildcard.flags;

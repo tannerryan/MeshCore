@@ -397,23 +397,29 @@ void RadioLibWrapper::onSendFinished() {
   }
 }
 
-int16_t RadioLibWrapper::performChannelScan() {
-  return _radio->scanChannel();
-}
-
 bool RadioLibWrapper::isChannelActive() {
   // int.thresh: RSSI-based interference detection (relative to noise floor)
   if (_threshold != 0 && getCurrentRSSI() > _noise_floor + _threshold) return true;
   if (irq_ready) return true;
 
-  // cad: hardware channel activity detection
   if (_cad_enabled) {
-    int16_t result = performChannelScan();
+    if (!paramsValid) return true;
+    // RadioLib scans four symbols on SX1262 and two on LR1110. Allow
+    // another four plus scheduling margin without delaying a normal IRQ.
+    const uint32_t timeout = 100 + static_cast<uint32_t>((8U << applied.sf) / applied.bw);
+    bool free = false;
+    if (_radio->startChannelScan() == RADIOLIB_ERR_NONE) {
+      const uint32_t start = arduinoMonotonicMillis();
+      const auto irq = _radio->getMod()->getIrq();
+      while (digitalRead(irq) != HIGH && arduinoMonotonicMillis() - start < timeout) yield();
+      if (digitalRead(irq) == HIGH) free = _radio->getChannelScanResult() == RADIOLIB_CHANNEL_FREE;
+      else _radio->standby();
+    }
     // Discard the CAD completion IRQ before restarting RX.
     mode = Mode::Idle;
     irq_ready = false;
     startRecv();
-    if (irq_ready || result != RADIOLIB_CHANNEL_FREE) return true;
+    if (irq_ready || !free) return true;
   }
 
   return false;

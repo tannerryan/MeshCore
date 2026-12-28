@@ -19,7 +19,7 @@ public:
   static constexpr uint32_t First = Start - 3 * Page;
   /// Persistent volume, provisioning and list-presence flags.
   enum Flag : uint32_t {
-    Provision = 1, Main = 2, Secondary = 4, Backup = 8, IgnoreTerminal = 32,
+    Provision = 1, Main = 2, Secondary = 4, Terminal = 8,
     TerminalList = 256, CompanionList = 512
   };
 

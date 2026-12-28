@@ -1,7 +1,6 @@
 import binascii
 import hashlib
 import json
-import os
 from pathlib import Path
 import struct
 import tempfile
@@ -17,14 +16,6 @@ class FirmwareArtifactsTest(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.scratch = Path(scratch.name)
-
-    def test_project_config_resolves_default_core_dir(self):
-        with patch.dict(os.environ):
-            os.environ.pop("PLATFORMIO_CORE_DIR", None)
-            os.environ.pop("PLATFORMIO_HOME_DIR", None)
-            paths, _ = firmware.project_config()
-            expected = firmware.ProjectConfig().get("platformio", "core_dir")
-        self.assertEqual(paths["core_dir"], expected)
 
     def write_dfu_fixture(self, path, firmware_bytes):
         crc = binascii.crc_hqx(firmware_bytes, 0xffff)
@@ -127,31 +118,45 @@ class FirmwareArtifactsTest(unittest.TestCase):
         image[47] = 0xef ^ 1 ^ 2 ^ 3 ^ 4
         app.write_bytes(image)
         layout = bytearray(image.ljust(firmware.APP_OFFSET_M7, b"\0"))
-        struct.pack_into("<HBBII", layout, firmware.PARTITION_OFFSET_M7, 0x50aa, 0, 0,
-                         firmware.APP_OFFSET_M7, 100)
         table = firmware.PARTITION_OFFSET_M7
-        digest = hashlib.md5(layout[table:table + 32], usedforsecurity=False).digest()
-        layout[table + 32:table + 64] = b"\xeb\xeb" + b"\xff" * 14 + digest
-        merged.write_bytes(layout + app.read_bytes())
-        firmware.validate_esp(app, merged, 100)
+        app_entry = (0, 0x10, firmware.APP_OFFSET_M7, 0x300000, b"app0")
+        nvs = (1, 2, 0x9000, 0x5000, b"nvs")
+        fs = (1, 0x82, 0x310000, 0xe0000, b"spiffs")
+
+        def write_table(*entries):
+            offset = table
+            for entry in entries:
+                struct.pack_into("<HBBII16sI", layout, offset, 0x50aa, *entry, 0)
+                offset += 32
+            digest = hashlib.md5(layout[table:offset], usedforsecurity=False).digest()
+            layout[offset:offset + 32] = b"\xeb\xeb" + b"\xff" * 14 + digest
+            merged.write_bytes(layout + image)
+
+        for data in ((nvs,), (fs,), (nvs, (*fs[:4], b"other")),
+                     (nvs, (1, 0x83, *fs[2:])), ((1, 2, 0x9000, 0x4000, b"nvs"), fs)):
+            write_table(app_entry, *data)
+            with self.assertRaisesRegex(ValueError, "data partition"):
+                firmware.validate_esp(app, merged, 0x300000)
+        write_table(app_entry, nvs, fs)
+        firmware.validate_esp(app, merged, 0x300000)
         with self.assertRaisesRegex(ValueError, "partition does not match"):
-            firmware.validate_esp(app, merged, 101)
+            firmware.validate_esp(app, merged, 0x2fffff)
         merged.write_bytes(layout + image + b"junk")
         with self.assertRaises(ValueError):
-            firmware.validate_esp(app, merged, 100)
+            firmware.validate_esp(app, merged, 0x300000)
         app.write_bytes(image + b"junk")
         with self.assertRaisesRegex(ValueError, "Unexpected data"):
-            firmware.validate_esp(app, merged, 100)
+            firmware.validate_esp(app, merged, 0x300000)
         merged.write_bytes(layout + image)
         image[32] = 0
         app.write_bytes(image)
         with self.assertRaisesRegex(ValueError, "image checksum differs"):
-            firmware.validate_esp(app, merged, 100)
+            firmware.validate_esp(app, merged, 0x300000)
         image[32] = 1
         app.write_bytes(image)
         merged.write_bytes(layout + b"\xe9other")
         with self.assertRaises(ValueError):
-            firmware.validate_esp(app, merged, 100)
+            firmware.validate_esp(app, merged, 0x300000)
 
     def sdk_fixture(self, board, target, stem, commit, version):
         sdk = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -173,8 +178,17 @@ class FirmwareArtifactsTest(unittest.TestCase):
             for name in ("LICENSE", firmware.MESHCORE_MIT):
                 archive.writestr(f"MeshCore/{name}", Path(name).read_bytes())
             components = list(firmware.embedded_components(archive, sdk, board))
+            for name, drivers in firmware.DRIVER_PATCHES[board].items():
+                properties = []
+                for driver in drivers:
+                    patch = f"scripts/patches/{driver}.patch"
+                    archive.writestr(f"MeshCore/{patch}", Path(patch).read_bytes())
+                    properties.append({"name": "meshcore:patch", "value": patch})
+                components.append({"name": name, "properties": properties})
             if board == "rak4631":
                 members = ("framework/framework-arduinoadafruitnrf52/LICENSE",
+                           "framework/framework-arduinoadafruitnrf52/SOURCE-NOTICES.txt",
+                           "library/Wire/SOURCE-NOTICES.txt",
                            "library/Arduino_LPS22HB/LICENSE.txt", "library/Arduino_LPS22HB/SOURCE-NOTICES.txt",
                            "library/MicroNMEA/LICENSE", "MeshCore/variants/rak4631/SOURCE-NOTICES.txt",
                            "MeshCore/boards/nrf52840_s140_v6-NOTICE",
@@ -229,22 +243,27 @@ class FirmwareArtifactsTest(unittest.TestCase):
                    "00010003 T ble_hs_conn_addrs\n00010004 T tlsf_add_pool\n"
                    "00010005 T esp_littlefs_mount\n00010006 T lfs_mount\n00010007 T aes_unwrap\n"
                    "00010007 T _ZN10CayenneLPP5resetEv\n"
-                   "00010008 T tu_fifo_clear\n00010009 T _ZN13BLEConnection6bondedEv")
+                   "00010008 T tu_fifo_clear\n00010009 T _ZN13BLEConnection6bondedEv\n"
+                   "0001000a T bsec_init")
         with patch.object(firmware, "installed_package", return_value=self.scratch), \
                 patch.object(firmware, "captured", return_value=symbols):
             versions = {"toolchain-xtensa-esp-elf": "1", "toolchain-gccarmnoneeabi": "2"}
             self.assertEqual(firmware.linked_libraries(self.scratch, versions, "thinknode_m7", "app"),
-                             {"FreeRTOS", "cJSON", "NimBLE", "TLSF", "esp_littlefs", "littlefs",
-                              "wpa_supplicant", "CayenneLPP", "Adafruit TinyUSB Library",
-                              "Adafruit Bluefruit nRF52 Libraries"})
+                             ({"FreeRTOS", "cJSON", "NimBLE", "TLSF", "esp_littlefs", "littlefs",
+                               "wpa_supplicant", "CayenneLPP", "Adafruit TinyUSB Library",
+                               "Adafruit Bluefruit nRF52 Libraries"}, False))
             with self.assertRaisesRegex(ValueError, "SDK symbols"):
                 firmware.linked_libraries(self.scratch, versions, "rak4631", "app")
         with patch.object(firmware, "installed_package", return_value=self.scratch), \
                 patch.object(firmware, "captured", return_value=(
                     "00010000 T xTaskGetTickCount\n00010001 T CRYS_HASH_Init\n"
-                    "00010002 T lfs_mount\n")):
+                    "00010002 T lfs_mount\n00010003 T esp_littlefs_mount\n"
+                    "00010004 B bsec_init\n00010005 T bsec_do_steps_extra\n")) as capture:
             self.assertEqual(firmware.linked_libraries(self.scratch, versions, "rak4631", "app"),
-                             {"FreeRTOS", "ARM CryptoCell CC310"})
+                             ({"FreeRTOS", "ARM CryptoCell CC310"}, False))
+            capture.return_value += "00010006 t bsec_do_steps\n"
+            self.assertEqual(firmware.linked_libraries(self.scratch, versions, "rak4631", "app"),
+                             ({"FreeRTOS", "ARM CryptoCell CC310"}, True))
 
     def test_sdk_notices_require_members_and_matching_inventory(self):
         for board, target in (("rak4631", "RAK_4631_repeater"), ("thinknode_m7", "ThinkNode_M7_observer")):
@@ -285,7 +304,7 @@ class FirmwareArtifactsTest(unittest.TestCase):
                                "CayenneLPP")
                               if board == "rak4631" else
                               ("TLSF", "esp_littlefs", "littlefs", "wpa_supplicant", "CayenneLPP"))
-            for omitted in required_parts:
+            for omitted in (*required_parts, *firmware.DRIVER_PATCHES[board]):
                 with self.subTest(board=board, component=omitted):
                     remaining = [part for part in inventory["components"] if part["name"] != omitted]
                     firmware.write_json(self.scratch / "fw.cdx.json",

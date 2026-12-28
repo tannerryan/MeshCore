@@ -7,10 +7,8 @@ namespace m1 {
 bool mountPrimary(Adafruit_LittleFS& fs);
 /// Mount the companion's secondary volume, creating only on proven blank media.
 bool mountSecondary(Adafruit_LittleFS& fs);
-/// Mount the recovery volume. Pass false during recovery to prevent creation.
-bool mountSpare(Adafruit_LittleFS& fs, bool create);
-/// Check whether every mapped recovery block is erased.
-bool spareEmpty();
+/// Mount terminal contacts on their dedicated volume and finish any pending reset.
+bool mountTerminal(Adafruit_LittleFS& fs);
 /// Reformat primary and any requested secondary volume. Failure may leave a reset pending.
 bool reset(Adafruit_LittleFS& primary, Adafruit_LittleFS* secondary = nullptr, bool rebuild = false);
 /// Read the persistent list-presence flag for terminal or companion storage.
@@ -23,10 +21,6 @@ bool canProvision();
 bool identityReady(const uint8_t* key);
 /// Return the verified public key until the primary volume is reset.
 const uint8_t* verifiedKey();
-/// Return whether recovery may use the terminal snapshot.
-bool useBackup();
-/// Permit a later terminal recovery snapshot after current data is safe.
-bool enableBackup();
 /// Return false once page I/O or directory validation has failed.
 bool healthy();
 /// Keep TX off and offer only the explicit USB recovery command.

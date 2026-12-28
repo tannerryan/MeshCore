@@ -7,7 +7,7 @@ Read fields in order. The maximum radio frame is 255 bytes. See
 | Field | Bytes | Encoding |
 | --- | --- | --- |
 | Header | 1 | Route in bits 0 to 1, payload type in 2 to 5, version in 6 to 7 |
-| Transport codes | 4 when present | Two little-endian 16-bit values. The first identifies the scope. The second is reserved. |
+| Transport codes | 4 when present | Read two little-endian 16-bit values. The first identifies the scope. Zero means unscoped. The second is reserved. |
 | Path length | 1 | Low six bits hold the count. The top two encode hash width minus one. |
 | Path | Up to 64 | Count multiplied by hash width |
 | Payload | Up to 184 | Remaining bytes |

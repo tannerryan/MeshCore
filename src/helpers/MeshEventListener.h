@@ -11,7 +11,7 @@ public:
     virtual void onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t txt_type, uint32_t sender_timestamp, const char* text) = 0;
     /// Handles a decoded channel text message.
     virtual void onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_details, const char* text) = 0;
-    /// Reports a change in the outgoing message count.
+    /// Reports the number of received messages waiting for the companion client.
     virtual void onQueueSizeChanged(int msgcount) = 0;
     /// Reports a new or updated contact and the received route.
     virtual void onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path_len, const uint8_t* path) { }

@@ -59,7 +59,7 @@ bool MyMesh::tcpEnabled() const { return tcp.enabled(_store->getPrimaryFS()); }
 #define CMD_SEND_TRACE_PATH           36
 #define CMD_SET_DEVICE_PIN            37
 #define CMD_SET_OTHER_PARAMS          38
-#define CMD_SEND_TELEMETRY_REQ        39  // can deprecate this
+#define CMD_SEND_TELEMETRY_REQ        39
 #define CMD_GET_CUSTOM_VARS           40
 #define CMD_SET_CUSTOM_VAR            41
 #define CMD_GET_ADVERT_PATH           42
@@ -409,7 +409,6 @@ void MyMesh::onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path
     }
 
     memcpy(p->pubkey_prefix, contact.id.pub_key, sizeof(p->pubkey_prefix));
-    strcpy(p->name, contact.name);
     p->recv_timestamp = getRTCClock()->getCurrentTime();
     p->path_len = mesh::Packet::copyPath(p->path, path, path_len);
   }
@@ -424,30 +423,27 @@ void MyMesh::onContactPathUpdated(const ContactInfo &contact) {
   memcpy(&out_frame[1], contact.id.pub_key, PUB_KEY_SIZE);
   _serial->writeFrame(out_frame, 1 + PUB_KEY_SIZE); // NOTE: app may not be connected
 
-  scheduleContacts(contact.id.pub_key);
+  if (contact.type != ADV_TYPE_NONE) scheduleContacts(contact.id.pub_key);
 }
 
-ContactInfo*  MyMesh::processAck(const uint8_t *data) {
+bool MyMesh::processAck(const uint8_t* data, ContactInfo*& peer) {
   if (_listener) {
     uint32_t ack_crc;
     memcpy(&ack_crc, data, 4);
     _listener->onACKRecv(ack_crc);
   }
-  // see if matches any in a table
-  for (int i = 0; i < EXPECTED_ACK_TABLE_SIZE; i++) {
-    if (memcmp(data, &expected_ack_table[i].ack, 4) == 0) { // got an ACK from recipient
+  for (auto& entry : expected_ack_table) {
+    if (consumeAck(entry, data, peer)) {
       out_frame[0] = PUSH_CODE_SEND_CONFIRMED;
       memcpy(&out_frame[1], data, 4);
-      uint32_t trip_time = _ms->getMillis() - expected_ack_table[i].msg_sent;
+      uint32_t trip_time = _ms->getMillis() - entry.msg_sent;
       memcpy(&out_frame[5], &trip_time, 4);
       _serial->writeFrame(out_frame, 9);
-
-      // NOTE: the same ACK can be received multiple times!
-      expected_ack_table[i].ack = 0; // clear expected hash, now that we have received ACK
-      return expected_ack_table[i].contact;
+      return true;
     }
   }
-  return checkConnectionsAck(data);
+  peer = checkConnectionsAck(data);
+  return peer != nullptr;
 }
 
 void MyMesh::queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packet *pkt,
@@ -538,6 +534,7 @@ void MyMesh::sendFloodScoped(const mesh::GroupChannel& channel, mesh::Packet* pk
 }
 
 void MyMesh::onContactHeard(const ContactInfo& from, bool syncChanged) {
+  if (from.type == ADV_TYPE_NONE) return;
   if (syncChanged) scheduleContacts(from.id.pub_key);
   else _store->markContact(from.id.pub_key);
 }
@@ -686,7 +683,7 @@ uint8_t MyMesh::onContactRequest(const ContactInfo &contact, uint32_t sender_tim
       sensors.querySensors(permissions, telemetry);
 
       float temperature = board.getMCUTemperature();
-      if(!isnan(temperature)) { // Supported boards with built-in temperature sensor. ESP32-C3 may return NAN
+      if (settings::isFinite(temperature)) {
         telemetry.addTemperature(TELEM_CHANNEL_SELF, temperature); // Built-in MCU Temperature
       }
 
@@ -951,7 +948,7 @@ MyMesh::MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMe
   _prefs.cr = LORA_CR;
   _prefs.tx_power_dbm = LORA_TX_POWER;
   _prefs.gps_enabled = 0;       // GPS disabled by default
-  _prefs.gps_interval = 0;      // No automatic GPS updates by default
+  _prefs.gps_interval = 0;      // Use the default update interval.
   _prefs.setRepeatEn(false);
 #if defined(USE_SX1262) || defined(USE_SX1268)
 #ifdef SX126X_RX_BOOSTED_GAIN
@@ -998,10 +995,6 @@ void MyMesh::begin() {
   _prefs.direct_tx_delay_factor = constrain(_prefs.direct_tx_delay_factor, 0, 2.0f);
   _prefs.gps_enabled = constrain(_prefs.gps_enabled, 0, 1);  // Ensure boolean 0 or 1
   _prefs.gps_interval = constrain(_prefs.gps_interval, 0, 86400);  // Max 24 hours
-  if (!isfinite(_prefs.adc_multiplier)) _prefs.adc_multiplier = 0.0f;
-  if (!isfinite(_prefs.tz_offset) || _prefs.tz_offset < -12 || _prefs.tz_offset > 14) _prefs.tz_offset = 0;
-  _prefs.adc_multiplier = constrain(_prefs.adc_multiplier, 0.0f, 10.0f);
-  if (!board.setAdcMultiplier(_prefs.adc_multiplier)) _prefs.adc_multiplier = 0.0f;
 
   _active_ble_pin = _prefs.ble_pin;
 
@@ -1015,8 +1008,6 @@ void MyMesh::begin() {
   if (!radio_driver.setRxBoostedGainMode(_prefs.rx_boosted_gain)) {
     Serial.println("Error: could not apply saved RX gain");
   }
-
-  board.attachDynamicPrefs(_prefs.getCustom());
 
   MESH_DEBUG_PRINTLN("RX Boosted Gain Mode: %s",
                      radio_driver.getRxBoostedGainMode() ? "Enabled" : "Disabled");
@@ -1200,16 +1191,18 @@ void MyMesh::handleCmdFrame(size_t len) {
         result = sendCommandData(*recipient, msg_timestamp, attempt, txt_type, text, est_timeout);
         expected_ack = 0; // no Ack expected
       } else {
+        if (recipient->type == ADV_TYPE_ROOM && (tlen > MAX_POST_TEXT_LEN || strlen(text) != size_t(tlen))) {
+          writeErrFrame(ERR_CODE_ILLEGAL_ARG);
+          return;
+        }
         result = sendMessage(*recipient, msg_timestamp, attempt, text, expected_ack, est_timeout);
       }
 
       if (result == MSG_SEND_FAILED) {
         writeErrFrame(ERR_CODE_TABLE_FULL);
       } else {
-        if (expected_ack) {
-          expected_ack_table[next_ack_idx].msg_sent = _ms->getMillis(); // add to circular table
-          expected_ack_table[next_ack_idx].ack = expected_ack;
-          expected_ack_table[next_ack_idx].contact = recipient;
+        if (txt_type == TXT_TYPE_PLAIN) {
+          expected_ack_table[next_ack_idx] = {uint32_t(_ms->getMillis()), expected_ack, recipient->id, true};
           next_ack_idx = (next_ack_idx + 1) % EXPECTED_ACK_TABLE_SIZE;
         }
 
@@ -1292,8 +1285,11 @@ void MyMesh::handleCmdFrame(size_t len) {
     if (_iter_started) {
       writeErrFrame(ERR_CODE_BAD_STATE); // iterator is currently busy
     } else {
+      _iter_started_at = getRTCClock()->getCurrentTime();
       if (len >= 5) { // has optional 'since' param
         memcpy(&_iter_filter_since, &cmd_frame[1], 4);
+        // A restored client cursor can predate a clock reset. Resend the entire list.
+        if (_iter_filter_since > _iter_started_at) _iter_filter_since = 0;
       } else {
         _iter_filter_since = 0;
       }
@@ -1373,44 +1369,40 @@ void MyMesh::handleCmdFrame(size_t len) {
     ContactInfo *recipient = lookupContactByPubKey(pub_key, PUB_KEY_SIZE);
     if (recipient) {
       recipient->out_path_len = OUT_PATH_UNKNOWN;
-      // recipient->lastmod = ??   shouldn't be needed, app already has this version of contact
-      scheduleContacts(pub_key);
+      if (recipient->type != ADV_TYPE_NONE) scheduleContacts(pub_key);
       writeOKFrame();
     } else {
       writeErrFrame(ERR_CODE_NOT_FOUND); // unknown contact
     }
   } else if (cmd_frame[0] == CMD_ADD_UPDATE_CONTACT) {
     constexpr size_t base_len = 1 + PUB_KEY_SIZE + 3 + MAX_PATH_SIZE + 32 + 4;
-    if (len < base_len ||
+    if (len < base_len || ContactInfo::isEmptyKey(cmd_frame + 1) ||
+        cmd_frame[1 + PUB_KEY_SIZE] == ADV_TYPE_NONE ||
         (cmd_frame[1 + PUB_KEY_SIZE + 2] != OUT_PATH_UNKNOWN &&
          !mesh::Packet::isValidPathLen(cmd_frame[1 + PUB_KEY_SIZE + 2]))) {
       writeErrFrame(ERR_CODE_ILLEGAL_ARG);
       return;
     }
     uint8_t *pub_key = &cmd_frame[1];
-    ContactInfo *recipient = lookupContactByPubKey(pub_key, PUB_KEY_SIZE);
-    uint32_t last_mod = getRTCClock()->getCurrentTime();  // fallback value if not present in cmd_frame
-    if (recipient) {
-      updateContactFromFrame(*recipient, last_mod, cmd_frame, len);
-      recipient->lastmod = last_mod;
-      scheduleContacts(pub_key);
-      writeOKFrame();
-    } else {
-      ContactInfo contact;
-      updateContactFromFrame(contact, last_mod, cmd_frame, len);
-      contact.lastmod = last_mod;
-      contact.sync_since = 0;
-      if (addContact(contact)) {
-        scheduleContacts(pub_key);
-        writeOKFrame();
-      } else {
-        writeErrFrame(ERR_CODE_TABLE_FULL);
-      }
+    ContactInfo* recipient = prepareSavedContact(lookupContactByPubKey(pub_key, PUB_KEY_SIZE));
+    if (!recipient) {
+      writeErrFrame(ERR_CODE_TABLE_FULL);
+      return;
     }
+    uint32_t last_mod = getRTCClock()->getCurrentTime();
+    updateContactFromFrame(*recipient, last_mod, cmd_frame, len);
+    recipient->lastmod = last_mod;
+    scheduleContacts(pub_key);
+    writeOKFrame();
   } else if (cmd_frame[0] == CMD_REMOVE_CONTACT && len >= 1 + PUB_KEY_SIZE) {
     uint8_t *pub_key = &cmd_frame[1];
     ContactInfo *recipient = lookupContactByPubKey(pub_key, PUB_KEY_SIZE);
+    const bool temporary = recipient && recipient->type == ADV_TYPE_NONE;
     if (recipient && removeContact(*recipient, _iter_started ? &_iter : nullptr)) {
+      if (temporary) {
+        writeOKFrame();
+        return;
+      }
       const bool deleted = _store->deleteBlobByKey(pub_key, PUB_KEY_SIZE);
       if (!deleted) cacheFailed();
       scheduleContacts(pub_key);
@@ -1769,7 +1761,7 @@ void MyMesh::handleCmdFrame(size_t len) {
     } else {
       writeErrFrame(ERR_CODE_NOT_FOUND); // contact not found
     }
-  } else if (cmd_frame[0] == CMD_SEND_TELEMETRY_REQ && len >= 4 + PUB_KEY_SIZE) {  // can deprecate, in favour of CMD_SEND_BINARY_REQ
+  } else if (cmd_frame[0] == CMD_SEND_TELEMETRY_REQ && len >= 4 + PUB_KEY_SIZE) {
     uint8_t *pub_key = &cmd_frame[4];
     ContactInfo *recipient = lookupContactByPubKey(pub_key, PUB_KEY_SIZE);
     if (recipient) {
@@ -1793,7 +1785,7 @@ void MyMesh::handleCmdFrame(size_t len) {
     telemetry.reset();
     telemetry.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);
     float temperature = board.getMCUTemperature();
-    if(!isnan(temperature)) { // Supported boards with built-in temperature sensor. ESP32-C3 may return NAN
+    if (settings::isFinite(temperature)) {
       telemetry.addTemperature(TELEM_CHANNEL_SELF, temperature); // Built-in MCU Temperature
     }
 
@@ -2406,50 +2398,21 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     return true;
   }
 
-  if (memcmp(command, "set adc.multiplier ", 19) == 0) {   // same as CommonCLI
-    float mult = atof(&command[19]);
-    if (!isfinite(mult) || mult < 0.0f || mult > 10.0f) {
-      strcpy(reply, "Error, must be from 0 to 10");
-    } else if (board.setAdcMultiplier(mult)) {
-      _prefs.adc_multiplier = mult;
-      if (!saveSettings()) return true;
-      if (mult == 0.0f) {
-        strcpy(reply, "OK - using default board multiplier");
-      } else {
-        sprintf(reply, "OK - multiplier set to %.3f", mult);
-      }
-    } else {
-      strcpy(reply, "Error: unsupported");
-    }
-    return true;
-  }
-  if (strcmp(command, "get adc.multiplier") == 0) {
-    float mult = board.getAdcMultiplier();
-    if (mult == 0.0f) {
-      strcpy(reply, "Error: unsupported");
-    } else {
-      sprintf(reply, "> %.3f", mult);
-    }
-    return true;
-  }
-
   if (strcmp(command, "get tz.offset") == 0) {
     float q = _prefs.tz_offset * 4;
     sprintf(reply, (q == (int)q && ((int)q & 1)) ? "> %.2f" : "> %.1f", _prefs.tz_offset);
     return true;
   }
   if (memcmp(command, "set tz.offset ", 14) == 0) {
-    float tz = atof(&command[14]);
-    if (!isfinite(tz) || tz < -12 || tz > 14) {
+    if (!_prefs.setTimeZone(command + 14)) {
       strcpy(reply, "Error, must be from -12 to +14");
     } else {
-      _prefs.tz_offset = tz;
       if (!saveSettings()) return true;
       strcpy(reply, "OK");
     }
     return true;
   }
-#ifdef DISPLAY_CLASS
+#if defined(DISPLAY_CLASS) && defined(NRF52_PLATFORM)
   if (memcmp(command, "set ui.show_clock", 17) == 0) {
     _prefs.ui_show_clock = atoi(&command[17]) ? 1 : 0;
     if (!saveSettings()) return true;
@@ -2476,47 +2439,6 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     }
     return true;
   }
-  if (memcmp(command, "set ui.backlight_delay", 22) == 0) {
-    _prefs.ui_backlight_delay = atoi(&command[22]);
-    if (!saveSettings()) return true;
-    if (_prefs.ui_backlight_delay >= 0)    
-      sprintf(reply, "> now %d seconds", _prefs.ui_backlight_delay);
-    else if (_prefs.ui_backlight_delay == -1)
-      sprintf(reply, "> now always on (-1)");
-    else
-      sprintf(reply, "> now disabled (<-1)");
-    return true;
-  }
-  if (memcmp(command, "set ui.backlight_on_keys", 24) == 0) {
-    _prefs.ui_backlight_on_keys = atoi(&command[24]);
-    if (!saveSettings()) return true;
-    sprintf(reply, "> now %d", _prefs.ui_backlight_on_keys);
-    return true;
-  }
-  if (memcmp(command, "set ui.backlight_on_msgs", 24) == 0) {
-    _prefs.ui_backlight_on_msgs = atoi(&command[24]);
-    if (!saveSettings()) return true;
-    sprintf(reply, "> now %d", _prefs.ui_backlight_on_msgs);
-    return true;
-  }
-  if (memcmp(command, "set ui.auto_off_blank", 21) == 0) {
-    _prefs.ui_auto_off_blank = atoi(&command[21]);
-    if (!saveSettings()) return true;
-    sprintf(reply, "> now %d", _prefs.ui_auto_off_blank);
-    return true;
-  }
-  if (memcmp(command, "set ui.auto_off_keep_msgs", 25) == 0) {
-    _prefs.ui_auto_off_keep_msgs = atoi(&command[25]);
-    if (!saveSettings()) return true;
-    sprintf(reply, "> now %d", _prefs.ui_auto_off_keep_msgs);
-    return true;
-  }
-  if (memcmp(command, "set ui.max_partial", 18) == 0) {
-    _prefs.ui_max_partial = atoi(&command[18]);
-    if (!saveSettings()) return true;
-    sprintf(reply, "> now %d (applied at next screen wakeup)", _prefs.ui_max_partial);
-    return true;
-  }
   if (memcmp(command, "set ui.nd_name", 14) == 0) {
     _prefs.ui_nd_name = atoi(&command[14]);
     if (!saveSettings()) return true;
@@ -2540,36 +2462,7 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     return true;
   }
   if (memcmp(command, "get ui.auto_off_delay", 21) == 0) {
-    sprintf(reply, "> %d seconds", _prefs.ui_auto_off_delay);
-    return true;
-  }
-  if (memcmp(command, "get ui.backlight_delay", 22) == 0) {
-    if (_prefs.ui_backlight_delay >= 0)    
-      sprintf(reply, "> %d seconds", _prefs.ui_backlight_delay);
-    else if (_prefs.ui_backlight_delay == -1)
-      sprintf(reply, "> always on (-1)");
-    else
-      sprintf(reply, "> disabled (<-1)");
-    return true;
-  }
-  if (memcmp(command, "get ui.backlight_on_keys", 24) == 0) {
-    sprintf(reply, "> %d", _prefs.ui_backlight_on_keys);
-    return true;
-  }
-  if (memcmp(command, "get ui.backlight_on_msgs", 24) == 0) {
-    sprintf(reply, "> %d", _prefs.ui_backlight_on_msgs);
-    return true;
-  }
-  if (memcmp(command, "get ui.auto_off_blank", 21) == 0) {
-    sprintf(reply, "> %d", _prefs.ui_auto_off_blank);
-    return true;
-  }
-  if (memcmp(command, "get ui.auto_off_keep_msgs", 25) == 0) {
-    sprintf(reply, "> %d", _prefs.ui_auto_off_keep_msgs);
-    return true;
-  }
-  if (memcmp(command, "get ui.max_partial", 18) == 0) {
-    sprintf(reply, "> %d", _prefs.ui_max_partial);
+    sprintf(reply, "> %lu seconds", static_cast<unsigned long>(_prefs.ui_auto_off_delay));
     return true;
   }
   if (memcmp(command, "get ui.nd_name", 14) == 0) {
@@ -2788,7 +2681,7 @@ void MyMesh::checkSerialInterface() {
     _serialGeneration = _serial->connectionGeneration();
     _iter_started = false;
     clearPendingReqs();
-    memset(expected_ack_table, 0, sizeof(expected_ack_table));
+    for (auto& entry : expected_ack_table) entry.occupied = false;
     free(sign_data);
     sign_data = nullptr;
     sign_data_len = 0;
@@ -2804,7 +2697,8 @@ void MyMesh::checkSerialInterface() {
     if (next.hasNext(this, contact)) {
       if (contact.lastmod >= _iter_filter_since) { // apply the 'since' filter
         if (!writeContactRespFrame(RESP_CODE_CONTACT, contact)) return;
-        if (contact.lastmod > _most_recent_lastmod) {
+        // Keep edits made during the scan eligible for the next inclusive sync.
+        if (contact.lastmod > _most_recent_lastmod && contact.lastmod <= _iter_started_at) {
           _most_recent_lastmod = contact.lastmod; // save for the RESP_CODE_END_OF_CONTACTS frame
         }
       }
@@ -2837,5 +2731,8 @@ void MyMesh::loop() {
 }
 
 bool MyMesh::hasPendingWork() const {
-  return _mgr->getOutboundTotal() > 0 || (dirty_contacts_expiry && !contactsFailed);
+  // The M1 loop task stays runnable through both event waits (1024 Hz tick).
+  // Keep the last few milliseconds of a pending save awake.
+  return _mgr->getOutboundTotal() > 0 ||
+         (dirty_contacts_expiry && millisHasNowPassed(dirty_contacts_expiry - 4));
 }

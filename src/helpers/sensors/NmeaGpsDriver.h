@@ -3,6 +3,7 @@
 #include "GpsDriver.h"
 
 #include <Arduino.h>
+#include <helpers/MonotonicMillis.h>
 #include <helpers/RefCountedDigitalPin.h>
 #include <MeshCore.h>
 #include <stdlib.h>
@@ -148,8 +149,8 @@ class NmeaGpsDriver : public GpsDriver {
     bool seesValidNmea(uint32_t timeout_ms) {
         char line[100];
         int len = -1;  // -1 = waiting for '$'
-        const uint32_t start = millis();
-        while ((uint32_t)(millis() - start) < timeout_ms) {
+        const uint32_t start = arduinoMonotonicMillis();
+        while ((uint32_t)(arduinoMonotonicMillis() - start) < timeout_ms) {
             if (available() <= 0) { delay(2); continue; }
             const char c = (char)read();
             if (c == '$') { len = 0; continue; }
@@ -201,7 +202,7 @@ class NmeaGpsDriver : public GpsDriver {
         if (_resetPin != -1) digitalWrite(_resetPin, _resetActive);
 
         if (_peripheralPower != nullptr) _peripheralPower->release();
-        _started = false;
+        closeSerial();
     }
 
 public:
@@ -266,6 +267,12 @@ public:
 #endif
     }
 
+    /// Close the UART without changing a shared rail selected for I2C.
+    void closeSerial() {
+        if (_started) _hardwareSerial->end();
+        _started = false;
+    }
+
     /// Cancel the startup request and release receiver power.
     void stop() override {
 #if !GPS_SWITCH_IS_HARDWARE
@@ -294,9 +301,9 @@ public:
     bool pollGpsSwitch() override {
 #if !GPS_SWITCH_IS_HARDWARE
         if (_hardwareEnablePin == -1 ||
-            (long)(millis() - _nextSwitchPoll) < 0) return false;
+            (long)(arduinoMonotonicMillis() - _nextSwitchPoll) < 0) return false;
 
-        _nextSwitchPoll = millis() + 1000;
+        _nextSwitchPoll = arduinoMonotonicMillis() + 1000;
         const bool switchEnabled = isHardwareEnabled();
         const bool enablesGps = GPS_SWITCH_TURNS_GPS_ON && _switchStateKnown &&
             !_lastSwitchEnabled && switchEnabled;
@@ -319,8 +326,8 @@ public:
     bool detect(uint32_t timeout_ms) override {
         bool found = available() > 0;
 
-        const uint32_t deadline = millis() + timeout_ms;
-        while (!found && (int32_t)(millis() - deadline) < 0) {
+        const uint32_t deadline = arduinoMonotonicMillis() + timeout_ms;
+        while (!found && (int32_t)(arduinoMonotonicMillis() - deadline) < 0) {
             found = available() > 0;
             if (!found) delay(10);
         }
@@ -333,7 +340,7 @@ public:
 
     /// Return the number of bytes waiting on the UART.
     int available() {
-        return _hardwareSerial == nullptr ? 0 : _hardwareSerial->available();
+        return !_started ? 0 : _hardwareSerial->available();
     }
 
     /// Read one UART byte or return -1 when unavailable.
@@ -348,7 +355,7 @@ public:
 
     /// Send a dollar-prefixed sentence with CRLF, adding a checksum if absent.
     void sendNmeaSentence(const char* sentence) {
-        if (_hardwareSerial == nullptr || sentence == nullptr || sentence[0] != '$') return;
+        if (!_started || sentence == nullptr || sentence[0] != '$') return;
 
         uint8_t checksum = 0;
         const char* p = sentence + 1;

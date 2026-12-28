@@ -17,7 +17,7 @@ Check the frame length before reading.
 | 10 | uint8 | Outbound queue length |
 
 Bits 0, 1 and 2 indicate a full packet pool, channel activity timeout and
-receive startup timeout respectively. Bit 8 depends on the role.
+receive startup timeout respectively.
 
 ## Radio (subtype 1, 14 bytes)
 
@@ -31,8 +31,7 @@ receive startup timeout respectively. Bit 8 depends on the role.
 
 ## Packets (subtype 2, 30 bytes)
 
-Each counter is an unsigned 32-bit integer and can wrap. Skip the last field for
-a 26-byte reply.
+Each counter is an unsigned 32-bit integer and can wrap.
 
 | Offset | Counter |
 | --- | --- |

@@ -1,9 +1,10 @@
 # Radio payload layouts
 
 Use the type in the [packet header](packet_format.md#payload-types). Numbers in
-parentheses are byte counts. Multibyte integers are little-endian. Times are
-Unix seconds unless a field specifies a duration. A node hash here is the first
-byte of its public key.
+parentheses are byte counts. Integers are little-endian except for
+CayenneLPP values, which are big-endian. Times are Unix seconds unless a
+field specifies a duration. A node hash here is the first byte of its public
+key.
 
 ## Advertisements
 
@@ -36,7 +37,9 @@ fields.
 ### Direct text
 
 Read the timestamp (4), flags (1) and text. The low two flag bits encode the
-attempt. The high six bits select the text type.
+attempt modulo four. For plain text with an attempt above 3, the sender
+appends a zero byte and the full attempt byte after the text. The high six
+flag bits select the text type.
 
 | Type | Content |
 | --- | --- |
@@ -53,15 +56,39 @@ result.
 
 | Subtype | Request | Request data or result |
 | --- | --- | --- |
-| `0x01` | Status | Returns role-specific statistics such as battery voltage, airtime, uptime and packet counts. |
-| `0x02` | Keepalive | Role-specific |
-| `0x03` | Telemetry | Inverse permission mask (1). Zero requests all permitted values. |
-| `0x04` | Sensor minimum, maximum and average | Start and end in seconds ago (4 each), then two zero bytes |
-| `0x05` | Access list | Two reserved zero bytes |
-| `0x06` | Repeater neighbors | Version 0 (1), count (1), offset (2), sort order (1), key prefix length (1), random tag (4) |
-| `0x07` | Repeater owner info | Firmware identifier, node name and owner text, separated by line feeds. The three fields together must fit 170 bytes for direct requests or 155 bytes minus the path length in bytes for floods. Oversized replies are skipped. |
-| `0x08` | Subscribe to telemetry | Push tag (4), timeout in seconds (2), reserved zero (1), length (1), then minimum changes in CayenneLPP format |
-| `0x09` | Unsubscribe | No additional fields |
+| `0x01` | Repeater or room status | Read battery voltage, airtime, uptime and role-specific counters. |
+| `0x02` | Direct room keepalive | Optionally send the last received post timestamp (4). With a known return path the room replies with an ACK (4) and the unsynced post count (1). |
+| `0x03` | Telemetry | Send an inverse permission mask (1). Zero requests all permitted readings. Bits 0, 1 and 2 exclude base, location and environment respectively on companions. |
+| `0x04` | M1 sensor battery history | You need read-only access or higher. Send start and end ages in seconds (4 each), then two zero bytes. Samples satisfy `end ≤ age < start`. The reply gives the tag and current time (4 each). If samples exist, channel (1), type (1) and minimum, maximum and mean voltage in centivolts (2 each) follow. |
+| `0x05` | Access list | Administrators send two reserved zero bytes. Each returned entry has a public key prefix (6) and permissions (1). The list may be partial. Rooms return only administrators. |
+| `0x06` | Repeater neighbors | Send version 0 (1), count (1), offset (2), sort order (1), key prefix length up to 32 bytes (1) and a random tag (4). |
+| `0x07` | Repeater owner info | The firmware identifier, node name, two line feeds and owner text share 156 bytes for direct requests or 157 minus the path byte count for floods. The owner text ends at a complete UTF-8 character. The repeater skips the response if the first two fields and line feeds do not fit. |
+| `0x08` | Subscribe to telemetry | Send a push tag (4), timeout in seconds (2), reserved zero (1), length (1) and 3 to 14 bytes of change thresholds. |
+| `0x09` | Unsubscribe | Send no additional fields. |
+
+For `0x06`, use 0 for newest first, 1 for oldest, 2 for strongest or 3 for
+weakest. After the timestamp tag, read the total and returned counts (2 each).
+Each entry has the requested key prefix, seconds since reception (4) and
+signed SNR multiplied by four (1).
+
+#### Telemetry subscriptions
+
+Repeaters and M1 sensors accept `0x08` and `0x09` with read-only access or
+higher. Subscriptions start empty and clear on restart. Use a matching named
+scope or configure a [default scope](cli_commands.md#flood-regions).
+Repeaters cap the timeout at 3600 seconds. Sensors accept up to 65535 seconds.
+After the tag, read the applied timeout (2), two reserved bytes and the scope
+name. A zero timeout gives no active interval.
+
+Use complete CayenneLPP records with channel, type and threshold. Scalar
+values use up to four bytes. Humidity thresholds use two bytes in tenths
+of a percent, while samples use one byte in half-percent steps. The node
+checks every 60 seconds and reports changes that exceed a threshold.
+
+M1 sensors accept an 11-byte GPS record. After the channel and type, send
+an unsigned movement threshold in millimetres (4, big-endian) and five
+unused bytes. All records together must fit in 14 bytes.
+Shared sensor logins cannot request movement alerts.
 
 ### Anonymous requests
 
@@ -90,9 +117,9 @@ for registered values.
 
 | Hex range | Use |
 | --- | --- |
-| `0000` to `00FF` | Internal. Companion sends reject `0000`. |
-| `0100` to `FEFF` | Registered applications. |
-| `FF00` to `FFFF` | Development. The companion example uses `FFFF`. |
+| `0000` to `00FF` | MeshCore reserves these types for internal use. Companions reject sends with type `0000`. |
+| `0100` to `FEFF` | Registered applications |
+| `FF00` to `FFFF` | Development |
 
 ### Returned path
 
@@ -103,9 +130,9 @@ indicates no application data.
 
 ## Acknowledgments and multipart packets
 
-The first four bytes identify the acknowledged message. Some ACKs carry two
-additional bytes. An ACK can arrive alone or inside a returned path. CLI
-messages do not request text ACKs.
+The first four bytes identify the acknowledged message. A room keepalive
+appends one count byte. Some ACKs carry two additional bytes. An ACK can
+arrive alone or inside a returned path. CLI messages do not request text ACKs.
 
 For multipart ACKs, the first byte contains the remaining count in the high four
 bits and ACK type `0x03` in the low four bits. The ACK follows.

@@ -2,7 +2,16 @@
 #include <string>
 
 #define ESP32
+#include "helpers/FileSnapshot.h"
+
+// Use the in-memory filesystem above and the board's TX binding path below.
+namespace m7 {
+static uint8_t key[PUB_KEY_SIZE] = {42};
+const uint8_t* verifiedKey() { return key; }
+}
+#define ARDUINO_ARCH_ESP32
 #include "helpers/LoRaStorage.h"
+#undef ARDUINO_ARCH_ESP32
 #include "helpers/CompanionNodePrefs.h"
 #include "../../examples/companion_radio/ContactJournal.cpp"
 #undef ESP32
@@ -131,6 +140,10 @@ TEST(FileSnapshot, PermissionRequiresAnIntactPrimaryForTheSameRoleAndProfile) {
   EXPECT_EQ(loaded.tx_power_dbm, p.tx_power_dbm);
   EXPECT_EQ(loaded.path_hash_mode, 2);
   EXPECT_EQ(loaded.advert_loc_policy, ADVERT_LOC_SHARE);
+  m7::key[PUB_KEY_SIZE - 1] ^= 1;
+  EXPECT_TRUE(lora::loadConfig(&fs, "companion", loaded, state));
+  EXPECT_EQ(state, lora::State::Unbound);
+  m7::key[PUB_KEY_SIZE - 1] ^= 1;
   ASSERT_TRUE(lora::loadConfig(&fs, "repeater", loaded, state));
   EXPECT_EQ(state, lora::State::Unknown);
   fs.corrupt_read_from = Path;
