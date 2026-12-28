@@ -247,6 +247,8 @@ public:
   void formatPacketStatsReply(char *reply) override;
   /// Start a temporary region-map import.
   void startRegionsLoad() override;
+  /// Reject the pending map at the final blank line if the console dropped a line.
+  void invalidateRegionsLoad() { if (region_load_active) load_stack[0] = nullptr; }
   /// Refresh the default flood transport scope.
   void onDefaultRegionChanged(const RegionEntry* r) override;
 

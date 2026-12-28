@@ -84,7 +84,8 @@ valid. If pairing fails, forget the device on the phone and pair again.
 
 All M7 companions and the M1 Bluetooth build queue 256 incoming messages.
 M1 USB and Ethernet companions queue 16. A full queue replaces the oldest
-channel message if one exists. Otherwise it drops the new message.
+channel message if one exists. Otherwise it drops the new message without
+acknowledging it. A dropped room post leaves the sync position unchanged.
 Restarting clears the queue.
 
 M1 uses a 28 KiB settings volume and a 148 KiB contact and channel volume.

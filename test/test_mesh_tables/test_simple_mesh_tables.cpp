@@ -23,6 +23,7 @@ static Packet makeDirectPacket(uint8_t seed) {
     return p;
 }
 
+/// Keep a packet unseen until it is explicitly marked.
 TEST(SimpleMeshTables, WasSeenDoesNotInsert) {
     SimpleMeshTables t;
     Packet p = makeFloodPacket(0x01);
@@ -32,6 +33,7 @@ TEST(SimpleMeshTables, WasSeenDoesNotInsert) {
     EXPECT_TRUE(t.wasSeen(&p));
 }
 
+/// Mark only the packet with the matching payload.
 TEST(SimpleMeshTables, MarkSeen_DoesNotAffectOtherPackets) {
     SimpleMeshTables t;
     Packet p1 = makeFloodPacket(0x01);
@@ -40,6 +42,7 @@ TEST(SimpleMeshTables, MarkSeen_DoesNotAffectOtherPackets) {
     EXPECT_FALSE(t.wasSeen(&p2));
 }
 
+/// Count a repeated flood packet only in the flood duplicate counter.
 TEST(SimpleMeshTables, WasSeen_IncrementsFloodDupStat) {
     SimpleMeshTables t;
     Packet p = makeFloodPacket(0x01);
@@ -49,6 +52,7 @@ TEST(SimpleMeshTables, WasSeen_IncrementsFloodDupStat) {
     EXPECT_EQ(0u, t.getNumDirectDups());
 }
 
+/// Count a repeated direct packet only in the direct duplicate counter.
 TEST(SimpleMeshTables, WasSeen_IncrementsDirectDupStat) {
     SimpleMeshTables t;
     Packet p = makeDirectPacket(0x01);
@@ -58,6 +62,7 @@ TEST(SimpleMeshTables, WasSeen_IncrementsDirectDupStat) {
     EXPECT_EQ(1u, t.getNumDirectDups());
 }
 
+/// Allow a cleared packet to be received again.
 TEST(SimpleMeshTables, Clear_RemovesSeenPacket) {
     SimpleMeshTables t;
     Packet p = makeFloodPacket(0x01);
@@ -67,6 +72,7 @@ TEST(SimpleMeshTables, Clear_RemovesSeenPacket) {
     EXPECT_FALSE(t.wasSeen(&p));
 }
 
+/// Clear both copies of an advert for re-import while retaining unrelated packets.
 TEST(SimpleMeshTables, Clear_RemovesReceivedAndSharedAdvert) {
     SimpleMeshTables t;
     Packet advert = makeFloodPacket(0x01);

@@ -394,10 +394,9 @@ void SensorMesh::startRegionsLoad() {
 }
 
 void SensorMesh::onDefaultRegionChanged(const RegionEntry* r) {
+  memset(default_scope.key, 0, sizeof(default_scope.key));
   if (r) {
     region_map.getTransportKeysFor(*r, &default_scope, 1);
-  } else {
-    memset(default_scope.key, 0, sizeof(default_scope.key));
   }
 }
 
@@ -468,34 +467,20 @@ uint8_t SensorMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* 
 
 void SensorMesh::handleCommand(ClientInfo* from, uint32_t sender_timestamp, char* command, char* reply, bool usbConsole) {
   if (region_load_active) {
-    if (StrHelper::isBlank(command)) {  // empty/blank line, signal to terminate 'load' operation
-      region_map = temp_map;  // copy over the temp instance as new current map
+    if (StrHelper::isBlank(command)) {
       region_load_active = false;
-
-      sprintf(reply, "OK - loaded %d regions", region_map.getCount());
-    } else {
-      char *np = command;
-      while (*np == ' ') np++;   // skip indent
-      int indent = np - command;
-
-      char *ep = np;
-      while (RegionMap::is_name_char(*ep)) ep++;
-      if (*ep) { *ep++ = 0; }  // set null terminator for end of name
-
-      while (*ep && *ep != 'F') ep++;  // look for (optional) flags
-
-      if (indent > 0 && indent < 8 && strlen(np) > 0) {
-        auto parent = load_stack[indent - 1];
-        if (parent) {
-          auto old = region_map.findByName(np);
-          auto nw = temp_map.putRegion(np, parent->id, old ? old->id : 0);  // carry-over the current ID (if name already exists)
-          if (nw) {
-            nw->flags = old ? old->flags : (*ep == 'F' ? 0 : REGION_DENY_FLOOD);   // carry-over flags from curr
-
-            load_stack[indent] = nw;  // keep pointers to parent regions, to resolve parent_id's
-          }
-        }
+      if (!load_stack[0]) {
+        strcpy(reply, "Err - import discarded");
+        return;
       }
+      temp_map.resolveReferences();
+      region_map = temp_map;
+      onDefaultRegionChanged(region_map.getDefaultRegion());
+      sprintf(reply, "OK - loaded %d regions", region_map.getCount());
+    } else if (!load_stack[0] || !temp_map.importLine(command, load_stack, region_map)) {
+      load_stack[0] = nullptr;
+      strcpy(reply, "Err - invalid region import");
+    } else {
       reply[0] = 0;
     }
     return;

@@ -73,6 +73,27 @@ TEST(SerialCommandReader, DiscardsOverlongLineAndReadsNextCommand) {
   EXPECT_FALSE(reader.read(console, line));
 }
 
+/// Invalidate a region import before returning its blank terminator in the same poll.
+TEST(SerialCommandReader, ReportsDiscardBeforeRegionImportEnds) {
+  Console console;
+  SerialCommandReader reader;
+  char line[16] = {};
+  static bool discarded;
+  auto onDiscard = [] { discarded = true; };
+
+  for (const auto& invalid : {std::string(16, 'x'), std::string(" bad\tname")}) {
+    discarded = false;
+    console.receive(" North\r\n" + invalid + "\r\n\r\n");
+    ASSERT_TRUE(reader.read(console, line, true, onDiscard));
+    EXPECT_STREQ(line, " North");
+    EXPECT_FALSE(discarded);
+    ASSERT_TRUE(reader.read(console, line, true, onDiscard));
+    EXPECT_TRUE(discarded);
+    EXPECT_STREQ(line, "");
+    EXPECT_FALSE(reader.read(console, line, true, onDiscard));
+  }
+}
+
 /// Verify serial command reader accepts line filling the buffer before terminator.
 TEST(SerialCommandReader, AcceptsLineFillingTheBufferBeforeTerminator) {
   Console console;

@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include <cstring>
 
+#include <helpers/SimpleMeshTables.h>
+#include <helpers/StaticPoolPacketManager.h>
 #include "Dispatcher.cpp"
 #include "Mesh.cpp"
 #include "helpers/BaseChatMesh.cpp"
@@ -42,6 +44,7 @@ namespace {
 /// Inert radio double for contact lookup tests.
 class DummyRadio : public mesh::Radio {
 public:
+  using mesh::Radio::setTxAllowed;
   /// Report no inbound frame in this contact lookup fixture.
   int recvRaw(uint8_t*, int) override { return 0; }
   /// Return estimated airtime for the requested length.
@@ -82,51 +85,10 @@ public:
   void setCurrentTime(uint32_t time) override { _now = time; }
 };
 
-/// Inert packet queues for contact lookup tests.
-class DummyPacketManager : public mesh::PacketManager {
-public:
-  /// Return no packet allocation in this contact lookup fixture.
-  mesh::Packet* allocNew() override { return nullptr; }
-  /// Ignore packet release in this contact lookup fixture.
-  void free(mesh::Packet*) override {}
-  /// Ignore outbound packets in this contact lookup fixture.
-  void queueOutbound(mesh::Packet*, uint8_t, uint32_t) override {}
-  /// Return no queued outbound packets in this fixture.
-  mesh::Packet* getNextOutbound(uint32_t, uint8_t* = nullptr) override { return nullptr; }
-  /// Return zero packets for the requested outbound priority.
-  int getOutboundCount(uint32_t) const override { return 0; }
-  /// Return zero queued outbound packets.
-  int getOutboundTotal() const override { return 0; }
-  /// Return the fixture free packet count.
-  int getFreeCount() const override { return 16; }
-  /// Return no outbound packet at this index.
-  mesh::Packet* getOutboundByIdx(int) override { return nullptr; }
-  /// Return no removed outbound packet in this fixture.
-  mesh::Packet* removeOutboundByIdx(int) override { return nullptr; }
-  /// Ignore delayed replies in this contact lookup fixture.
-  void inhibitDelayedReplies() override {}
-  /// Ignore inbound queueing in this contact lookup fixture.
-  void queueInbound(mesh::Packet*, uint32_t) override {}
-  /// Return no queued inbound packet in this fixture.
-  mesh::Packet* getNextInbound(uint32_t) override { return nullptr; }
-  bool hasInbound() const override { return false; }
-};
-
-/// Inert duplicate table for contact lookup tests.
-class DummyMeshTables : public mesh::MeshTables {
-public:
-  /// Report that no packet has been seen in this fixture.
-  bool wasSeen(const mesh::Packet*) override { return false; }
-  /// Ignore duplicate tracking in this fixture.
-  void markSeen(const mesh::Packet*) override {}
-  /// Ignore duplicate-table clearing in this inert fixture.
-  void clear(const mesh::Packet*) override {}
-};
-
 /// Chat mesh double that counts heard contacts and sync advances.
 class TestChatMesh : public BaseChatMesh {
 public:
-  /// Bind the inert radio, clock and packet doubles.
+  /// Bind the test radio and clocks to the production packet pool and duplicate table.
   TestChatMesh(mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng,
                mesh::RTCClock& rtc, mesh::PacketManager& mgr, mesh::MeshTables& tables)
       : BaseChatMesh(radio, ms, rng, rtc, mgr, tables) {}
@@ -135,22 +97,27 @@ public:
   void onDiscoveredContact(ContactInfo&, bool, uint8_t, const uint8_t*) override {}
   PendingAck pending{};
   ContactInfo* repaired = nullptr;
+  /// Match the pending ACK against the current contact table.
   bool processAck(const uint8_t* data, ContactInfo*& peer) override {
     return consumeAck(pending, data, peer);
   }
+  /// Record which peer would receive the route repair.
   void handleReturnPathRetry(const ContactInfo& contact, const uint8_t*, uint8_t) override {
     repaired = lookupContactByPubKey(contact.id.pub_key, PUB_KEY_SIZE);
   }
   /// Ignore path events in this contact lookup fixture.
   void onContactPathUpdated(const ContactInfo&) override {}
-  /// Ignore message events in this contact lookup fixture.
-  void onMessageRecv(const ContactInfo&, mesh::Packet*, uint32_t, const char*) override {}
+  bool acceptMessages = true;
+  /// Simulate a companion accepting or rejecting a direct message.
+  bool onMessageRecv(const ContactInfo&, mesh::Packet*, uint32_t, const char*) override { return acceptMessages; }
   /// Ignore command data in this contact lookup fixture.
   void onCommandDataRecv(const ContactInfo&, mesh::Packet*, uint32_t, const char*) override {}
   /// Ignore remote CLI commands in this contact lookup fixture.
   void onCLICommandRecv(const ContactInfo&, mesh::Packet*, uint32_t, const char*, char*) override {}
-  /// Ignore signed messages in this contact lookup fixture.
-  void onSignedMessageRecv(const ContactInfo&, mesh::Packet*, uint32_t, const uint8_t*, const char*) override {}
+  /// Apply the same queue limit to signed room posts.
+  bool onSignedMessageRecv(const ContactInfo&, mesh::Packet*, uint32_t, const uint8_t*, const char*) override {
+    return acceptMessages;
+  }
   /// Ignore channel messages in this contact lookup fixture.
   void onChannelMessageRecv(const mesh::GroupChannel&, mesh::Packet*, uint32_t, const char*) override {}
   /// Return no reply for contact requests in this fixture.
@@ -178,14 +145,14 @@ public:
   using BaseChatMesh::searchPeersByHash;
 };
 
-/// Contact lookup fixture with inert radio, clocks and tables.
+/// Exercise contact handling with the production packet pool and duplicate table.
 struct MeshFixture {
   DummyRadio radio;
   DummyMillisecondClock ms;
   DummyRNG rng;
   DummyRTCClock rtc;
-  DummyPacketManager mgr;
-  DummyMeshTables tables;
+  StaticPoolPacketManager mgr{4};
+  SimpleMeshTables tables;
   TestChatMesh chat{radio, ms, rng, rtc, mgr, tables};
 };
 
@@ -209,6 +176,41 @@ TEST(ContactSync, ClockRecoveryOnlyAdvances) {
   stored->lastmod = UINT32_MAX;
   fx.chat.bootstrapRTCfromContacts();
   EXPECT_EQ(1700000011U, fx.rtc.getCurrentTime());
+}
+
+/// A full inbox must leave the same packet eligible for a later delivery.
+TEST(ContactSync, RejectedMessagesCanBeRetriedWithoutAnEarlyAck) {
+  for (bool signedPost : {false, true}) {
+    MeshFixture fx;
+    fx.chat.begin();
+    fx.radio.setTxAllowed(true);
+    ContactInfo peer{};
+    peer.type = signedPost ? ADV_TYPE_ROOM : ADV_TYPE_CHAT;
+    peer.id.pub_key[0] = 7;
+    ASSERT_TRUE(fx.chat.addContact(peer));
+    ASSERT_EQ(1, fx.chat.searchPeersByHash(peer.id.pub_key));
+    auto* stored = fx.chat.lookupContactByPubKey(peer.id.pub_key, PUB_KEY_SIZE);
+    ASSERT_NE(stored, nullptr);
+
+    mesh::Packet packet;
+    packet.header = (PAYLOAD_TYPE_TXT_MSG << PH_TYPE_SHIFT) | (signedPost ? ROUTE_TYPE_FLOOD : ROUTE_TYPE_DIRECT);
+    uint8_t data[11] = {12, 0, 0, 0, 0, 'a', 'b', 'c', 'd', 'e'};
+    if (signedPost) data[4] = TXT_TYPE_SIGNED_PLAIN << 2;
+    uint8_t secret[PUB_KEY_SIZE] = {};
+    fx.chat.acceptMessages = false;
+    ASSERT_FALSE(fx.tables.checkAndMark(&packet));
+    fx.chat.onPeerDataRecv(&packet, PAYLOAD_TYPE_TXT_MSG, 0, secret, data, 10);
+    EXPECT_EQ(fx.mgr.getOutboundTotal(), 0);
+    EXPECT_EQ(stored->sync_since, 0U);
+
+    fx.chat.acceptMessages = true;
+    ASSERT_FALSE(fx.tables.checkAndMark(&packet));
+    fx.chat.onPeerDataRecv(&packet, PAYLOAD_TYPE_TXT_MSG, 0, secret, data, 10);
+    EXPECT_TRUE(fx.tables.wasSeen(&packet));
+    ASSERT_EQ(fx.mgr.getOutboundTotal(), 1);
+    EXPECT_EQ(fx.mgr.getOutboundByIdx(0)->getPayloadType(), signedPost ? PAYLOAD_TYPE_PATH : PAYLOAD_TYPE_ACK);
+    EXPECT_EQ(stored->sync_since, signedPost ? 12U : 0U);
+  }
 }
 
 /// Verify contact sync only new room posts advance the cursor.
@@ -357,6 +359,7 @@ TEST(EmptyContactSlots, DeletionPreservesNextUnsentContact) {
   EXPECT_FALSE(iter.hasNext(&fx.chat, peer));
 }
 
+/// Preserve saved contact capacity when deleting or promoting a temporary contact.
 TEST(ContactSync, TemporaryDeletionAndPromotionPreserveSavedCapacity) {
   MeshFixture fx;
   ContactInfo temp{};
@@ -396,6 +399,7 @@ TEST(ContactSync, TemporaryDeletionAndPromotionPreserveSavedCapacity) {
   EXPECT_TRUE(peer.id.matches(temp.id));
 }
 
+/// Follow the original peer across slot changes and skip route repair after removal.
 TEST(ContactSync, FloodAckFollowsTheSentPeerOrSkipsRepairAfterRemoval) {
   MeshFixture fx;
   mesh::Packet packet{};

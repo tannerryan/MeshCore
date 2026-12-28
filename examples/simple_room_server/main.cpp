@@ -100,7 +100,7 @@ void setup() {
 
 /// Service local and Ethernet commands, mesh, sensors, clock and watchdog.
 void loop() {
-  if (commandReader.read(Serial, command, true)) {
+  if (commandReader.read(Serial, command, true, [] { the_mesh.invalidateRegionsLoad(); })) {
 #ifdef WITH_MQTT_OBSERVER
     if (observer::handleCommand(command)) {
       board.setInhibitSleep(observer::active());

@@ -180,18 +180,19 @@ protected:
   void onContactPathUpdated(const ContactInfo &contact) override;
   /// Match an ACK to an expected message and its contact.
   bool processAck(const uint8_t* data, ContactInfo*& peer) override;
+  /// Clear pending ACKs when TX permission changes.
   void onTxPermissionChanged() override {
     BaseChatMesh::onTxPermissionChanged();
     for (auto& entry : expected_ack_table) entry.occupied = false;
   }
-  /// Encode and queue a received direct message for the companion.
-  void queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packet *pkt, uint32_t sender_timestamp,
+  /// Encode a direct message and notify the client only if it was queued.
+  bool queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packet *pkt, uint32_t sender_timestamp,
                     const uint8_t *extra, int extra_len, const char *text);
 
   /// Schedule persistence only when contact sync state changed.
   void onContactHeard(const ContactInfo& from, bool syncChanged) override;
-  /// Deliver a received direct text message to the companion and UI.
-  void onMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
+  /// Return true when the companion queues the direct message.
+  bool onMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                      const char *text) override;
   /// Deliver received command data to the companion.
   void onCommandDataRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
@@ -199,8 +200,8 @@ protected:
   /// Handle a received remote CLI command within the reply buffer.
   void onCLICommandRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                          const char *text, char* reply) override;
-  /// Deliver a verified signed message to the companion.
-  void onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
+  /// Return true when the companion queues the signed room post.
+  bool onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                            const uint8_t *sender_prefix, const char *text) override;
   /// Deliver a received channel text message to the companion.
   void onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint32_t timestamp,
@@ -272,8 +273,8 @@ private:
   bool writeContactRespFrame(uint8_t code, const ContactInfo &contact);
   /// Decode a contact update and its modification time from a client frame.
   void updateContactFromFrame(ContactInfo &contact, uint32_t& last_mod, const uint8_t *frame, int len);
-  /// Buffer a received frame for later client delivery.
-  void addToOfflineQueue(const uint8_t frame[], int len);
+  /// Return false if the queue is full and no channel message can be replaced.
+  bool addToOfflineQueue(const uint8_t frame[], int len);
   /// Read a contact advert from pending changes or durable storage.
   int getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[], size_t dest_capacity) override;
   /// Pending advert cache update for a possible eviction and replacement.

@@ -94,7 +94,7 @@ void setup() {
 /// Service local commands, sensor readings, mesh traffic and board housekeeping.
 void loop() {
   static SerialCommandReader reader;
-  if (reader.read(Serial, command, true)) {
+  if (reader.read(Serial, command, true, [] { the_mesh.invalidateRegionsLoad(); })) {
     char reply[163]{};
     the_mesh.handleCommand(nullptr, 0, command, reply, true);
     if (reply[0]) {

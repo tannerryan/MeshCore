@@ -78,6 +78,7 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
   /// Return the current requested frequency, bandwidth, spreading and power.
   LoRaProfile profile() const { return {_prefs.freq, bandwidth, sf, cr, _prefs.tx_power_dbm}; }
 
+  /// Include coordinates in the terminal advert only when location sharing is enabled.
   mesh::Packet* createTerminalAdvert() {
     if (_prefs.share_location) return createSelfAdvert(_prefs.node_name, _prefs.node_lat, _prefs.node_lon);
     return createSelfAdvert(_prefs.node_name);
@@ -250,6 +251,7 @@ protected:
     return 0;  // disable rxdelay
   }
 
+  /// Return the default AGC reset interval in milliseconds.
   int getAGCResetInterval() const override { return settings::DefaultAgcResetSeconds * 1000; }
 
   /// Allow the terminal to relay otherwise eligible mesh packets.
@@ -273,25 +275,28 @@ protected:
     queueContacts();
   }
 
+  /// Match the pending ACK and print the round-trip time.
   bool processAck(const uint8_t* data, ContactInfo*& peer) override {
     if (!consumeAck(pending_ack, data, peer)) return false;
     Serial.printf("   Got ACK! (round trip: %lu millis)\n", _ms->getMillis() - pending_ack.msg_sent);
     return true;
   }
 
+  /// Clear the pending ACK when TX permission changes.
   void onTxPermissionChanged() override {
     BaseChatMesh::onTxPermissionChanged();
     pending_ack.occupied = false;
   }
 
   /// Print a received peer message and apply an explicit clock-sync request.
-  void onMessageRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text) override {
+  bool onMessageRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text) override {
     Serial.printf("(%s) MSG -> from %s\n", pkt->isRouteDirect() ? "DIRECT" : "FLOOD", from.name);
     Serial.printf("   %s\n", text);
 
     if (strcmp(text, "clock sync") == 0) {  // special text command
       setClock(sender_timestamp + 1);
     }
+    return true;
   }
 
   /// Ignore command data in this local terminal role.
@@ -302,8 +307,9 @@ protected:
   void onCLICommandRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text, char* reply) override {
   }
 
-  /// Ignore signed message callbacks not displayed by the terminal.
-  void onSignedMessageRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t sender_timestamp, const uint8_t *sender_prefix, const char *text) override {
+  /// Acknowledge signed messages without displaying them on the terminal.
+  bool onSignedMessageRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t sender_timestamp, const uint8_t *sender_prefix, const char *text) override {
+    return true;
   }
 
   /// Print a received Public channel message and its route type.

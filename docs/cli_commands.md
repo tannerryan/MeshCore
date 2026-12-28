@@ -177,13 +177,13 @@ For `region load`, use **Console** to preserve indentation. Start named
 regions with one space and add a space per level, up to seven. New entries
 deny flooding unless followed by ` F`. Existing entries retain their flags
 unless explicitly enabled. End with a blank line to replace the map in RAM.
-Omitted names disappear. Check the map before `region save`.
+An invalid line discards the entire import. This includes lines that exceed
+the USB console buffer.
 
-- Repeaters and rooms accept an optional unindented `*` first line. Append
-  `^` to a name to select home. ` F` also enables existing entries. An invalid
-  line discards the import.
-- Sensors can skip invalid lines and keep a partial map. They preserve the
-  previous flags for existing names. Check home and default scope after loading.
+An optional unindented `*` can appear on the first line. Append `^` to a
+name to select home. Omitted names disappear. If you omit the home region,
+home returns to `*` unless you select another. Omitting the default region
+clears the default scope. Check the map before `region save`.
 
 ## Diagnostics and recovery
 

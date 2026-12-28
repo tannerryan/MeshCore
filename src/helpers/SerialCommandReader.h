@@ -10,8 +10,9 @@ class SerialCommandReader {
 
 public:
   /// Consume up to 64 bytes into the same line buffer per poll and report a complete accepted command.
+  /// Notify multiline commands of a discarded line before returning the next command.
   template<size_t Size>
-  bool read(Stream& port, char (&line)[Size], bool acceptEmpty = false) {
+  bool read(Stream& port, char (&line)[Size], bool acceptEmpty = false, void (*onDiscard)() = nullptr) {
     for (size_t budget = 0; budget < 64 && port.available(); ++budget) {
       const int c = port.read();
       if (c < 0) break;
@@ -21,7 +22,10 @@ public:
       if (c == '\r' || c == '\n') {
         const bool ready = (length || acceptEmpty) && !discard;
         line[length] = 0;
-        if (discard) port.println("Command too long or invalid");
+        if (discard) {
+          if (onDiscard) onDiscard();
+          port.println("Command too long or invalid");
+        }
         length = 0;
         discard = false;
         if (ready) return true;

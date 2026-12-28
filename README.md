@@ -71,6 +71,10 @@ install it with **Custom Firmware** in
 See [all 21 targets](docs/installation.md#choose-a-target),
 [reference guides](docs/index.md) and [security guidance](SECURITY.md).
 
+## Release notes
+
+- TBD
+
 ## License
 
 Fork contributions use [BSD-2-Clause](LICENSE). Inherited MeshCore code

@@ -76,7 +76,7 @@ void RadioLibWrapper::begin() {
   _noise_floor = 0;
   _threshold = 0;
   _cad_enabled = false;
-  beginNoiseFloorCalibration();
+  beginNoiseFloorCalibration(0);
 }
 
 void RadioLibWrapper::recordInitFailure() {
@@ -196,15 +196,16 @@ void RadioLibWrapper::idle() {
   _rx_start_failed = false;
 }
 
-void RadioLibWrapper::beginNoiseFloorCalibration() {
+void RadioLibWrapper::beginNoiseFloorCalibration(int floor) {
+  _floor_sample_limit = floor + NoiseFloorThreshold;
   _num_floor_samples = 0;
   _floor_sample_sum = 0;
 }
 
 void RadioLibWrapper::triggerNoiseFloorCalibrate(int threshold) {
   _threshold = threshold;
-  if (_num_floor_samples >= NoiseFloorSamples) {
-    beginNoiseFloorCalibration();
+  if (_num_floor_samples >= NoiseFloorSamples && _floor_sample_sum == 0) {
+    beginNoiseFloorCalibration(_noise_floor);
   }
 }
 
@@ -225,19 +226,15 @@ void RadioLibWrapper::resetAGC() {
   mode = Mode::Idle;
   _rx_start_failed = false;
 
-  // Reset noise floor sampling so it reconverges from scratch.
-  // Without this, a stuck _noise_floor of -120 makes the sampling threshold
-  // too low (-106) to accept normal samples (~-105), self-reinforcing the
-  // stuck value even after the receiver has recovered.
-  _noise_floor = 0;
-  beginNoiseFloorCalibration();
+  // Keep the last estimate for interference checks, but let samples recover from a stuck low floor.
+  beginNoiseFloorCalibration(0);
 }
 
 void RadioLibWrapper::loop() {
   if (mode == Mode::Rx && !irq_ready && _num_floor_samples < NoiseFloorSamples) {
     if (isReceivingPacket() || irq_ready) return;
     const int rssi = getCurrentRSSI();
-    if (rssi < _noise_floor + NoiseFloorThreshold) {
+    if (rssi < _floor_sample_limit) {
       ++_num_floor_samples;
       _floor_sample_sum += rssi;
     }

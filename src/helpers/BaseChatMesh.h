@@ -156,6 +156,7 @@ protected:
   };
   /// Consume a match even when its peer no longer has a route or contact.
   bool consumeAck(PendingAck& entry, const uint8_t* data, ContactInfo*& peer);
+  /// Match an incoming ACK and identify its peer if the contact still exists.
   virtual bool processAck(const uint8_t* data, ContactInfo*& peer) = 0;
   /// Notify a role that a saved route changed.
   virtual void onContactPathUpdated(const ContactInfo& contact) = 0;
@@ -163,14 +164,14 @@ protected:
   virtual bool onContactPathRecv(ContactInfo& from, uint8_t* in_path, uint8_t in_path_len, uint8_t* out_path, uint8_t out_path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len);
   /// Notify a role of reception and any sync change.
   virtual void onContactHeard(const ContactInfo&, bool syncChanged) {}
-  /// Deliver authenticated text from a contact.
-  virtual void onMessageRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text) = 0;
+  /// Return true to acknowledge accepted contact text, false to allow a retry.
+  virtual bool onMessageRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text) = 0;
   /// Deliver authenticated command data from a contact.
   virtual void onCommandDataRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text) = 0;
   /// Handle a contact CLI command into caller-owned reply.
   virtual void onCLICommandRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text, char* reply) = 0;
-  /// Deliver a signed contact message with sender prefix.
-  virtual void onSignedMessageRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const uint8_t *sender_prefix, const char *text) = 0;
+  /// Return true to acknowledge a signed post and advance the room cursor.
+  virtual bool onSignedMessageRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const uint8_t *sender_prefix, const char *text) = 0;
   /// Estimate a flood response timeout in milliseconds.
   virtual uint32_t calcFloodTimeoutMillisFor(uint32_t pkt_airtime_millis) const = 0;
   /// Estimate a direct response timeout in milliseconds.

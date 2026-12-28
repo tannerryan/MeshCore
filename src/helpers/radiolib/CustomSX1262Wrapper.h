@@ -48,11 +48,6 @@ public:
   /// Return the last packet signal-to-noise ratio in dB.
   float getLastSNR() const override { return ((CustomSX1262 *)_radio)->getSNR(); }
 
-  /// Score a packet using the spreading factor at reception, including across a retune.
-  float packetScore(float snr, int packet_len) override {
-    int sf = receiveScoreSF(((CustomSX1262 *)_radio)->spreadingFactor);
-    return packetScoreInt(snr, sf, packet_len);
-  }
   /// Return the active SX1262 spreading factor.
   uint8_t getSpreadingFactor() const override { return ((CustomSX1262 *)_radio)->spreadingFactor; }
   /// Request SX1262 sleep without retaining the radio configuration.

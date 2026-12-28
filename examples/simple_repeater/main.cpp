@@ -116,7 +116,7 @@ void setup() {
 
 /// Service commands, mesh traffic and peripherals, then request sleep when idle and enabled.
 void loop() {
-  if (commandReader.read(Serial, command, true)) {
+  if (commandReader.read(Serial, command, true, [] { the_mesh.invalidateRegionsLoad(); })) {
 #ifdef WITH_MQTT_OBSERVER
     if (observer::handleCommand(command)) {
       board.setInhibitSleep(observer::active());

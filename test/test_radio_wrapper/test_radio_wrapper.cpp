@@ -53,6 +53,7 @@ public:
   unsigned rssiProbes = 0;
   unsigned paramChanges = 0;
   float frequency = 0;
+  uint8_t spreadingFactor = LORA_SF;
   float rssi = -110;
   bool reject = false;
   bool receiving = false;
@@ -79,9 +80,12 @@ public:
   bool applyParams(float freq, float, uint8_t sf, uint8_t) override {
     ++paramChanges;
     frequency = freq;
+    spreadingFactor = sf;
     _radio->airtimePerByteUs = sf * 1000;
     return !reject;
   }
+  /// Return the spreading factor configured on the simulated radio.
+  uint8_t getSpreadingFactor() const override { return spreadingFactor; }
   /// Return the current fixture RSSI value.
   float getCurrentRSSI() override { ++rssiProbes; return rssi; }
   /// Complete a frame between the dispatcher's busy check and transmit start.
@@ -178,7 +182,7 @@ TEST_F(RadioWrapperTest, RejectsRawSendsUntilTheAppliedProfileIsConfirmed) {
   EXPECT_FALSE(wrapper.txAllowed());
 }
 
-/// Verify radio wrapper calibration completes on the loop after64 idle samples.
+/// Publish the noise floor on the loop after 64 idle samples.
 TEST_F(RadioWrapperTest, CalibrationCompletesOnTheLoopAfter64IdleSamples) {
   wrapper.recvRaw(raw, sizeof(raw));
   for (int i = 0; i < 64; ++i) wrapper.loop();
@@ -209,6 +213,29 @@ TEST_F(RadioWrapperTest, CalibrationContinuesAcrossRejectedSamplesAndRetune) {
   wrapper.rssi = -108;
   for (int i = 0; i < 49; ++i) wrapper.loop();
   EXPECT_EQ(wrapper.getNoiseFloor(), -108);
+}
+
+/// Keep the last estimate for interference checks while recovering from a low floor.
+TEST_F(RadioWrapperTest, AgcResetKeepsFloorUntilFreshSamplesAreReady) {
+  wrapper.recvRaw(raw, sizeof(raw));
+  wrapper.rssi = -120;
+  for (int i = 0; i < 65; ++i) wrapper.loop();
+  ASSERT_EQ(wrapper.getNoiseFloor(), -120);
+  wrapper.triggerNoiseFloorCalibrate(10);
+  wrapper.resetAGC();
+  wrapper.recvRaw(raw, sizeof(raw));
+  wrapper.rssi = -100;
+  EXPECT_TRUE(wrapper.isChannelActive());
+  for (int i = 0; i < 64; ++i) wrapper.loop();
+  EXPECT_EQ(wrapper.getNoiseFloor(), -120);
+  wrapper.triggerNoiseFloorCalibrate(10);  // Don't discard a block awaiting its average.
+  wrapper.loop();
+  EXPECT_EQ(wrapper.getNoiseFloor(), -100);
+  EXPECT_FALSE(wrapper.isChannelActive());
+  wrapper.triggerNoiseFloorCalibrate(10);
+  wrapper.rssi = -80;
+  for (int i = 0; i < 65; ++i) wrapper.loop();
+  EXPECT_EQ(wrapper.getNoiseFloor(), -100);
 }
 
 /// Verify radio wrapper calibration defers to pending receive irq.
@@ -272,6 +299,18 @@ TEST_F(RadioWrapperTest, RetunePreservesCompletedReceiveAndAppliesLatestRequest)
     EXPECT_FLOAT_EQ(wrapper.frequency, 800.125f);
     EXPECT_TRUE(wrapper.isInRecvMode());
     EXPECT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 0);
+  }
+}
+
+/// Score ordinary receptions with the configured spreading factor.
+TEST_F(RadioWrapperTest, PacketScoreFollowsRadioSettings) {
+  for (uint8_t sf : {8, 12}) {
+    wrapper.setParams(915, 125, sf, 5);
+    wrapper.recvRaw(raw, sizeof(raw));
+    radio.packetLength = 4;
+    radio.completeRx(true);
+    ASSERT_EQ(wrapper.recvRaw(raw, sizeof(raw)), 4);
+    EXPECT_FLOAT_EQ(wrapper.packetScore(-11, 4), wrapper.scoreAtSF(-11, sf, 4));
   }
 }
 

@@ -93,6 +93,8 @@ public:
   void applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) override;
   /// Start assembling a temporary region map for a multiline import.
   void startRegionsLoad() override;
+  /// Reject the pending map at the final blank line if the console dropped a line.
+  void invalidateRegionsLoad() { if (region_load_active) load_stack[0] = nullptr; }
   /// Refresh the default flood scope or clear it when the region is removed.
   void onDefaultRegionChanged(const RegionEntry* r) override;
 

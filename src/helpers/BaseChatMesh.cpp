@@ -250,9 +250,12 @@ void BaseChatMesh::onPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender
     if (len < text_ofs || !mesh::isValidUtf8TextAndPadding(&data[text_ofs], len - text_ofs)) {
       MESH_DEBUG_PRINTLN("onPeerDataRecv: invalid text payload!");
     } else if (flags == TXT_TYPE_PLAIN) {
+      if (!onMessageRecv(from, packet, sender_timestamp, (const char *) &data[5])) {
+        getTables()->clear(packet);  // Allow an identical retry after the inbox drains.
+        return;
+      }
       from.lastmod = getRTCClock()->getCurrentTime(); // update last heard time
       onContactHeard(from, false);
-      onMessageRecv(from, packet, sender_timestamp, (const char *) &data[5]);  // let UI know
 
       int text_len = strlen((char *)&data[5]);
       uint8_t ack_hash[6];    // calc truncated hash of the message timestamp + text + sender pub_key, to prove to sender that we got it
@@ -304,11 +307,14 @@ void BaseChatMesh::onPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender
         }
       }
     } else if (flags == TXT_TYPE_SIGNED_PLAIN) {
+      if (!onSignedMessageRecv(from, packet, sender_timestamp, &data[5], (const char *) &data[9])) {
+        getTables()->clear(packet);
+        return;
+      }
       const bool syncChanged = sender_timestamp > from.sync_since;
       if (syncChanged) from.sync_since = sender_timestamp;
       from.lastmod = getRTCClock()->getCurrentTime();
       onContactHeard(from, syncChanged);
-      onSignedMessageRecv(from, packet, sender_timestamp, &data[5], (const char *) &data[9]);  // let UI know
 
       uint32_t ack_hash;    // calc truncated hash of the message timestamp + text + OUR pub_key, to prove to sender that we got it
       mesh::Utils::sha256((uint8_t *) &ack_hash, 4, data, 9 + strlen((char *)&data[9]), self_id.pub_key, PUB_KEY_SIZE);

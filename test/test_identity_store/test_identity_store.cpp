@@ -3,6 +3,7 @@
 #define ESP32
 #include "../../src/helpers/IdentityStore.cpp"
 namespace file_snapshot {
+/// Abort the test if storage recovery fails.
 [[noreturn]] void storageError() { std::abort(); }
 }
 #include "../../src/helpers/ClientACL.cpp"
@@ -182,6 +183,7 @@ TEST(IdentityStore, FailedFirstSaveCannotStartWithATemporaryIdentity) {
   EXPECT_FALSE(store.load("_main", id));
 }
 
+/// Verify that reloading derives client secrets and removal clears the vacated slot.
 TEST(ClientACL, ReloadDerivesSecretsAndCompactionClearsVacatedSlot) {
   fs::FS fs;
   ClientACL acl;
@@ -225,6 +227,7 @@ TEST(ClientACL, ReloadDerivesSecretsAndCompactionClearsVacatedSlot) {
   }
 }
 
+/// Reject empty names and a bare hash while accepting valid prefixes and the wildcard.
 TEST(RegionMap, RejectsEmptyPrefixesAndNamesAfterOptionalHash) {
   TransportKeyStore keys;
   RegionMap regions(keys);
@@ -239,6 +242,7 @@ TEST(RegionMap, RejectsEmptyPrefixesAndNamesAfterOptionalHash) {
   EXPECT_EQ(regions.getCount(), 1);
 }
 
+/// Preserve the saved region hierarchy and timestamp when a save fails.
 TEST(RegionMap, DiscoveryTimestampAndHierarchyCommitTogether) {
   fs::FS fs;
   TransportKeyStore keys;

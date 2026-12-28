@@ -48,7 +48,7 @@ protected:
   PhysicalLayer* _radio;
   mesh::MainBoard* _board;
   uint32_t n_recv, n_sent, n_recv_errors;
-  int16_t _noise_floor, _threshold;
+  int16_t _noise_floor = 0, _threshold, _floor_sample_limit;
   bool _cad_enabled;
   uint8_t _num_floor_samples;
   int32_t _floor_sample_sum;
@@ -56,8 +56,8 @@ protected:
   bool _rx_start_failed;
   uint8_t _preamble_sf;
 
-  /// Discard accumulated RSSI samples to begin a new noise floor estimate.
-  void beginNoiseFloorCalibration();
+  /// Start a fresh sample block using the supplied floor for filtering.
+  void beginNoiseFloorCalibration(int floor);
   /// Enter standby and clear pending interrupt and receive retry flags.
   void idle();
   /// Restart reception after a damaged header unless a completion arrived during standby.
@@ -66,8 +66,6 @@ protected:
   void startRecv();
   /// Score a packet from zero to one using SNR, spreading factor and byte length.
   float packetScoreInt(float snr, int sf, int packet_len);
-  /// Use the receive-time spreading factor if a retune followed the packet read.
-  uint8_t receiveScoreSF(uint8_t current) const { return retunedAfterRx ? previousRxSF : current; }
   /// Check chip-specific preamble and header activity before disturbing reception.
   virtual bool isReceivingPacket() =0;
   /// Report whether the last header indicated a payload CRC. The base assumes one.
@@ -171,6 +169,7 @@ public:
   void triggerNoiseFloorCalibrate(int threshold) override;
   /// Enable or bypass hardware channel activity detection.
   void setCADEnabled(bool enable) override { _cad_enabled = enable; }
+  /// Check whether CAD or the interference threshold needs updating.
   bool channelSettingsPending(bool cad, int threshold) const override {
     return cad != _cad_enabled || threshold != _threshold;
   }
@@ -198,8 +197,11 @@ public:
   /// Return the last packet signal-to-noise ratio in dB.
   virtual float getLastSNR() const override;
 
-  /// Score a packet using SF10 when the adapter supplies no chip-specific score.
-  float packetScore(float snr, int packet_len) override { return packetScoreInt(snr, receiveScoreSF(10), packet_len); }
+  /// Score a packet using the spreading factor at reception, including across a retune.
+  float packetScore(float snr, int packet_len) override {
+    const uint8_t sf = retunedAfterRx ? previousRxSF : getSpreadingFactor();
+    return packetScoreInt(snr, sf, packet_len);
+  }
 
   /// Report whether this adapter supports boosted receive gain.
   virtual bool supportsRxBoostedGain() const { return false; }
