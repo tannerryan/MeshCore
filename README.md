@@ -6,50 +6,48 @@ fork of [MeshCore](https://github.com/meshcore-dev/MeshCore) for the Atlavox M1
 
 ## What this fork adds
 
-- **Automatic recovery.** Both radios retry failed attempts to start up
-  or resume listening. On all builds except KISS, `get radio.health`
-  shows the time since the last good packet and counts recoveries.
+- **Reliability.** If the radio or Ethernet fails to start, the device
+  tries again. The M1 stops waiting when a sensor fails to respond.
+  Companions retry failed contact saves.
 
-- **Protected storage.** The radio checks new copies of your identity,
-  settings and contacts before replacing saved data. This helps it recover
-  if power fails during a save.
+- **Storage durability.** Verified saves help protect your identity,
+  settings and contacts during power cuts. Companions reduce flash writes
+  by saving individual changes. Use `get storage` to check for unsaved edits.
 
-- **Fewer flash writes.** Companions can save individual contact changes
-  without rewriting the whole list. They retry failed contact saves.
+- **Security and privacy.** LoRa transmission, companion TCP access and
+  the M1 Ethernet console require USB approval. Changing the radio profile
+  or power revokes permission to transmit. Turning transmission off clears
+  queued sends. Bluetooth sessions stay separate.
 
-- **More reliable messaging.** Companions sync contact edits made in the
-  same second and keep messages queued while the app is busy. Room servers
-  reject posts that would be cut short.
+- **Efficiency.** Both boards reuse airtime estimates. M1 companions can
+  sleep before saving contacts and use less memory without a screen.
+  Periodic M1 GPS searches time out by default.
 
-- **Controlled transmission.** Fresh installs require USB approval to
-  transmit over LoRa. Changing the radio profile or power revokes approval.
-  Turning transmission off cancels queued sends.
+- **Messaging.** Companions sync contact edits made in the same second
+  and keep messages queued while the app is busy. Rooms resume syncing
+  after reconnects and acknowledge only complete posts.
 
-- **Privacy and access control.** Repeaters, room servers and sensors start
-  with password logins off and omit location from announcements. Enabling
-  companion TCP access or the M1 Ethernet console requires USB.
+- **Radio operation.** On non-KISS builds, the M7 boosts receive gain and
+  the M1 periodically recalibrates its receiver by default. Use
+  `get radio.health` to check reception and recovery.
 
-- **Efficient operation.** The firmware reuses airtime calculations.
-  Repeaters skip routine sensor readings when nobody subscribes. M1
-  companions can sleep while waiting to save contacts. Periodic M1 GPS
-  searches pause after five minutes without a first fix by default.
+- **MQTT.** M7 repeaters, room servers and receive-only observers offer
+  [optional reporting](docs/mqtt_observer.md) with Ethernet priority,
+  Wi-Fi fallback, 45 presets and TLS certificate checks. Each of the six
+  broker slots has its own queue.
 
-- **Configuration checks.** Setup rejects incomplete radio profiles,
-  unsupported bandwidths and power levels outside the board's range.
+- **Configuration.** On new installs, repeaters announce locally every
+  four hours. Room servers and sensors skip scheduled announcements.
+  All three omit location and disable password logins by default.
+  Setup omits obsolete controls and rejects unsupported power levels.
 
-- **Radio defaults.** On non-KISS builds, the M7 keeps boosted receive gain
-  enabled and the M1 recalibrates its idle receiver every four seconds.
-  New floods default to [two bytes per hop](docs/radio_presets.md#path-width)
-  to help distinguish repeaters with similar IDs.
+- **Documentation.** Board guides cover installation and recovery. Command
+  references list defaults and supported values by role.
 
-- **Integrated MQTT reporting.** M7 repeaters, room servers and observers
-  offer 45 presets and six configurable broker slots with separate queues.
-  [Reporting](docs/mqtt_observer.md) starts disabled and prefers Ethernet
-  with optional Wi-Fi fallback. Presets and report formats follow
-  [Gessaman's observer firmware][observer].
-
-- **Receive-only observation.** The dedicated M7 observer can report mesh
-  traffic over MQTT without transmitting over LoRa.
+- **Interoperability.** The fork uses stock MeshCore protocols. New floods
+  default to [two bytes per hop](docs/radio_presets.md#path-width) to help
+  distinguish repeaters. MQTT topics and reports follow
+  [Adam Gessaman's observer firmware][observer].
 
 [observer]: https://github.com/agessaman/MeshCore/tree/observer-firmware
 
