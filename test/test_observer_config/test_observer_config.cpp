@@ -27,6 +27,7 @@ protected:
   }
 };
 
+/// At 64 characters a Wi-Fi key must be hexadecimal and survive a settings reload.
 TEST_F(ObserverConfigTest, WifiCredentialsAcceptPassphrasesAndCompleteHexKeys) {
   const auto setPassword = [&](const char* value) {
     return observer::configure(config, "mqtt.wifi.password", value);
@@ -147,6 +148,7 @@ TEST_F(ObserverConfigTest, ChangingCustomServerClearsOldAuthenticationSettings) 
   EXPECT_STREQ(broker.password, "");
 }
 
+/// An invalid broker region requires a valid shared code for standard presets.
 TEST_F(ObserverConfigTest, StandardRegionFallsBackOnlyToAValidSharedCode) {
   ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "analyzer-us"));
   for (const char* invalid : {"XXX", "ABCD", "X-Y", "AB"}) {
@@ -222,6 +224,7 @@ TEST_F(ObserverConfigTest, PasswordPresetRequiresCompleteCredentialsBeforeSaving
   EXPECT_FALSE(observer::save(config));
 }
 
+/// Custom brokers allow a username alone but require one when a password is set.
 TEST_F(ObserverConfigTest, CustomUsernameCanOmitPassword) {
   ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "custom"));
   ASSERT_TRUE(observer::configure(config, "mqtt1.server", "mqtts://local.example:8883"));
@@ -238,6 +241,7 @@ TEST_F(ObserverConfigTest, CustomUsernameCanOmitPassword) {
   EXPECT_FALSE(observer::save(config));
 }
 
+/// Turning status reports off and back on keeps the interval and pending packets.
 TEST_F(ObserverConfigTest, StatusSwitchPreservesIntervalAndQueuedCaptures) {
   EXPECT_EQ(config.statusDisabled, 0);
   ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "analyzer-us"));
@@ -431,6 +435,7 @@ TEST_F(ObserverConfigTest, IntervalAndFilterBoundsPreservePreviousSettings) {
   EXPECT_EQ(broker.filter, (1U << 0) | (1U << 3) | (1U << 15));
 }
 
+/// A missing region may leave an empty topic level if the full topic still has content.
 TEST_F(ObserverConfigTest, CustomRegionFallsBackAndMayExpandToAnEmptyLevel) {
   ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "custom"));
   ASSERT_TRUE(observer::configure(config, "mqtt1.server", "mqtts://local.example:8883"));

@@ -39,6 +39,7 @@ class FirmwareArtifactsTest(unittest.TestCase):
         return block
 
     def test_inventory_uses_resolved_graph_and_includes_framework_libraries(self):
+        """Include framework dependencies and skip unused installed libraries."""
         installed = self.scratch / "libdeps"
         framework = self.scratch / "sdk"
         sensor = installed / "Sensor"
@@ -54,6 +55,7 @@ class FirmwareArtifactsTest(unittest.TestCase):
             firmware.library_inputs("", installed, framework)
 
     def test_size_report_requires_both_metrics_and_enforces_limits(self):
+        """Require both memory figures and accept an image exactly at the flash limit."""
         ram = "RAM: [ ] 25% (used 256 bytes from 1024 bytes)\n"
         flash = "Flash: [ ] 100% (used 1024 bytes from 1024 bytes)\n"
         self.assertEqual(
@@ -66,6 +68,7 @@ class FirmwareArtifactsTest(unittest.TestCase):
             firmware.size_report(ram + flash.replace("used 1024", "used 1025"))
 
     def test_dfu_package_reconstruction_is_deterministic(self):
+        """Repacking the same DFU image must produce identical uncompressed entries."""
         src = self.scratch / "first.zip"
         self.write_dfu_fixture(src, b"firmware")
         one = self.scratch / "one.zip"
@@ -79,6 +82,7 @@ class FirmwareArtifactsTest(unittest.TestCase):
             self.assertTrue(all(info.compress_type == ZIP_STORED for info in package.infolist()))
 
     def test_notice_entries_are_compressed_and_deterministic(self):
+        """Compress notices reproducibly while preserving the original text."""
         payload = b"Copyright and license text.\n" * 100
         archives = [self.scratch / name for name in ("one.zip", "two.zip")]
         for path in archives:
@@ -93,6 +97,7 @@ class FirmwareArtifactsTest(unittest.TestCase):
             self.assertIsNone(package.testzip())
 
     def test_uf2_requires_application_extent_and_family(self):
+        """Check the UF2 family, storage boundary and agreement with the DFU image."""
         file = self.scratch / "firmware.uf2"
         block = self.write_uf2_block(file)
         firmware.validate_uf2(file, 256, bytes(256))
@@ -108,6 +113,7 @@ class FirmwareArtifactsTest(unittest.TestCase):
             firmware.validate_uf2(file, 256)
 
     def test_merged_m7_image_must_contain_the_application(self):
+        """Check the M7 partition layout and match the embedded app to the standalone image."""
         app = self.scratch / "firmware.bin"
         merged = self.scratch / "firmware-merged.bin"
         image = bytearray(48)
@@ -238,6 +244,7 @@ class FirmwareArtifactsTest(unittest.TestCase):
         return inventory
 
     def test_link_evidence_ignores_undefined_and_non_text_symbols(self):
+        """Only defined code symbols count as evidence that a library was linked."""
         symbols = ("00100000 T xTaskGetTickCount\n00010001 t cJSON_Delete\n"
                    "00010002 B lwip_socket\n         U http_parser_parse_url\n"
                    "00010003 T ble_hs_conn_addrs\n00010004 T tlsf_add_pool\n"
@@ -266,6 +273,7 @@ class FirmwareArtifactsTest(unittest.TestCase):
                              ({"FreeRTOS", "ARM CryptoCell CC310"}, True))
 
     def test_sdk_notices_require_members_and_matching_inventory(self):
+        """Reject missing components and altered SDK notices on either board."""
         for board, target in (("rak4631", "RAK_4631_repeater"), ("thinknode_m7", "ThinkNode_M7_observer")):
             inventory = self.sdk_fixture(board, target, "fw", "commit", "1")
             args = (self.scratch, "fw", target, "1", "commit")
@@ -313,23 +321,44 @@ class FirmwareArtifactsTest(unittest.TestCase):
                         firmware.validate_inventory(*args)
             firmware.write_json(self.scratch / "fw.cdx.json", inventory)
 
-    def test_each_m7_companion_requires_linked_nimble_inventory(self):
+    def test_only_ble_companion_requires_linked_nimble_inventory(self):
+        """Require NimBLE link evidence for the M7 Bluetooth companion only."""
         for role in ("companion_radio_ble", "companion_radio_usb",
                      "companion_radio_wifi", "companion_radio_ethernet"):
             target = f"ThinkNode_M7_{role}"
             with self.subTest(target=target):
                 inventory = self.sdk_fixture("thinknode_m7", target, "fw", "commit", "1")
-                inventory["components"].append({"type": "library", "name": "NimBLE",
-                                                "properties": [{"name": "meshcore:linked", "value": "true"}]})
-                firmware.write_json(self.scratch / "fw.cdx.json", inventory)
                 args = (self.scratch, "fw", target, "1", "commit")
+                if role != "companion_radio_ble":
+                    firmware.validate_inventory(*args)
+                    continue
+                with self.assertRaisesRegex(ValueError, "NimBLE"):
+                    firmware.validate_inventory(*args)
+                linked = {"name": "meshcore:linked", "value": "true"}
+                nimble = {"type": "library", "name": "NimBLE", "version": firmware.NIMBLE_REV, "properties": [linked]}
+                inventory["components"].append(nimble)
+                firmware.write_json(self.scratch / "fw.cdx.json", inventory)
+                file = self.scratch / "fw-notices.zip"
+                with ZipFile(file) as archive:
+                    contents = {name: archive.read(name) for name in archive.namelist()}
+                with self.assertRaisesRegex(ValueError, "NimBLE"):
+                    firmware.validate_inventory(*args)
+                with ZipFile(file, "a") as archive:
+                    archive.writestr(firmware.NIMBLE_NOTICE, b"wrong notice")
+                with self.assertRaisesRegex(ValueError, "NimBLE"):
+                    firmware.validate_inventory(*args)
+                with ZipFile(file, "w") as archive:
+                    for name, data in contents.items():
+                        archive.writestr(name, data)
+                    archive.writestr(firmware.NIMBLE_NOTICE, Path("variants/thinknode_m7/nimble-NOTICE").read_bytes())
                 firmware.validate_inventory(*args)
-                inventory["components"].pop()
+                nimble["properties"].clear()
                 firmware.write_json(self.scratch / "fw.cdx.json", inventory)
                 with self.assertRaisesRegex(ValueError, "NimBLE"):
                     firmware.validate_inventory(*args)
 
     def test_build_versions(self):
+        """Bind package names and device identifiers to the same commit."""
         commit = "0ec90837" + "a" * 32
         other = "00234567" + "b" * 32
         with patch.object(firmware, "captured", side_effect=[commit, other]):
@@ -341,6 +370,7 @@ class FirmwareArtifactsTest(unittest.TestCase):
             firmware.check_identifier(b"v1.0.0+tr.0ec90837", "v1.0.0+tr.00234567")
 
     def test_release_requires_expected_files_and_checksums(self):
+        """Check images, metadata and notices even when checksums have been regenerated."""
         target = "RAK_4631_repeater"
         tag = "v1.2.3"
         sha = "1234567890abcdef" * 2 + "12345678"
@@ -396,6 +426,7 @@ class FirmwareArtifactsTest(unittest.TestCase):
             firmware.verify_release({target: "rak4631"}, tag, self.scratch, metadata_only=True)
 
     def test_release_source_rejects_dirty_files_and_local_override(self):
+        """Local edits and platformio.local.ini both disqualify a release checkout."""
         with patch.object(firmware, "captured", return_value=" M README.md"):
             with self.assertRaisesRegex(ValueError, "clean source"):
                 firmware.verify_clean_source(self.scratch)
@@ -406,12 +437,14 @@ class FirmwareArtifactsTest(unittest.TestCase):
             firmware.verify_clean_source(self.scratch)
 
     def test_release_source_excludes_downloaded_assets_only(self):
+        """Keep the source check scoped to the whole tree except downloaded release assets."""
         assets = Path.cwd() / "release-assets"
         with patch.object(firmware, "captured", return_value="") as status:
             firmware.verify_clean_source(assets)
         self.assertEqual(status.call_args.args[-2:], (".", ":(exclude)release-assets/**"))
 
     def test_source_notices_preserve_terms_without_implementation(self):
+        """Group identical license headers by source file and omit implementation code."""
         root = self.scratch / "src"
         root.mkdir()
         (root / "a.h").write_bytes(b"/* Copyright A */\nint foo;")
@@ -425,6 +458,7 @@ class FirmwareArtifactsTest(unittest.TestCase):
                              b"a.h, c.h\n/* Copyright A */\n\nb.cpp\n// Copyright B\n// MIT license\n")
 
     def test_notices_preserve_nested_license_paths(self):
+        """Keep each bundled license under its original library path."""
         child = self.scratch / "framework" / "libraries" / "Bluefruit" / "LICENSES"
         child.mkdir(parents=True)
         (child / "BSD-3-Clause.txt").write_text("license")

@@ -641,7 +641,9 @@ void UITask::handleButtonLongPress() {
   MESH_DEBUG_PRINTLN("UITask: long press triggered");
   if (arduinoUptimeMillis() - ui_started_at < 8000) {   // long press in first 8 seconds since startup -> CLI/rescue
     the_mesh->enterCLIRescue();
-  } else {
+  } else if (the_mesh->flushPendingContacts()) {
     shutdown();
+  } else {
+    Serial.println("Shutdown cancelled. Contacts not saved.");
   }
 }

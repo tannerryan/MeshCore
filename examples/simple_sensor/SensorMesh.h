@@ -131,9 +131,12 @@ protected:
   struct Trigger {
     uint32_t timestamp;
     uint32_t expected_acks[4];
+    mesh::Identity recipient;
     AlertPriority pri;
     int8_t   curr_contact_idx;
     uint8_t  attempt;
+    uint8_t  sent_attempts;
+    uint8_t  direct_attempts;
     bool waiting_for_ack;
     unsigned long send_expiry;
     char text[MAX_PACKET_PAYLOAD];
@@ -227,6 +230,8 @@ private:
 
   /// Queue one delivery attempt and record its expected acknowledgment and expiry.
   void sendAlert(const ClientInfo* c, Trigger* t);
+  /// Match a path-return ACK to its sender, or match a bare ACK to a direct send.
+  bool processAlertAck(uint32_t ack, const ClientInfo* from);
 
   #if ENV_INCLUDE_GPS == 1
   /// Apply the saved coordinate interval and GPS settings.

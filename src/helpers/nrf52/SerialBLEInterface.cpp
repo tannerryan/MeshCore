@@ -1,4 +1,5 @@
 #include "SerialBLEInterface.h"
+#include <helpers/UTF8Helpers.h>
 #include <stdio.h>
 #include <string.h>
 #include "ble_gap.h"
@@ -143,7 +144,8 @@ void SerialBLEInterface::begin(const char* prefix, char* name, uint32_t pin_code
   Bluefruit.configPrphBandwidth(BANDWIDTH_MAX);
   Bluefruit.begin();
  
-  char dev_name[32+16];
+  // The scan response uses two bytes for the name record's length and type.
+  char dev_name[BLE_GAP_ADV_SET_DATA_SIZE_MAX - 1];
   if (strcmp(name, "@@MAC") == 0) {
     ble_gap_addr_t addr;
     if (sd_ble_gap_addr_get(&addr) == NRF_SUCCESS) {
@@ -151,7 +153,8 @@ void SerialBLEInterface::begin(const char* prefix, char* name, uint32_t pin_code
           addr.addr[5], addr.addr[4], addr.addr[3], addr.addr[2], addr.addr[1], addr.addr[0]);
     }
   }
-  sprintf(dev_name, "%s%s", prefix, name);
+  snprintf(dev_name, sizeof(dev_name), "%s%s", prefix, name);
+  dev_name[mesh::validUtf8PrefixLength(dev_name, sizeof(dev_name) - 1)] = '\0';
 
   // Connection interval units: 1.25ms, supervision timeout units: 10ms
   ble_gap_conn_params_t ppcp_params;
@@ -258,12 +261,12 @@ size_t SerialBLEInterface::writeFrame(const uint8_t src[], size_t len) {
   const Session current = getSession();
   if (!current.connected() || current.generation != send_generation) return 0;
 
-  if (send_queue_len >= QUEUE_SIZE) {
+  if (send_queue_len >= SEND_QUEUE_SIZE) {
     BLE_DEBUG_PRINTLN("writeFrame(): send queue full");
     return 0;
   }
 
-  Frame& frame = send_queue[(send_queue_head + send_queue_len) % QUEUE_SIZE];
+  Frame& frame = send_queue[(send_queue_head + send_queue_len) % SEND_QUEUE_SIZE];
   frame.len = len;
   memcpy(frame.buf, src, len);
   ++send_queue_len;
@@ -294,7 +297,7 @@ void SerialBLEInterface::sendQueuedFrame(const Session& current) {
     BLE_DEBUG_PRINTLN("writeBytes: partial write, sent=%u of %u, dropping frame", (unsigned)written, (unsigned)frame.len);
   }
   _last_retry_attempt = 0;
-  send_queue_head = (send_queue_head + 1) % QUEUE_SIZE;
+  send_queue_head = (send_queue_head + 1) % SEND_QUEUE_SIZE;
   --send_queue_len;
 }
 
@@ -302,7 +305,7 @@ size_t SerialBLEInterface::checkRecvFrame(uint8_t dest[]) {
   const Session current = getSession();
   if (send_generation != current.generation) resetSendQueue(current.generation);
   sendQueuedFrame(current);
-  if (send_queue_len == QUEUE_SIZE) return 0;  // Leave the command queued until its reply fits.
+  if (send_queue_len == SEND_QUEUE_SIZE) return 0;  // Leave the command queued until its reply fits.
 
   size_t len = 0;
   taskENTER_CRITICAL();
@@ -310,7 +313,7 @@ size_t SerialBLEInterface::checkRecvFrame(uint8_t dest[]) {
     const Frame& frame = recv_queue[recv_queue_head];
     len = frame.len;
     memcpy(dest, frame.buf, len);
-    recv_queue_head = (recv_queue_head + 1) % QUEUE_SIZE;
+    recv_queue_head = (recv_queue_head + 1) % RECV_QUEUE_SIZE;
     --recv_queue_len;
   }
   taskEXIT_CRITICAL();
@@ -354,9 +357,9 @@ void SerialBLEInterface::onBleUartRX(uint16_t conn_handle) {
   }
 
   taskENTER_CRITICAL();
-  const bool full = instance->recv_queue_len >= QUEUE_SIZE;
+  const bool full = instance->recv_queue_len >= RECV_QUEUE_SIZE;
   if (!full && instance->session.generation == current.generation) {
-    Frame& frame = instance->recv_queue[(instance->recv_queue_head + instance->recv_queue_len) % QUEUE_SIZE];
+    Frame& frame = instance->recv_queue[(instance->recv_queue_head + instance->recv_queue_len) % RECV_QUEUE_SIZE];
     frame.len = available;
     memcpy(frame.buf, received, available);
     ++instance->recv_queue_len;
@@ -372,5 +375,5 @@ bool SerialBLEInterface::isConnected() const {
 }
 
 bool SerialBLEInterface::isWriteBusy() const {
-  return getSession().generation == send_generation && send_queue_len >= (QUEUE_SIZE * 2 / 3);
+  return getSession().generation == send_generation && send_queue_len >= (SEND_QUEUE_SIZE * 2 / 3);
 }

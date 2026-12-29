@@ -11,7 +11,8 @@ immediately unless stated otherwise.
 
 Contact edits take effect immediately and save about five seconds after the
 first change. Failed saves retry after five minutes. Check `get storage` for
-`contacts saved` before restarting.
+`contacts saved` before restarting. A button shutdown saves pending contact
+edits first. If the save fails, the companion stays on.
 
 ## Auto Add Contacts
 
@@ -55,6 +56,7 @@ seconds of startup, restart to resume companion service.
 
 ## Client commands
 
+Bluetooth scans show up to 29 bytes of the name, including any prefix.
 Bluetooth name and PIN settings affect Bluetooth builds. The text commands
 for node and Bluetooth names reject square brackets, backslashes, colons,
 commas, question marks and asterisks. The optional M1 OLED uses the display

@@ -136,6 +136,37 @@ TEST(DirectAck, ConsumedAckIsNotForwarded) {
   pool.free(received);
 }
 
+/// Both flood routes return ownership of rejected packets to the pool.
+TEST(FloodQueue, ReleasesRejectedPackets) {
+  Radio radio;
+  Clock clock;
+  RNG rng;
+  RTC rtc;
+  Pool pool(1);
+  SimpleMeshTables tables;
+  AckMesh mesh(radio, clock, rng, rtc, pool, tables);
+  mesh.begin();
+  radio.setTxAllowed(true);
+
+  uint16_t codes[2] = {};
+  for (uint16_t* scope : {static_cast<uint16_t*>(nullptr), codes}) {
+    auto* trace = mesh.obtainNewPacket();
+    ASSERT_NE(trace, nullptr);
+    trace->header = PAYLOAD_TYPE_TRACE << PH_TYPE_SHIFT;
+    if (scope) mesh.sendFlood(trace, scope);
+    else mesh.sendFlood(trace);
+    ASSERT_EQ(pool.getFreeCount(), 1);
+
+    auto* invalid_path = mesh.obtainNewPacket();
+    ASSERT_NE(invalid_path, nullptr);
+    invalid_path->header = PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT;
+    if (scope) mesh.sendFlood(invalid_path, scope, 0, 4);
+    else mesh.sendFlood(invalid_path, uint32_t{0}, 4);
+    ASSERT_EQ(pool.getFreeCount(), 1);
+    EXPECT_EQ(pool.getOutboundTotal(), 0);
+  }
+}
+
 /// Verify the largest fitting ACK preserves payload bytes and pool balance.
 TEST(MultipartAck, FitsExactlyWithoutChangingPayloadBytesOrPoolBalance) {
   Radio radio;

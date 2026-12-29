@@ -10,7 +10,7 @@
 #ifndef GPS_PERIODIC_ACQUISITION_TIMEOUT_MS
     #define GPS_PERIODIC_ACQUISITION_TIMEOUT_MS 300000UL
 #endif
-// The first periodic fix uses a longer window for a cold start or weak sky view.
+// The first periodic search has a separately configurable timeout.
 // Zero keeps searching until a fix. The `gps firstfix` command changes this value.
 #ifndef GPS_FIRST_FIX_TIMEOUT_MS
     #define GPS_FIRST_FIX_TIMEOUT_MS 300000UL
@@ -88,6 +88,15 @@ class MicroNMEALocationProvider : public LocationProvider {
 #ifdef GPS_GUARD
     GpsGuard _guard;
 #endif
+
+    /// End a partial line when the next NMEA sentence starts.
+    bool feedParser(char c) {
+        if (c == '$' && nmea.process('\n')) {
+            if (MicroNMEA::testChecksum(nmea.getSentence())) ++_nmea_checksum_ok;
+            else ++_nmea_checksum_bad;
+        }
+        return nmea.process(c);
+    }
 
     /// Compute elapsed milliseconds across a timer rollover.
     static uint32_t ageMs(uint64_t timestamp) {
@@ -316,11 +325,13 @@ public:
 #else
     /// Return saved latitude in microdegrees, falling back to the live parser.
     long getLatitude() override {
-        return _lastFix.valid ? _lastFix.latitude : nmea.getLatitude();
+        if (_lastFix.valid) return _lastFix.latitude;
+        return isValid() ? nmea.getLatitude() : 0;
     }
     /// Return saved longitude in microdegrees, falling back to the live parser.
     long getLongitude() override {
-        return _lastFix.valid ? _lastFix.longitude : nmea.getLongitude();
+        if (_lastFix.valid) return _lastFix.longitude;
+        return isValid() ? nmea.getLongitude() : 0;
     }
     /// Return saved or live altitude in millimetres, or zero when unavailable.
     long getAltitude() override {
@@ -350,12 +361,14 @@ public:
     long satellitesCount() override {
         return _lastFix.valid ? _lastFix.satellites : nmea.getNumSatellites();
     }
-    /// Read the parser validity flag independently of any guard checks.
-    bool isValid() override { return nmea.isValid(); }
+    /// Require a valid receiver fix and coordinates within geographic bounds.
+    bool isValid() override {
+        return nmea.isValid() && validCoordinates(nmea.getLatitude(), nmea.getLongitude());
+    }
 
     /// Return current Unix seconds or the saved timestamp if live time is unusable.
     long getTimestamp() override {
-        if (!nmea.isValid()) return _lastFix.timestamp;
+        if (!isValid()) return _lastFix.timestamp;
         uint32_t t = currentEpoch();
         return t != 0 ? t : _lastFix.timestamp;
     }
@@ -380,7 +393,7 @@ public:
 #ifdef GPS_NMEA_DEBUG
                 Serial.print(c);
 #endif
-                if (nmea.process(c) && strncmp(nmea.getSentence(), prefix, prefixLength) == 0) {
+                if (feedParser(c) && strncmp(nmea.getSentence(), prefix, prefixLength) == 0) {
                     return true;
                 }
             } else {
@@ -423,7 +436,7 @@ public:
 #ifdef GPS_NMEA_DEBUG
             Serial.print(c);
 #endif
-            const bool parsed = nmea.process(c);
+            const bool parsed = feedParser(c);
 
             if ((c == '\0' || c == '\r' || c == '\n') && nmea.getSentence()[0] != '\0') {
                 if (MicroNMEA::testChecksum(nmea.getSentence())) {
@@ -434,12 +447,12 @@ public:
                     const char* messageId = nmea.getMessageID();
                     if (isGsa(messageId)) parseGsa(nmea.getSentence());
 #ifdef GPS_GUARD
-                    if (parsed && !nmea.isValid() &&
+                    if (parsed && !isValid() &&
                         (strcmp(messageId, "GGA") == 0 || strcmp(messageId, "RMC") == 0)) {
                         _guard.noFix(nmea.getNumSatellites());
                     }
 #endif
-                    if (parsed && nmea.isValid() &&
+                    if (parsed && isValid() &&
                         (strcmp(messageId, "GGA") == 0 || strcmp(messageId, "RMC") == 0)) {
                         if (!saveFix()) continue;  // incoherent snapshot
                         if (_firstFixInWindow == 0) {

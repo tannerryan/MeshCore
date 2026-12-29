@@ -38,6 +38,12 @@ protected:
     LastFix _lastFix;
     FixStats _fixStats;
 
+    /// Check signed microdegrees before accepting a receiver fix.
+    static bool validCoordinates(long latitude, long longitude) {
+        return latitude >= -90000000L && latitude <= 90000000L &&
+               longitude >= -180000000L && longitude <= 180000000L;
+    }
+
     /// Record a successful window and update the longest acquisition time.
     void fixStatsFix(uint32_t ttffMs) {
         _fixStats.lastTtffMs = ttffMs;

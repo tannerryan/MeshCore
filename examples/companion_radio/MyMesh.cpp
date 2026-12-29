@@ -454,9 +454,11 @@ bool MyMesh::queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packe
   } else {
     out_frame[i++] = RESP_CODE_CONTACT_MSG_RECV;
   }
+  const int sender_offset = i;
   memcpy(&out_frame[i], from.id.pub_key, 6);
   i += 6; // just 6-byte prefix
-  uint8_t path_len = out_frame[i++] = pkt->isRouteFlood() ? pkt->path_len : 0xFF;
+  out_frame[i++] = pkt->isRouteFlood() ? pkt->path_len : 0xFF;
+  const int message_offset = i;
   out_frame[i++] = txt_type;
   memcpy(&out_frame[i], &sender_timestamp, 4);
   i += 4;
@@ -470,7 +472,26 @@ bool MyMesh::queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packe
   }
   memcpy(&out_frame[i], text, tlen);
   i += tlen;
-  if (!addToOfflineQueue(out_frame, i)) return false;
+
+  bool duplicate = false;
+  if (txt_type == TXT_TYPE_PLAIN || txt_type == TXT_TYPE_SIGNED_PLAIN) {
+    // SNR and route can change on a retry. Match the sender and message fields.
+    const int message_len = i - message_offset;
+    for (int j = 0; j < offline_queue_len; ++j) {
+      const auto& queued = offline_queue[j];
+      const auto code = queued.buf[0];
+      if (code != RESP_CODE_CONTACT_MSG_RECV && code != RESP_CODE_CONTACT_MSG_RECV_V3) continue;
+      const int queued_sender = code == RESP_CODE_CONTACT_MSG_RECV_V3 ? 4 : 1;
+      const int queued_message = queued_sender + 7;  // Skip the sender prefix and path length.
+      if (queued.len - queued_message == message_len &&
+          memcmp(&queued.buf[queued_sender], &out_frame[sender_offset], 6) == 0 &&
+          memcmp(&queued.buf[queued_message], &out_frame[message_offset], message_len) == 0) {
+        duplicate = true;
+        break;
+      }
+    }
+  }
+  if (!duplicate && !addToOfflineQueue(out_frame, i)) return false;
 
   if (_serial->isConnected()) {
     uint8_t frame[1];
@@ -478,7 +499,7 @@ bool MyMesh::queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packe
     _serial->writeFrame(frame, 1);
   }
 
-  if (_listener) {
+  if (_listener && !duplicate) {
     _listener->onMessageRecv(pkt, from, txt_type, sender_timestamp, text);
     _listener->onQueueSizeChanged(offline_queue_len);
   }
@@ -1184,14 +1205,29 @@ void MyMesh::handleCmdFrame(size_t len) {
       text[tlen] = 0; // ensure null
       int result;
       uint32_t expected_ack;
+      uint32_t post_id = 0, post_timestamp = 0;
       if (txt_type == TXT_TYPE_CLI_DATA || txt_type == TXT_TYPE_CLI_COMMAND) {
         msg_timestamp = getRTCClock()->getCurrentTimeUnique(); // Use node's RTC instead of app timestamp to avoid tripping replay protection
         result = sendCommandData(*recipient, msg_timestamp, attempt, txt_type, text, est_timeout);
         expected_ack = 0; // no Ack expected
       } else {
-        if (recipient->type == ADV_TYPE_ROOM && (tlen > MAX_POST_TEXT_LEN || strlen(text) != size_t(tlen))) {
-          writeErrFrame(ERR_CODE_ILLEGAL_ARG);
-          return;
+        if (recipient->type == ADV_TYPE_ROOM) {
+          if (tlen > MAX_POST_TEXT_LEN || strlen(text) != size_t(tlen)) {
+            writeErrFrame(ERR_CODE_ILLEGAL_ARG);
+            return;
+          }
+          // Login and new posts share one clock. Retries must keep the first post's time.
+          mesh::Utils::sha256((uint8_t*)&post_id, sizeof(post_id), &cmd_frame[3], 4, &cmd_frame[i], tlen);
+          if (attempt == 0) {
+            msg_timestamp = getRTCClock()->getCurrentTimeUnique();
+          } else {
+            for (const auto& entry : expected_ack_table) {
+              if (entry.room_post_id == post_id && entry.peer.matches(recipient->id) &&
+                  entry.room_timestamp > post_timestamp) post_timestamp = entry.room_timestamp;
+            }
+            if (post_timestamp) msg_timestamp = post_timestamp;
+          }
+          post_timestamp = msg_timestamp;
         }
         result = sendMessage(*recipient, msg_timestamp, attempt, text, expected_ack, est_timeout);
       }
@@ -1200,7 +1236,8 @@ void MyMesh::handleCmdFrame(size_t len) {
         writeErrFrame(ERR_CODE_TABLE_FULL);
       } else {
         if (txt_type == TXT_TYPE_PLAIN) {
-          expected_ack_table[next_ack_idx] = {uint32_t(_ms->getMillis()), expected_ack, recipient->id, true};
+          expected_ack_table[next_ack_idx] = {uint32_t(_ms->getMillis()), expected_ack, recipient->id, true,
+                                              post_id, post_timestamp};
           next_ack_idx = (next_ack_idx + 1) % EXPECTED_ACK_TABLE_SIZE;
         }
 
@@ -2679,7 +2716,7 @@ void MyMesh::checkSerialInterface() {
     _serialGeneration = _serial->connectionGeneration();
     _iter_started = false;
     clearPendingReqs();
-    for (auto& entry : expected_ack_table) entry.occupied = false;
+    for (auto& entry : expected_ack_table) entry = {};
     free(sign_data);
     sign_data = nullptr;
     sign_data_len = 0;
@@ -2732,5 +2769,6 @@ bool MyMesh::hasPendingWork() const {
   // The M1 loop task stays runnable through both event waits (1024 Hz tick).
   // Keep the last few milliseconds of a pending save awake.
   return _mgr->getOutboundTotal() > 0 ||
+         (_iter_started && _serial->isConnected() && !_serial->isWriteBusy()) ||
          (dirty_contacts_expiry && millisHasNowPassed(dirty_contacts_expiry - 4));
 }

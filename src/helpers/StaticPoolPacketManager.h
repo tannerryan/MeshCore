@@ -10,6 +10,7 @@ class PacketQueue {
     mesh::Packet* packet;
     uint32_t scheduled_for;
     uint8_t priority;
+    bool airtime;
   };
 
   std::unique_ptr<Entry[]> _entries;
@@ -22,7 +23,9 @@ public:
   /// Remove the first due packet of highest priority, optionally returning that priority.
   mesh::Packet* get(uint32_t now, uint8_t* priority = nullptr);
   /// Append a packet with its priority and deadline, returning false if the queue is full.
-  bool add(mesh::Packet* packet, uint8_t priority, uint32_t scheduled_for);
+  bool add(mesh::Packet* packet, uint8_t priority, uint32_t scheduled_for, bool airtime = false);
+  /// Preserve protocol and radio deadlines when the duty cycle changes.
+  void retryAirtimeWaits(uint32_t now);
   /// Count all queued packets, including future deliveries.
   int count() const { return _num; }
   /// Return the number of entries allocated for this queue.
@@ -60,7 +63,8 @@ public:
   /// Return a checked-out packet to the pool, ignoring foreign or already released pointers.
   void free(mesh::Packet* packet) override;
   /// Schedule an outbound packet and release it if the queue is full.
-  void queueOutbound(mesh::Packet* packet, uint8_t priority, uint32_t scheduled_for) override;
+  void queueOutbound(mesh::Packet* packet, uint8_t priority, uint32_t scheduled_for, bool airtime = false) override;
+  void retryAirtimeWaits(uint32_t now) override { send_queue.retryAirtimeWaits(now); }
   /// Take the highest-priority due packet, optionally returning its priority.
   mesh::Packet* getNextOutbound(uint32_t now, uint8_t* priority = nullptr) override;
   /// Count transmissions due by the supplied millisecond timestamp.

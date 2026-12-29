@@ -559,7 +559,9 @@ bool BaseChatMesh::sendGroupMessage(uint32_t timestamp, mesh::GroupChannel& chan
   char *ep = strchr((char *) &temp[5], 0);
   int prefix_len = ep - (char *) &temp[5];
 
-  if (text_len + prefix_len > MAX_TEXT_LEN) text_len = MAX_TEXT_LEN - prefix_len;
+  if (text_len + prefix_len > MAX_TEXT_LEN) {
+    text_len = mesh::validUtf8PrefixLength(text, MAX_TEXT_LEN - prefix_len);
+  }
   memcpy(ep, text, text_len);
   ep[text_len] = 0;  // null terminator
 
@@ -667,6 +669,10 @@ int BaseChatMesh::sendLogin(const ContactInfo& recipient, const char* password, 
     } else {
       sendDirect(pkt, recipient.out_path, recipient.out_path_len);
       est_timeout = calcDirectTimeoutMillisFor(t, recipient.out_path_len);
+      if (recipient.type == ADV_TYPE_REPEATER) {
+        // A repeater without a return path can reply by flood.
+        est_timeout = std::max(est_timeout, calcFloodTimeoutMillisFor(t));
+      }
       return MSG_SEND_SENT_DIRECT;
     }
   }

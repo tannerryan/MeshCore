@@ -317,7 +317,9 @@ public:
   /// Advance screen timers without blocking the main loop.
   void poll() override {
     if (_shutdown_init && !_task->isButtonPressed()) {  // must wait for USR button to be released
-      _task->shutdown();
+      _shutdown_init = false;
+      if (_task->getMesh()->flushPendingContacts()) _task->shutdown();
+      else _task->showAlert("Contacts not saved", 3000);
     }
   }
 

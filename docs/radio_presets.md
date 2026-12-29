@@ -28,7 +28,7 @@ For [Repeater Setup](https://config.meshcore.io/) imports, omit
 `guest.password` and set it separately over USB. Recheck `get path.hash.mode`
 after importing. The firmware accepts `62.5.0` for 62.5 kHz. Use
 [USB commands](cli_commands.md#radio-and-routing) for precise values,
-frequencies below 400 MHz, SF5, SF6, power below 1 dBm or duty cycles above 50%.
+frequencies below 400 MHz, SF5, SF6 or power below 1 dBm.
 
 ## Airtime budget
 
@@ -36,13 +36,16 @@ Repeaters, room servers, sensors, companions and terminal chat accept
 `set dutycycle <percent>` from 0.1 to 100. It saves and applies immediately.
 The default refill rate is 50%. KISS hosts control airtime.
 
-The budget starts full, allows bursts and holds one hour of refill.
-The scheduler requires at least half the estimated airtime of a maximum-size
-frame before attempting a send. After a send it waits for a reserve of 100 ms
-when needed. Check the budget before deployment. At SF12, 62.5 kHz and CR5,
-the threshold is about 9.28 seconds. A 0.1% refill caps the budget at 3.6
-seconds. Even short packets then stay queued and can exhaust the packet
-pool shared with reception.
+Use the USB console for every duty cycle change. Repeater Setup can display
+a new percentage without sending it to the radio. For example, to set 10%,
+run `set dutycycle 10`, then `get dutycycle`. Check again after restarting.
+
+The budget starts full, allows bursts and holds one hour of refill. Each
+packet waits until its estimated airtime fits the available budget. Changing
+the duty cycle updates that wait. A packet too large for a full budget is
+dropped. At 0.1%, the cap is 3.6 seconds, so a short ACK can still fit even
+when a longer packet cannot. After sending, the radio waits for at least
+100 ms of airtime credit before sending again.
 
 ## Enable transmission
 

@@ -417,6 +417,13 @@ TEST_F(RadioWrapperTest, MaximumAirtimeCachePreservesPerLengthEstimatesAndCad) {
   EXPECT_EQ(radio.airtimeCalls, 5U);
 }
 
+/// An estimate must cover the entire frame when its airtime is between ticks.
+TEST_F(RadioWrapperTest, AirtimeEstimateRoundsUpToTheNextMillisecond) {
+  wrapper.configure({915, 125, 9, 5, 4}, true);
+  radio.airtimePerByteUs = 1001;
+  EXPECT_EQ(wrapper.getEstAirtimeFor(3), 4U);
+}
+
 /// Verify radio wrapper completion before activation is local and keeps its airtime.
 TEST_F(RadioWrapperTest, CompletionBeforeActivationIsLocalAndKeepsItsAirtime) {
   LoRaProfile p{800, 125, 7, 5, 4};
@@ -791,6 +798,9 @@ TEST(RadioWrapper, TransmitTimeoutCannotStallReceiver) {
   packet->header = ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT);
   packet->payload_len = 1;
   packet->payload[0] = 42;
+  const auto airtime = wrapper.getEstAirtimeFor(packet->getRawLength());
+  const auto budget = dispatcher.getRemainingTxBudget();
+  ASSERT_GT(airtime, 0U);
   dispatcher.sendPacket(packet, 0);
   ++g_mock_millis;
   dispatcher.loop();
@@ -802,6 +812,8 @@ TEST(RadioWrapper, TransmitTimeoutCannotStallReceiver) {
   g_mock_millis += 1000;
   dispatcher.loop();
   EXPECT_EQ(dispatcher.failedSends, 1U);
+  EXPECT_EQ(dispatcher.getTotalAirTime(), airtime);
+  EXPECT_EQ(dispatcher.getRemainingTxBudget(), budget - airtime);
   EXPECT_TRUE(wrapper.isInRecvMode());
   EXPECT_EQ(pool.getFreeCount(), 2);
   radio.packetLength = 3;

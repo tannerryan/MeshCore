@@ -50,6 +50,8 @@ NOTICE_FILE = re.compile(r"^(licen[cs]es?|copying|notices?|copyrights?)([ ._-].*
 # SDK component versions and notices come from the pinned board packages.
 NRF_CRYPTO = "libraries/Adafruit_nRFCrypto/src"
 M7_SDK = "framework-arduinoespressif32-esp32s3-libs"
+NIMBLE_REV = "685675c0128deafdd201c9eb82e61d227364646c"
+NIMBLE_NOTICE = "library/NimBLE/NOTICE"
 CH390_PATCH = "variants/thinknode_m7/ch390-startup.patch"
 DRIVER_PATCHES = {
     "rak4631": {"RadioLib": ("SX126x", "SX126x_config"),
@@ -429,10 +431,12 @@ def write_inventory(directory, stem, board, paths, log, version, target, git_sha
                 }]
         if board == "thinknode_m7":
             if "NimBLE" in linked:
+                archive.writestr(stable_zipinfo(NIMBLE_NOTICE), Path("variants/thinknode_m7/nimble-NOTICE").read_bytes())
                 components.append({
-                    "type": "library", "name": "NimBLE", "version": "685675c0128deafdd201c9eb82e61d227364646c",
-                    "externalReferences": [{"type": "vcs", "url": "https://github.com/espressif/esp-nimble/tree/685675c0128deafdd201c9eb82e61d227364646c"}],
-                    "properties": [{"name": "meshcore:packaged-in", "value": M7_SDK}],
+                    "type": "library", "name": "NimBLE", "version": NIMBLE_REV,
+                    "externalReferences": [{"type": "vcs", "url": f"https://github.com/espressif/esp-nimble/tree/{NIMBLE_REV}"}],
+                    "properties": [{"name": "meshcore:packaged-in", "value": M7_SDK},
+                                   {"name": "meshcore:notice", "value": NIMBLE_NOTICE}],
                 })
             for name, sdk_version, license_id, source in (
                     ("TLSF",
@@ -756,9 +760,8 @@ def validate_inventory(directory, stem, target, version, commit):
                 required.update(("library/RAK13800-W5100S/LICENSE", "library/RAK13800-W5100S/SOURCE-NOTICES.txt"))
         else:
             role = target.removeprefix(BOARDS[board])
-            if role.startswith("companion_radio_"):
-                if "NimBLE" not in parts:
-                    raise ValueError("Missing NimBLE inventory")
+            if role == "companion_radio_ble" and "NimBLE" not in parts:
+                raise ValueError("Missing NimBLE inventory")
             if not {"TLSF", "esp_littlefs", "littlefs"} <= set(parts):
                 raise ValueError("Missing M7 filesystem or allocator inventory")
             if role in ("companion_radio_ble", "companion_radio_wifi", "observer",
@@ -782,8 +785,11 @@ def validate_inventory(directory, stem, target, version, commit):
                                     "Adafruit Bluefruit nRF52 Libraries"))
         if board == "thinknode_m7":
             expected_linked.update(("TLSF", "esp_littlefs", "littlefs"))
-            if role.startswith("companion_radio_"):
+            if "NimBLE" in parts:
                 expected_linked.add("NimBLE")
+                if (parts["NimBLE"].get("version") != NIMBLE_REV or NIMBLE_NOTICE not in names or
+                        archive.read(NIMBLE_NOTICE) != Path("variants/thinknode_m7/nimble-NOTICE").read_bytes()):
+                    raise ValueError("Missing or mismatched NimBLE revision or notice")
             if role in ("companion_radio_ble", "companion_radio_wifi", "observer",
                         "repeater", "room_server"):
                 expected_linked.add("wpa_supplicant")

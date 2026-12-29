@@ -51,6 +51,8 @@ class CustomLR1110 : public LR1110 {
 
     /// Start continuous reception with preamble detection included in the IRQ flags.
     int16_t startReceive() override {
+      _activityAt = 0;
+      _headerSeen = false;
       return LR1110::startReceive(RADIOLIB_LR11X0_RX_TIMEOUT_INF, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
     }
 

@@ -11,8 +11,10 @@ This is an independent fork of
   Companions retry failed contact saves.
 
 - **Storage durability.** Verified saves help protect your identity,
-  settings and contacts during power cuts. Companions reduce flash writes
-  by saving individual changes. Use `get storage` to check for unsaved edits.
+  settings and contacts during power cuts. Companions save individual
+  changes to reduce flash writes. If you shut down from the button or
+  menu and a contact save fails, the companion stays on. Use `get storage`
+  to check for unsaved edits.
 
 - **Security and privacy.** LoRa transmission, companion TCP access and
   the M1 Ethernet console require USB approval. Changing the radio profile
@@ -23,23 +25,26 @@ This is an independent fork of
   sleep before saving contacts and use less memory without a screen.
   Periodic M1 GPS searches time out by default.
 
-- **Messaging.** Companions sync contact edits made in the same second
-  and keep messages queued while the app is busy. Rooms resume syncing
-  after reconnects and acknowledge only complete posts.
+- **Messaging.** Companions sync contact edits made in the same second.
+  If a companion cannot queue a direct message, it withholds the ACK so
+  the sender can retry. Companions use the radio clock for room logins and
+  posts, so the first post can go through even if the app clock is behind.
+  Rooms resume syncing after reconnects and acknowledge only complete posts.
 
-- **Radio operation.** On non-KISS builds, the M7 boosts receive gain and
-  the M1 periodically recalibrates its receiver by default. Use
-  `get radio.health` to check reception and recovery.
+- **Radio operation.** The [airtime budget](docs/radio_presets.md#airtime-budget)
+  lets short packets through while longer ones wait for credit. On non-KISS
+  builds, the M7 boosts receive gain and the M1 periodically recalibrates
+  its receiver by default. Use `get radio.health` to check receiver recovery.
 
 - **MQTT.** M7 repeaters, room servers and receive-only observers offer
   [optional reporting](docs/mqtt_observer.md) with Ethernet priority,
   Wi-Fi fallback, 45 presets and TLS certificate checks. Each of the six
   broker slots has its own queue.
 
-- **Configuration.** On new installs, repeaters announce locally every
-  four hours. Room servers and sensors skip scheduled announcements.
-  All three omit location and disable password logins by default.
-  Setup omits obsolete controls and rejects unsupported power levels.
+- **Configuration.** Once approved to transmit, new repeaters announce
+  locally every four hours and flood an advert every 23 hours. Room servers
+  and sensors skip scheduled announcements. All three omit location and
+  disable password logins by default.
 
 - **Documentation.** Board guides cover installation and recovery. Command
   references list defaults and supported values by role.

@@ -25,35 +25,23 @@
 #define LOOP_DETECT_STRICT    3
 
 /// Serialized settings shared by repeater, room and sensor roles.
-class NodePrefs : public ConfigSerializer {
+class NodePrefs : public ConfigSerializer, public RadioSettings {
 public:
   // in-memory backing data
-  float airtime_factor = 0;
   char node_name[32];
   double node_lat = 0, node_lon = 0;
   char password[16];
   char ethernet_password[sizeof(password)]{};
-  float freq = 0;
-  int8_t tx_power_dbm = 0;
   uint8_t disable_fwd = 0;
   uint8_t advert_interval = 0;       // minutes / 2
   uint8_t flood_advert_interval = 0; // hours
-  float rx_delay_base = 0;
-  float tx_delay_factor = 0;
   char guest_password[16];
   char ro_password[16];
-  float direct_tx_delay_factor = 0;
   uint32_t guard;
-  uint8_t sf = 0;
-  uint8_t cr = 0;
   uint8_t allow_read_only = 0;
-  uint8_t multi_acks = 0;
-  float bw = 0;
   uint8_t flood_max = 0;
   uint8_t flood_max_unscoped = 0;
   uint8_t flood_max_advert = 0;
-  uint8_t interference_threshold = 0;
-  uint8_t agc_reset_interval = settings::DefaultAgcResetSeconds / 4;
   // Bridge settings
   uint8_t bridge_enabled = 0; // boolean
   uint16_t bridge_delay = 0;  // milliseconds (default 500 ms)
@@ -70,74 +58,10 @@ public:
   uint8_t gps_guard = 1;    // GPS_GUARD on/off
   uint8_t advert_loc_policy = 0;
   char owner_info[120];
-#ifdef RX_BOOSTED_GAIN
-  uint8_t rx_boosted_gain = RX_BOOSTED_GAIN;
-#else
-  uint8_t rx_boosted_gain = 0;
-#endif
-  uint8_t path_hash_mode = 1;   // which path mode to use when sending
   uint8_t loop_detect = 0;
-  uint8_t cad_enabled = 0;      // hardware Channel Activity Detection before TX (boolean)
 
 private:
-  /// Radio settings view backed by the parent preference fields.
-  class RadioPrefs : public CommonRadioPrefs {
-    NodePrefs* _parent;
-  protected:
-    /// Bind radio fields to their serialized keys.
-    void structure() override {
-      def("freq", _parent->freq, 6);
-      def("bw", _parent->bw, 6);
-      def("sf", _parent->sf);
-      def("cr", _parent->cr);
-      def("cad", _parent->cad_enabled);
-      defRange("int_thr", _parent->interference_threshold, 255);
-      def("rxgain", _parent->rx_boosted_gain);
-      def("tx", _parent->tx_power_dbm);
-      def("airtime_factor", _parent->airtime_factor, 6);
-      defRange("rxdelay", _parent->rx_delay_base, 0, settings::MaxRxDelay);
-      def("f_txdelay", _parent->tx_delay_factor);
-      def("d_txdelay", _parent->direct_tx_delay_factor);
-      def("agc_int", _parent->agc_reset_interval);
-      def("hash_mode", _parent->path_hash_mode);
-      defRange("multi_ack", _parent->multi_acks, 1);
-    }
-  public:
-    /// Borrow the parent settings object.
-    RadioPrefs(NodePrefs* parent) : _parent(parent) { }
-    float getFreq() const override { return _parent->freq; }
-    void setFreq(float f) override { _parent->freq = f; markDirty(); }
-    float getBandwidth() const override { return _parent->bw; }
-    void setBandwidth(float bw) override { _parent->bw = bw; markDirty(); }
-    uint8_t getSpreadFactor() const override { return _parent->sf; }
-    void setSpreadFactor(uint8_t sf) override { _parent->sf = sf; markDirty(); }
-    uint8_t getCodingRate() const override { return _parent->cr; }
-    void setCodingRate(uint8_t cr) override { _parent->cr = cr; markDirty(); }
-    float getAirtimeFactor() const override { return _parent->airtime_factor; }
-    void setAirtimeFactor(float af) override { _parent->airtime_factor = af; markDirty(); }
-    bool isCadEnabled() const override { return _parent->cad_enabled; }
-    void setCadEnabled(bool en) override { _parent->cad_enabled = en; markDirty(); }
-    uint8_t getIntThresh() const override { return _parent->interference_threshold; }
-    void setIntThresh(uint8_t t) override { _parent->interference_threshold = t; markDirty(); }
-    uint8_t getRxGain() const override { return _parent->rx_boosted_gain; }
-    void setRxGain(uint8_t g) override { _parent->rx_boosted_gain = g; markDirty(); }
-    int8_t getTxPower() const override { return _parent->tx_power_dbm; }
-    void setTxPower(int8_t dbm) override { _parent->tx_power_dbm = dbm; markDirty(); }
-    float getRxDelay() const override { return _parent->rx_delay_base; }
-    void setRxDelay(float d) override { _parent->rx_delay_base = d; markDirty(); }
-    uint16_t getAgcResetInt() const override { return _parent->agc_reset_interval * 4; }
-    /// Store AGC interval rounded down to four-second steps.
-    void setAgcResetInt(uint16_t secs) override { _parent->agc_reset_interval = secs / 4; markDirty(); }
-    uint8_t getHashMode() const override { return _parent->path_hash_mode; }
-    void setHashMode(uint8_t m) override { _parent->path_hash_mode = m; markDirty(); }
-    uint8_t getMultiAcks() const override { return _parent->multi_acks; }
-    void setMultiAcks(uint8_t m) override { _parent->multi_acks = m; markDirty(); }
-    float getFloodTxDelay() const override { return _parent->tx_delay_factor; }
-    void setFloodTxDelay(float d) override { _parent->tx_delay_factor = d; markDirty(); }
-    float getDirectTxDelay() const override { return _parent->direct_tx_delay_factor; }
-    void setDirectTxDelay(float d) override { _parent->direct_tx_delay_factor = d; markDirty(); }
-  };
-  RadioPrefs radio;
+  CommonRadioPrefs radio;
 
   /// Serial bridge settings view backed by the parent.
   class BridgePrefs : public ConfigSerializer {
@@ -278,7 +202,8 @@ protected:
 
 public:
   /// Initialize settings views and empty text fields.
-  NodePrefs() : ConfigSerializer(), bridge(this), gps(this), radio(this), power(this), repeat(this), room(this) {
+  NodePrefs()
+    : ConfigSerializer(), radio(this), bridge(this), gps(this), power(this), repeat(this), room(this) {
     node_name[0] = 0;
     password[0] = 0;
     guest_password[0] = 0;

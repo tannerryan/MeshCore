@@ -5,6 +5,10 @@ Repeaters and room servers also support **Console** in
 [Repeater Setup](https://config.meshcore.io/). Enter one command per line,
 up to 159 bytes over USB. Replace placeholders in angle brackets.
 
+Use the USB console for [duty cycle changes](radio_presets.md#airtime-budget)
+and the room's `allow.read.only` setting. The Setup form can show an unsaved
+duty cycle and hide the room's read-only checkbox.
+
 Settings save and apply immediately unless stated otherwise. A failed save
 can leave a change active until restart. See [MQTT](mqtt_observer.md),
 [companions](companion_cli.md) and [terminal chat](terminal_chat_cli.md)

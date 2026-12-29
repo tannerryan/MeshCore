@@ -1,85 +1,90 @@
 #pragma once
+
 #include "ConfigSerializer.h"
+#include "SettingsValidation.h"
 
-/// Shared radio-setting contract for CLI and serialized preferences.
+/// Radio fields shared by companion, repeater, room and sensor nodes.
+struct RadioSettings {
+  float freq = 0;  // MHz
+  float bw = 0;    // kHz
+  float airtime_factor = 0;
+  float rx_delay_base = 0;
+  float tx_delay_factor = 0;
+  float direct_tx_delay_factor = 0;
+  uint8_t sf = 0;
+  uint8_t cr = 0;
+  int8_t tx_power_dbm = 0;
+  uint8_t cad_enabled = 0;
+  uint8_t interference_threshold = 0;  // dB above the noise floor, zero disables the check
+#ifdef RX_BOOSTED_GAIN
+  uint8_t rx_boosted_gain = RX_BOOSTED_GAIN;
+#else
+  uint8_t rx_boosted_gain = 0;
+#endif
+  uint8_t agc_reset_interval = settings::DefaultAgcResetSeconds / 4;
+  uint8_t path_hash_mode = 1;  // 0, 1 and 2 encode one, two and three bytes per hop
+  uint8_t multi_acks = 0;
+};
+
+/// Serialize the node's radio fields and track pending CLI edits.
 class CommonRadioPrefs : public ConfigSerializer {
+  RadioSettings* _parent;
+
 protected:
-  /// Construct through a concrete preferences class.
-  CommonRadioPrefs() { }
+  /// Bind radio fields to their serialized keys.
+  void structure() override {
+    def("freq", _parent->freq, 6);
+    def("bw", _parent->bw, 6);
+    def("sf", _parent->sf);
+    def("cr", _parent->cr);
+    def("cad", _parent->cad_enabled);
+    defRange("int_thr", _parent->interference_threshold, 255);
+    def("rxgain", _parent->rx_boosted_gain);
+    def("tx", _parent->tx_power_dbm);
+    def("airtime_factor", _parent->airtime_factor, 6);
+    defRange("rxdelay", _parent->rx_delay_base, 0, settings::MaxRxDelay);
+    def("f_txdelay", _parent->tx_delay_factor);
+    def("d_txdelay", _parent->direct_tx_delay_factor);
+    def("agc_int", _parent->agc_reset_interval);
+    def("hash_mode", _parent->path_hash_mode);
+    defRange("multi_ack", _parent->multi_acks, 1);
+  }
+
 public:
-  /// Return radio center frequency in MHz.
-  virtual float getFreq() const = 0;
-  /// Set radio center frequency in MHz.
-  virtual void setFreq(float f) = 0;
+  /// Borrow the enclosing node's radio settings.
+  explicit CommonRadioPrefs(RadioSettings* parent) : _parent(parent) { }
 
-  /// Return radio bandwidth in kHz.
-  virtual float getBandwidth() const = 0;
-  /// Set radio bandwidth in kHz.
-  virtual void setBandwidth(float bw) = 0;
-
-  /// Return LoRa spreading factor.
-  virtual uint8_t getSpreadFactor() const = 0;
-  /// Set LoRa spreading factor.
-  virtual void setSpreadFactor(uint8_t sf) = 0;
-
-  /// Return LoRa coding-rate denominator.
-  virtual uint8_t getCodingRate() const = 0;
-  /// Set LoRa coding-rate denominator.
-  virtual void setCodingRate(uint8_t cr) = 0;
-
-  /// Return dimensionless airtime pacing factor.
-  virtual float getAirtimeFactor() const = 0;
-  /// Set dimensionless airtime pacing factor.
-  virtual void setAirtimeFactor(float af) = 0;
-
-  /// Return whether channel-activity detection is requested.
-  virtual bool isCadEnabled() const = 0;
-  /// Set channel-activity detection preference.
-  virtual void setCadEnabled(bool en) = 0;
-
-  /// Interference threshold in dB above the noise floor. Zero disables the check.
-  virtual uint8_t getIntThresh() const = 0;
-  virtual void setIntThresh(uint8_t t) = 0;
-
-  /// Return boosted receive-gain preference.
-  virtual uint8_t getRxGain() const = 0;
-  /// Set boosted receive-gain preference.
-  virtual void setRxGain(uint8_t g) = 0;
-
-  /// Return requested transmit power in dBm.
-  virtual int8_t getTxPower() const = 0;
-  /// Set requested transmit power in dBm.
-  virtual void setTxPower(int8_t dbm) = 0;
-
-  /// Return dimensionless receive-delay base.
-  virtual float getRxDelay() const = 0;
-  /// Set dimensionless receive-delay base.
-  virtual void setRxDelay(float d) = 0;
-
-  /// Return the AGC-reset interval in seconds, rounded to four-second steps.
-  virtual uint16_t getAgcResetInt() const = 0;
-  /// Set the AGC-reset interval in seconds. Concrete preferences quantize it.
-  virtual void setAgcResetInt(uint16_t secs) = 0;
-
-  /// Return path hash mode, where 0, 1 and 2 encode one, two and three bytes.
-  virtual uint8_t getHashMode() const = 0;
-  /// Set path hash mode, preserving the role's validation responsibility.
-  virtual void setHashMode(uint8_t m) = 0;
-
-  /// Return the configured count of extra ACK transmissions.
-  virtual uint8_t getMultiAcks() const = 0;
-  /// Set the configured count of extra ACK transmissions.
-  virtual void setMultiAcks(uint8_t m) = 0;
-
-  /// Return dimensionless flood transmit-delay factor.
-  virtual float getFloodTxDelay() const = 0;
-  /// Set dimensionless flood transmit-delay factor.
-  virtual void setFloodTxDelay(float d) = 0;
-
-  /// Return dimensionless direct transmit-delay factor.
-  virtual float getDirectTxDelay() const = 0;
-  /// Set dimensionless direct transmit-delay factor.
-  virtual void setDirectTxDelay(float d) = 0;
+  float getFreq() const { return _parent->freq; }
+  void setFreq(float f) { _parent->freq = f; markDirty(); }
+  float getBandwidth() const { return _parent->bw; }
+  void setBandwidth(float bw) { _parent->bw = bw; markDirty(); }
+  uint8_t getSpreadFactor() const { return _parent->sf; }
+  void setSpreadFactor(uint8_t sf) { _parent->sf = sf; markDirty(); }
+  uint8_t getCodingRate() const { return _parent->cr; }
+  void setCodingRate(uint8_t cr) { _parent->cr = cr; markDirty(); }
+  float getAirtimeFactor() const { return _parent->airtime_factor; }
+  void setAirtimeFactor(float af) { _parent->airtime_factor = af; markDirty(); }
+  bool isCadEnabled() const { return _parent->cad_enabled; }
+  void setCadEnabled(bool en) { _parent->cad_enabled = en; markDirty(); }
+  uint8_t getIntThresh() const { return _parent->interference_threshold; }
+  void setIntThresh(uint8_t t) { _parent->interference_threshold = t; markDirty(); }
+  uint8_t getRxGain() const { return _parent->rx_boosted_gain; }
+  void setRxGain(uint8_t g) { _parent->rx_boosted_gain = g; markDirty(); }
+  int8_t getTxPower() const { return _parent->tx_power_dbm; }
+  void setTxPower(int8_t dbm) { _parent->tx_power_dbm = dbm; markDirty(); }
+  float getRxDelay() const { return _parent->rx_delay_base; }
+  void setRxDelay(float d) { _parent->rx_delay_base = d; markDirty(); }
+  uint16_t getAgcResetInt() const { return _parent->agc_reset_interval * 4; }
+  /// Store AGC interval rounded down to four-second steps.
+  void setAgcResetInt(uint16_t secs) { _parent->agc_reset_interval = secs / 4; markDirty(); }
+  uint8_t getHashMode() const { return _parent->path_hash_mode; }
+  void setHashMode(uint8_t m) { _parent->path_hash_mode = m; markDirty(); }
+  uint8_t getMultiAcks() const { return _parent->multi_acks; }
+  void setMultiAcks(uint8_t m) { _parent->multi_acks = m; markDirty(); }
+  float getFloodTxDelay() const { return _parent->tx_delay_factor; }
+  void setFloodTxDelay(float d) { _parent->tx_delay_factor = d; markDirty(); }
+  float getDirectTxDelay() const { return _parent->direct_tx_delay_factor; }
+  void setDirectTxDelay(float d) { _parent->direct_tx_delay_factor = d; markDirty(); }
 
   /// Handle a recognized radio CLI command and write its response.
   bool handleCommand(const char* command, uint32_t sender_timestamp, char* reply);

@@ -19,17 +19,22 @@ class RakLocationProvider : public LocationProvider {
     uint64_t _nextSample = 0;
     bool _currentFix = false;
 
-    /// Snapshot the I2C position, time and satellite count with the local acquisition time.
-    void saveRak12500Fix() {
+    /// Retain the last good I2C snapshot if the new position is out of range.
+    bool saveRak12500Fix(uint64_t now) {
         LastFix fix;
         fix.latitude = _driver.getLatitude();
         fix.longitude = _driver.getLongitude();
+        if (!validCoordinates(fix.latitude, fix.longitude)) return false;
         fix.altitude = _driver.getAltitude();
         fix.satellites = _driver.getSatellites();
         fix.timestamp = _driver.getTimestamp();
-        fix.acquiredAt = arduinoUptimeMillis();
+        fix.acquiredAt = now;
         fix.valid = true;
+        if (!_lastFix.valid || _lastFix.acquiredAt < _acquisitionStarted) {
+            fixStatsFix(now - _acquisitionStarted);
+        }
         _lastFix = fix;
+        return true;
     }
 
 public:
@@ -197,16 +202,10 @@ public:
 
         if (now >= _nextSample) {
             _nextSample = now + 1000;
-            _currentFix = _driver.hasFix();
-            if (_currentFix) {
-                if (!_lastFix.valid || _lastFix.acquiredAt < _acquisitionStarted) {
-                    fixStatsFix(now - _acquisitionStarted);
-                }
-                saveRak12500Fix();
-                if (_time_sync_needed && _clock && _lastFix.timestamp > 0) {
-                    _clock->advanceTo(_lastFix.timestamp);
-                    _time_sync_needed = false;
-                }
+            _currentFix = _driver.hasFix() && saveRak12500Fix(now);
+            if (_currentFix && _time_sync_needed && _clock && _lastFix.timestamp > 0) {
+                _clock->advanceTo(_lastFix.timestamp);
+                _time_sync_needed = false;
             }
         }
         if (!_gpsPeriodSeconds) return;

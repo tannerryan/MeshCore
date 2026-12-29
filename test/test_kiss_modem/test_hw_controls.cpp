@@ -86,6 +86,7 @@ public:
   int agc_resets = 0;
 };
 
+/// Simulate a board without a usable MCU temperature reading.
 class TestBoard : public mesh::MainBoard {
 public:
   float getMCUTemperature() override { return NAN; }
@@ -201,6 +202,7 @@ TEST_F(KissHwControlTest, VersionIsTwo) {
   EXPECT_EQ(hw1({HW_CMD_GET_VERSION}), (std::vector<uint8_t>{HW_RESP(HW_CMD_GET_VERSION), 2, 0}));
 }
 
+/// Reserved command 0x04 must stay silent and leave TX completion timing unchanged.
 TEST_F(KissHwControlTest, AcceptsWireCommand04WithoutDelayingCompletion) {
   serial.pushRx({KISS_FEND, 0x04, 255, KISS_FEND});
   modem.loop();
@@ -249,6 +251,7 @@ TEST_F(KissHwControlTest, CapabilitiesOnBareBoardAreAgcOnly) {
   EXPECT_EQ(hw1({HW_CMD_GET_CAPABILITIES}), (std::vector<uint8_t>{0x9B, 0x01, 0x00, 0x00, 0x00}));
 }
 
+/// Map a missing MCU temperature to the KISS no-callback error.
 TEST_F(KissHwControlTest, UnavailableTemperatureHasNoNumericReading) {
   EXPECT_EQ(hw1({HW_CMD_GET_MCU_TEMP}), (std::vector<uint8_t>{HW_RESP_ERROR, HW_ERR_NO_CALLBACK}));
 }

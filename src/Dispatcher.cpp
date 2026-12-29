@@ -13,7 +13,6 @@ namespace mesh {
 
 #define MAX_RX_DELAY_MILLIS        32000  // 32 seconds
 #define MIN_TX_BUDGET_RESERVE_MS   100    // min budget (ms) required before allowing next TX
-#define MIN_TX_BUDGET_AIRTIME_DIV  2      // require at least 1/N of estimated airtime as budget before TX
 
 #ifndef NOISE_FLOOR_CALIB_INTERVAL
   #define NOISE_FLOOR_CALIB_INTERVAL   2000     // 2 seconds
@@ -44,9 +43,10 @@ void Dispatcher::begin() {
   _err_flags = 0;
   radio_nonrx_start = _ms->getMillis();
 
-  duty_cycle_window_ms = getDutyCycleWindowMs();
-  float duty_cycle = 1.0f / (1.0f + getAirtimeBudgetFactor());
-  tx_budget_ms = (unsigned long)(duty_cycle_window_ms * duty_cycle);
+  budget_factor = getAirtimeBudgetFactor();
+  const float duty_cycle = 1.0f / (1.0f + budget_factor);
+  tx_budget_ms = static_cast<unsigned long>(getDutyCycleWindowMs() * duty_cycle);
+  tx_budget_carry = 0;
   last_budget_update = _ms->getMillis();
 
   _radio->begin();
@@ -58,21 +58,46 @@ float Dispatcher::getAirtimeBudgetFactor() const {
 }
 
 void Dispatcher::updateTxBudget() {
-  unsigned long now = _ms->getMillis();
-  unsigned long elapsed = now - last_budget_update;
-  if (elapsed == 0) return;
+  const uint32_t now = _ms->getMillis();
+  const uint32_t elapsed = now - last_budget_update;
+  last_budget_update = now;
 
-  float duty_cycle = 1.0f / (1.0f + getAirtimeBudgetFactor());
-  unsigned long max_budget = (unsigned long)(getDutyCycleWindowMs() * duty_cycle);
-  unsigned long refill = (unsigned long)(elapsed * duty_cycle);
-  
-  if (refill > 0) {
-    tx_budget_ms += refill;
-    if (tx_budget_ms > max_budget) {
-      tx_budget_ms = max_budget;
-    }
-    last_budget_update = now;
+  const float duty_cycle = 1.0f / (1.0f + budget_factor);
+  const auto max_budget = static_cast<unsigned long>(getDutyCycleWindowMs() * duty_cycle);
+  const float refill = elapsed * duty_cycle + tx_budget_carry;
+  if (tx_budget_ms >= max_budget || refill >= max_budget - tx_budget_ms) {
+    tx_budget_ms = max_budget;
+    tx_budget_carry = 0;
+  } else {
+    const auto whole_ms = static_cast<unsigned long>(refill);
+    tx_budget_ms += whole_ms;
+    tx_budget_carry = refill - whole_ms;
   }
+}
+
+void Dispatcher::accountTxAirtime(uint32_t airtime) {
+  total_air_time += airtime;
+  updateTxBudget();
+  if (airtime > tx_budget_ms) {
+    tx_budget_ms = 0;
+    tx_budget_carry = 0;
+  } else {
+    tx_budget_ms -= airtime;
+  }
+
+  scheduleTxReserve();
+}
+
+void Dispatcher::scheduleTxReserve() {
+  waitingForReserve = tx_budget_ms < MIN_TX_BUDGET_RESERVE_MS;
+  if (waitingForReserve) {
+    const float duty_cycle = 1.0f / (1.0f + budget_factor);
+    const unsigned long needed = MIN_TX_BUDGET_RESERVE_MS - tx_budget_ms;
+    next_tx_time = futureMillis(static_cast<unsigned long>(needed / duty_cycle));
+  } else {
+    next_tx_time = _ms->getMillis();
+  }
+  tx_waiting = true;
 }
 
 int Dispatcher::calcRxDelay(float score, uint32_t air_time) const {
@@ -117,31 +142,13 @@ void Dispatcher::loop() {
       radio_nonrx_start = _ms->getMillis();
     }
   }
-  if (!is_recv && _ms->getMillis() - radio_nonrx_start > 8000) {   // radio has not been in Rx mode for 8 seconds!
+  if (!is_recv && !outbound && static_cast<uint32_t>(_ms->getMillis() - radio_nonrx_start) > 8000) {
     _err_flags |= ERR_EVENT_STARTRX_TIMEOUT;
   }
 
   if (outbound) {  // waiting for outbound send to be completed
     if (_radio->isSendComplete()) {
-      const uint32_t t = _ms->getMillis() - outbound_start;
-      total_air_time += t;
-
-      updateTxBudget();
-
-      if (t > tx_budget_ms) {
-        tx_budget_ms = 0;
-      } else {
-        tx_budget_ms -= t;
-      }
-
-      if (tx_budget_ms < MIN_TX_BUDGET_RESERVE_MS) {
-        float duty_cycle = 1.0f / (1.0f + getAirtimeBudgetFactor());
-        unsigned long needed = MIN_TX_BUDGET_RESERVE_MS - tx_budget_ms;
-        next_tx_time = futureMillis((unsigned long)(needed / duty_cycle));
-      } else {
-        next_tx_time = _ms->getMillis();
-      }
-      tx_waiting = true;
+      accountTxAirtime(_ms->getMillis() - outbound_start);
 
       _radio->onSendFinished();
       logTx(outbound, outbound->getRawLength());
@@ -160,10 +167,12 @@ void Dispatcher::loop() {
       releasePacket(outbound);  // return to pool
       outbound = NULL;
     } else if (millisHasNowPassed(outbound_expiry)) {
-      MESH_DEBUG_PRINTLN("%s Dispatcher::loop(): WARNING: outbound packed send timed out!", getLogDateTime());
+      MESH_DEBUG_PRINTLN("%s Dispatcher::loop(): WARNING: outbound packet send timed out!", getLogDateTime());
 
+      // The frame may have gone out even though the completion was never observed.
+      accountTxAirtime(outbound_airtime);
       _radio->onSendFinished();
-      logTxFail(outbound, 2 + outbound->getPathByteLen() + outbound->payload_len);
+      logTxFail(outbound, outbound->getRawLength());
 
       releasePacket(outbound);  // return to pool
       outbound = NULL;
@@ -172,6 +181,7 @@ void Dispatcher::loop() {
     }
 
     // going back into receive mode now...
+    radio_nonrx_start = _ms->getMillis();
     next_agc_reset_time = futureMillis(getAGCResetInterval());
   }
 
@@ -298,13 +308,21 @@ void Dispatcher::processRecvPacket(Packet* pkt) {
 }
 
 void Dispatcher::checkSend() {
+  const float factor = getAirtimeBudgetFactor();
+  if (factor != budget_factor) {
+    updateTxBudget();  // Credit elapsed time at the previous rate.
+    budget_factor = factor;
+    _mgr->retryAirtimeWaits(_ms->getMillis());
+    if (tx_waiting && waitingForReserve) scheduleTxReserve();
+  }
   if (!_radio->txAllowed() || _mgr->getOutboundCount(_ms->getMillis()) == 0) {
     // Expire a scheduled holdoff even while the outbound queue is empty.
     if (tx_waiting && millisHasNowPassed(next_tx_time)) tx_waiting = false;
     return;
   }
   
-  if (estimateFailed && tx_waiting && !millisHasNowPassed(next_tx_time)) return;
+  if (tx_waiting && !millisHasNowPassed(next_tx_time) && (estimateFailed || waitingForReserve)) return;
+  waitingForReserve = false;
   updateTxBudget();
 
   uint32_t est_airtime = _radio->getEstAirtimeFor(MAX_TRANS_UNIT);
@@ -316,14 +334,6 @@ void Dispatcher::checkSend() {
     }
     return;
   }
-  if (tx_budget_ms < est_airtime / MIN_TX_BUDGET_AIRTIME_DIV) {
-    float duty_cycle = 1.0f / (1.0f + getAirtimeBudgetFactor());
-    unsigned long needed = est_airtime / MIN_TX_BUDGET_AIRTIME_DIV - tx_budget_ms;
-    next_tx_time = futureMillis((unsigned long)(needed / duty_cycle));
-    tx_waiting = true;
-    return;
-  }
-  
   if (tx_waiting && !millisHasNowPassed(next_tx_time)) return;
   tx_waiting = false;
   if (_radio->isReceiving()) {
@@ -349,26 +359,28 @@ void Dispatcher::checkSend() {
   uint8_t outbound_priority = 0;
   outbound = _mgr->getNextOutbound(_ms->getMillis(), &outbound_priority);
   if (outbound) {
-    int len = 0;
     uint8_t raw[MAX_TRANS_UNIT];
-
-    raw[len++] = outbound->header;
-    if (outbound->hasTransportCodes()) {
-      memcpy(&raw[len], &outbound->transport_codes[0], 2); len += 2;
-      memcpy(&raw[len], &outbound->transport_codes[1], 2); len += 2;
-    }
-    raw[len++] = outbound->path_len;
-    len += Packet::writePath(&raw[len], outbound->path, outbound->path_len);
-
-    if (len + outbound->payload_len > MAX_TRANS_UNIT) {
-      MESH_DEBUG_PRINTLN("%s Dispatcher::checkSend(): FATAL: Invalid packet queued... too long, len=%d", getLogDateTime(), len + outbound->payload_len);
-      _mgr->free(outbound);
+    const uint8_t len = outbound->writeTo(raw);
+    if (!len) {
+      MESH_DEBUG_PRINTLN("%s Dispatcher::checkSend(): Invalid packet queued", getLogDateTime());
+      releasePacket(outbound);
       outbound = NULL;
     } else {
-      memcpy(&raw[len], outbound->payload, outbound->payload_len); len += outbound->payload_len;
-
       const uint32_t estimate = _radio->getEstAirtimeFor(len);
-      const uint32_t max_airtime = (estimate ? estimate : est_airtime) * 3 / 2;
+      const uint32_t airtime = estimate ? estimate : est_airtime;
+      if (airtime > tx_budget_ms) {
+        const float duty_cycle = 1.0f / (1.0f + budget_factor);
+        if (airtime > static_cast<unsigned long>(getDutyCycleWindowMs() * duty_cycle)) {
+          MESH_DEBUG_PRINTLN("%s Dispatcher::checkSend(): Packet exceeds airtime budget", getLogDateTime());
+          logTxFail(outbound, len);
+          releasePacket(outbound);
+        } else {
+          const float needed = (airtime - tx_budget_ms) - tx_budget_carry;
+          _mgr->queueOutbound(outbound, outbound_priority, futureMillis(static_cast<int>(ceilf(needed / duty_cycle))), true);
+        }
+        outbound = NULL;
+        return;
+      }
       outbound_start = _ms->getMillis();
       bool success = _radio->startSendRaw(raw, len);
       if (!success) {
@@ -379,13 +391,14 @@ void Dispatcher::checkSend() {
         }
         MESH_DEBUG_PRINTLN("%s Dispatcher::loop(): ERROR: send start failed!", getLogDateTime());
 
-        logTxFail(outbound, outbound->getRawLength());
+        logTxFail(outbound, len);
   
         releasePacket(outbound);  // return to pool
         outbound = NULL;
         return;
       }
-      outbound_expiry = futureMillis(max_airtime);
+      outbound_airtime = airtime;
+      outbound_expiry = futureMillis(airtime * 3 / 2);
 
     #if MESH_PACKET_LOGGING
       Serial.print(getLogDateTime());

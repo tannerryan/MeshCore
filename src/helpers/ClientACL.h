@@ -34,6 +34,7 @@ struct ClientInfo {
       uint8_t  push_failures;
       bool lastWasPost;
       uint8_t lastPostFlags;
+      bool pending_ack_is_flood;  // Flooded pushes require an authenticated path return.
       uint32_t lastPostHash;
     } room;
     /// Sensor subscription and last transmitted values.
@@ -83,9 +84,11 @@ public:
    */
   ClientInfo* putClient(const mesh::Identity& id, uint8_t init_perms, bool shared_login=false);
   /** Add or update a full-key role, or remove a matching prefix for guest.
+   * On removal, report the index before compaction if requested.
    * Changes remain in RAM until save succeeds.
    */
-  bool applyPermissions(const mesh::LocalIdentity& self_id, const uint8_t* pubkey, int key_len, uint8_t perms);
+  bool applyPermissions(const mesh::LocalIdentity& self_id, const uint8_t* pubkey, int key_len, uint8_t perms,
+                        int* removed = nullptr);
 
   /// Limit a response to the companion frame or the requested flood path return.
   static uint8_t replyCapacity(const mesh::Packet& request);

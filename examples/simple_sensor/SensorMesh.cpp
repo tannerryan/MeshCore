@@ -207,16 +207,18 @@ uint8_t SensorMesh::handleRequest(const mesh::Packet& request, ClientInfo* from,
     return 4 + tlen;  // reply_len
   }
   if (req_type == REQ_TYPE_GET_AVG_MIN_MAX && (perms & PERM_ACL_ROLE_MASK) >= PERM_ACL_READ_ONLY) {
+    if (payload_len < 10) return 0;
     uint32_t start_secs_ago, end_secs_ago;
     memcpy(&start_secs_ago, &payload[0], 4);
     memcpy(&end_secs_ago, &payload[4], 4);
     uint8_t res1 = payload[8];   // reserved for future  (extra query params)
     uint8_t res2 = payload[9];
 
-    MinMaxAvg data[8];
+    constexpr int max_series = 8;
+    MinMaxAvg data[max_series];
     int n;
     if (res1 == 0 && res2 == 0) {
-      n = querySeriesData(start_secs_ago, end_secs_ago, data, 8);
+      n = querySeriesData(start_secs_ago, end_secs_ago, data, max_series);
     } else {
       n = 0;
     }
@@ -227,11 +229,14 @@ uint8_t SensorMesh::handleRequest(const mesh::Packet& request, ClientInfo* from,
       memcpy(&reply_data[ofs], &now, 4); ofs += 4;
     }
 
-    for (int i = 0; i < n; i++) {
+    const uint8_t capacity = ClientACL::replyCapacity(request);
+    for (int i = 0; i < n && i < max_series; i++) {
       auto d = &data[i];
+      const uint8_t sz = LPPData::getDataSize(d->_lpp_type);
+      if (sz > sizeof(uint32_t)) continue;  // Min, max and average are scalar values.
+      if (ofs + 2 + 3 * sz > capacity) break;
       reply_data[ofs++] = d->_channel;
       reply_data[ofs++] = d->_lpp_type;
-      uint8_t sz = LPPData::getDataSize(d->_lpp_type);
       uint32_t mult = LPPData::getMultiplier(d->_lpp_type);
       bool is_signed = LPPData::isSigned(d->_lpp_type);
       ofs += LPPData::putFloat(&reply_data[ofs], d->_min, sz, mult, is_signed);
@@ -299,20 +304,20 @@ mesh::Packet* SensorMesh::createSelfAdvert() {
 }
 
 void SensorMesh::sendAlert(const ClientInfo* c, Trigger* t) {
-  int text_len = strlen(t->text);
+  const uint8_t attempt = t->attempt++;
+  const size_t text_len = mesh::validUtf8PrefixLength(t->text, MAX_TEXT_LEN);
 
   uint8_t data[MAX_PACKET_PAYLOAD];
   memcpy(data, &t->timestamp, 4);
-  data[4] = (TXT_TYPE_PLAIN << 2) | t->attempt;  // attempt and flags
+  data[4] = (TXT_TYPE_PLAIN << 2) | attempt;  // attempt and flags
   memcpy(&data[5], t->text, text_len);
-
-  // calc expected ACK reply
-  mesh::Utils::sha256((uint8_t *)&t->expected_acks[t->attempt], 4, data, 5 + text_len, self_id.pub_key, PUB_KEY_SIZE);
-  t->attempt++;
 
   auto pkt = createDatagram(PAYLOAD_TYPE_TXT_MSG, c->id, c->shared_secret, data, 5 + text_len);
   if (pkt) {
+    mesh::Utils::sha256((uint8_t *)&t->expected_acks[attempt], sizeof(uint32_t), data, 5 + text_len, self_id.pub_key, PUB_KEY_SIZE);
+    t->sent_attempts |= 1U << attempt;
     if (c->out_path_len != OUT_PATH_UNKNOWN) {  // we have an out_path, so send DIRECT
+      t->direct_attempts |= 1U << attempt;
       sendDirect(pkt, c->out_path, c->out_path_len);
     } else {
       unsigned long delay_millis = 0;
@@ -514,7 +519,17 @@ void SensorMesh::handleCommand(ClientInfo* from, uint32_t sender_timestamp, char
           (perms != 0 && (perms & PERM_ACL_ROLE_MASK) == 0)) {
         strcpy(reply, "Err - invalid params");
       } else {
-        if (acl.applyPermissions(self_id, pubkey, hex_len / 2, static_cast<uint8_t>(perms))) {
+        int removed = -1;
+        if (acl.applyPermissions(self_id, pubkey, hex_len / 2, static_cast<uint8_t>(perms), &removed)) {
+          if (removed >= 0 && num_alert_tasks) {
+            // Only the head alert has started walking the compacted ACL.
+            auto t = alert_tasks[0];
+            if (t->curr_contact_idx == removed) {
+              t->waiting_for_ack = false;
+              t->attempt = 4;
+            }
+            if (t->curr_contact_idx >= removed) --t->curr_contact_idx;
+          }
           const bool saved = acl.save(_fs);
           dirty_contacts_expiry = saved ? 0 : futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
           strcpy(reply, saved ? "OK" : "Err - permissions changed but not saved");
@@ -793,24 +808,34 @@ bool SensorMesh::onPeerPathRecv(mesh::Packet* packet, int sender_idx, const uint
   if (extra_type == PAYLOAD_TYPE_ACK && extra_len >= sizeof(uint32_t)) {
     uint32_t ack;
     memcpy(&ack, extra, sizeof(ack));
-    onAckRecv(packet, ack);
+    processAlertAck(ack, from);
   }
 
   return false;
 }
 
+bool SensorMesh::processAlertAck(uint32_t ack, const ClientInfo* from) {
+  if (num_alert_tasks == 0) return false;
+  auto t = alert_tasks[0];
+  if (!t->waiting_for_ack || (from && !t->recipient.matches(from->id))) return false;
+
+  const uint8_t attempts = from ? t->sent_attempts : t->direct_attempts;
+  for (uint8_t i = 0; i < t->attempt; ++i) {
+    if (!(attempts & (1U << i)) || ack != t->expected_acks[i]) continue;
+    const auto* recipient = from ? from : acl.getClient(t->recipient.pub_key, PUB_KEY_SIZE);
+    if (!recipient) return false;
+
+    t->curr_contact_idx = recipient - acl.getClientByIdx(0);
+    t->attempt = 4;  // Move to the next contact.
+    t->waiting_for_ack = false;
+    return true;
+  }
+  return false;
+}
+
 void SensorMesh::onAckRecv(mesh::Packet* packet, uint32_t ack_crc) {
-  if (num_alert_tasks > 0) {
-    auto t = alert_tasks[0];   // check current alert task
-    if (!t->waiting_for_ack) return;
-    for (int i = t->pri == LOW_PRI_ALERT ? 3 : 0; i < t->attempt; i++) {
-      if (ack_crc == t->expected_acks[i]) {   // matching ACK!
-        t->attempt = 4;  // signal to move to next contact
-        t->waiting_for_ack = false;
-        packet->markDoNotRetransmit();   // ACK was for this node, so don't retransmit
-        return;
-      }
-    }
+  if (processAlertAck(ack_crc, nullptr)) {
+    packet->markDoNotRetransmit();  // ACK was for this node, so don't retransmit.
   }
 }
 
@@ -1109,6 +1134,7 @@ void SensorMesh::loop() {
 
     if (!t->waiting_for_ack || millisHasNowPassed(t->send_expiry)) {
       t->waiting_for_ack = false;
+      const uint8_t pri_mask = t->pri == HIGH_PRI_ALERT ? PERM_RECV_ALERTS_HI : PERM_RECV_ALERTS_LO;
       if (t->attempt >= 4) {  // max attempts reached, try next contact
         t->curr_contact_idx++;
         if (t->curr_contact_idx >= acl.getNumClients()) {  // no more contacts to try?
@@ -1118,11 +1144,11 @@ void SensorMesh::loop() {
           }
         } else {
           auto c = acl.getClientByIdx(t->curr_contact_idx);
-          uint16_t pri_mask = (t->pri == HIGH_PRI_ALERT) ? PERM_RECV_ALERTS_HI : PERM_RECV_ALERTS_LO;
-
           if (c->permissions & pri_mask) {   // contact wants alert
             // reset attempts
             t->attempt = (t->pri == LOW_PRI_ALERT) ? 3 : 0;   // Low pri alerts, start at attempt #3 (ie. only make ONE attempt)
+            t->sent_attempts = t->direct_attempts = 0;
+            t->recipient = c->id;
             t->timestamp = getRTCClock()->getCurrentTimeUnique();   // need unique timestamp per contact
 
             sendAlert(c, t);  // NOTE: modifies attempt, expected_acks[] and send_expiry
@@ -1130,12 +1156,12 @@ void SensorMesh::loop() {
             // next contact tested in next ::loop()
           }
         }
-      } else if (t->curr_contact_idx < acl.getNumClients()) {
-        auto c = acl.getClientByIdx(t->curr_contact_idx);   // send next attempt
-        sendAlert(c, t);  // NOTE: modifies attempt, expected_acks[] and send_expiry
+      } else if (auto c = acl.getClient(t->recipient.pub_key, PUB_KEY_SIZE)) {
+        t->curr_contact_idx = c - acl.getClientByIdx(0);
+        if (c->permissions & pri_mask) sendAlert(c, t);
+        else t->attempt = 4;
       } else {
-        // contact list has likely been modified while waiting for alert ACK, cancel this task
-        t->attempt = 4;   // next ::loop() will remove t from queue
+        t->attempt = 4;  // The recipient was removed while waiting for its ACK.
       }
     }
   }

@@ -15,7 +15,7 @@ inline size_t validUtf8PrefixLength(const char* text, size_t max_bytes) {
   if (text == nullptr) return 0;
 
   size_t offset = 0;
-  while (text[offset] != '\0') {
+  while (offset < max_bytes && text[offset] != '\0') {
     const uint8_t first = static_cast<uint8_t>(text[offset]);
     size_t sequence_length = 0;
 

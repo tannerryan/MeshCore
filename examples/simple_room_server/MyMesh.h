@@ -105,7 +105,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   /// Count posts newer than a client cursor, excluding its own posts.
   uint8_t getUnsyncedCount(ClientInfo* client);
   /// Consume a matching push ACK and advance that client cursor.
-  bool processAck(const uint8_t *data);
+  bool processAck(ClientInfo& client, uint32_t ack);
   /// Allocate an advertisement packet for this room identity.
   mesh::Packet* createSelfAdvert();
   /// Write a supported client request response into reply_data.

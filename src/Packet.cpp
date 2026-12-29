@@ -30,7 +30,7 @@ uint8_t Packet::copyPath(uint8_t* dest, const uint8_t* src, uint8_t path_len) {
 }
 
 int Packet::getRawLength() const {
-  return 2 + getPathByteLen() + payload_len + (hasTransportCodes() ? 4 : 0);
+  return 2 + getPathByteLen() + payload_len + (hasTransportCodes() ? sizeof(transport_codes) : 0);
 }
 
 void Packet::calculatePacketHash(uint8_t* hash) const {
@@ -45,13 +45,15 @@ void Packet::calculatePacketHash(uint8_t* hash) const {
 }
 
 uint8_t Packet::writeTo(uint8_t dest[]) const {
+  static_assert(2 + sizeof(transport_codes) + sizeof(path) + sizeof(payload) <= MAX_TRANS_UNIT,
+                "Packet must fit in a radio frame");
   if (!dest || path_len > UINT8_MAX || !isValidPathLen(path_len) || payload_len > sizeof(payload)) return 0;
 
   uint8_t i = 0;
   dest[i++] = header;
   if (hasTransportCodes()) {
-    memcpy(&dest[i], &transport_codes[0], 2); i += 2;
-    memcpy(&dest[i], &transport_codes[1], 2); i += 2;
+    memcpy(&dest[i], transport_codes, sizeof(transport_codes));
+    i += sizeof(transport_codes);
   }
   dest[i++] = path_len;
   i += writePath(&dest[i], path, path_len);
@@ -69,6 +71,7 @@ bool Packet::readFromRadio(const uint8_t src[], size_t len) {
 
 bool Packet::decode(const uint8_t src[], size_t len, bool from_radio) {
   _localOnly = false;
+  _snr = 0;  // Only the radio receive path supplies a measurement.
   if (!src || len < 2 || len > MAX_TRANS_UNIT) return false;
 
   const uint8_t raw_header = src[0];

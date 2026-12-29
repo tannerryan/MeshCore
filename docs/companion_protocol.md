@@ -214,10 +214,15 @@ expected ACK (4) and suggested timeout in milliseconds (4). Match a later
 For CLI messages the radio supplies the timestamp and expects no ACK.
 Limit plain room posts to 1 through 151 bytes of complete UTF-8 text.
 The companion rejects longer posts to known rooms before transmission.
+Start a room post at attempt zero. The companion timestamps new posts with
+the same clock it uses for login. To retry, increment the attempt and keep
+the app timestamp and text unchanged. The companion reuses the post time
+while the matching send is among the last eight plain messages in the
+session. Otherwise it uses the app timestamp.
 
 Channel text includes the name and `: ` separator on air. The combined limit is
-160 bytes. Excess text is truncated. A successful command alone cannot establish
-delivery.
+160 bytes. Excess text is truncated at a complete UTF-8 character. A
+successful command alone cannot establish delivery.
 
 For datagrams, use `0xFF` to flood without path bytes or supply an
 [encoded path](packet_format.md#routes-and-paths). Limit payloads to 165 bytes

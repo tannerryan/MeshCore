@@ -124,10 +124,12 @@ public:
   uint8_t onContactRequest(const ContactInfo&, uint32_t, const uint8_t*, uint8_t, uint8_t*) override { return 0; }
   /// Ignore contact responses in this fixture.
   void onContactResponse(const ContactInfo&, const uint8_t*, uint8_t) override {}
+  uint32_t floodTimeout = 1000;
+  uint32_t directTimeout = 1000;
   /// Return the fixed fixture flood timeout in milliseconds.
-  uint32_t calcFloodTimeoutMillisFor(uint32_t) const override { return 1000; }
+  uint32_t calcFloodTimeoutMillisFor(uint32_t) const override { return floodTimeout; }
   /// Return the fixed fixture direct timeout in milliseconds.
-  uint32_t calcDirectTimeoutMillisFor(uint32_t, uint8_t) const override { return 1000; }
+  uint32_t calcDirectTimeoutMillisFor(uint32_t, uint8_t) const override { return directTimeout; }
   /// Ignore send timeouts in this contact lookup fixture.
   void onSendTimeout() override {}
 
@@ -157,6 +159,42 @@ struct MeshFixture {
 };
 
 }  // namespace
+
+/// A repeater may reply by flood even when the login request follows a direct path.
+TEST(ContactSync, RepeaterLoginAllowsTimeForAFloodReply) {
+  struct LoginCase {
+    uint8_t type;
+    uint8_t path;
+    uint32_t directTimeout;
+    uint32_t expectedTimeout;
+  };
+  const LoginCase cases[] = {
+    {ADV_TYPE_REPEATER, 0, 2000, 4500},
+    {ADV_TYPE_REPEATER, 0, 5000, 5000},
+    {ADV_TYPE_REPEATER, OUT_PATH_UNKNOWN, 5000, 4500},
+    {ADV_TYPE_ROOM, 0, 2000, 2000},
+  };
+  for (const auto& login : cases) {
+    MeshFixture fx;
+    fx.chat.begin();
+    fx.radio.setTxAllowed(true);
+    fx.chat.directTimeout = login.directTimeout;
+    fx.chat.floodTimeout = 4500;
+
+    ContactInfo contact{};
+    contact.id.pub_key[0] = 7;
+    contact.type = login.type;
+    contact.out_path_len = login.path;
+    contact.shared_secret_valid = true;
+
+    uint32_t timeout = 0;
+    const bool flood = login.path == OUT_PATH_UNKNOWN;
+    ASSERT_EQ(fx.chat.sendLogin(contact, "test", timeout), flood ? MSG_SEND_SENT_FLOOD : MSG_SEND_SENT_DIRECT);
+    EXPECT_EQ(timeout, login.expectedTimeout);
+    ASSERT_EQ(fx.mgr.getOutboundTotal(), 1);
+    EXPECT_EQ(fx.mgr.getOutboundByIdx(0)->isRouteFlood(), flood);
+  }
+}
 
 /// Apply contact timestamps as an advance-only clock floor and reject an overflowing value.
 TEST(ContactSync, ClockRecoveryOnlyAdvances) {

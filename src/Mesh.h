@@ -157,10 +157,10 @@ public:
   /// Allocates a mesh control payload.
   Packet* createControlData(const uint8_t* data, size_t len);
 
-  /// Transfers a locally created packet to flood routing using bytes per hop.
+  /// Queues a flood using the requested bytes per hop, or releases the rejected packet.
   void sendFlood(Packet* packet, uint32_t delay_millis=0, uint8_t path_hash_size=1);
 
-  /// Floods a packet after attaching two transport codes from the caller.
+  /// Queues a flood with two transport codes, or releases the rejected packet.
   void sendFlood(Packet* packet, uint16_t* transport_codes, uint32_t delay_millis=0, uint8_t path_hash_size=1);
 
   /// Sends a packet along an encoded direct path after a millisecond delay.

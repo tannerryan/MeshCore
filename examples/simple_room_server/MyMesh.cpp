@@ -121,7 +121,8 @@ void MyMesh::pushPostToClient(ClientInfo *client, PostInfo &post) {
   auto reply = createDatagram(PAYLOAD_TYPE_TXT_MSG, client->id, client->shared_secret, reply_data, len);
   if (reply) {
     client->extra.room.push_post_timestamp = post.post_timestamp;
-    if (client->out_path_len == OUT_PATH_UNKNOWN) {
+    client->extra.room.pending_ack_is_flood = client->out_path_len == OUT_PATH_UNKNOWN;
+    if (client->extra.room.pending_ack_is_flood) {
       unsigned long delay_millis = 0;
       sendFloodScoped(default_scope, reply, delay_millis, _prefs.path_hash_mode + 1);
       client->extra.room.ack_timeout = futureMillis(PUSH_ACK_TIMEOUT_FLOOD);
@@ -149,17 +150,14 @@ uint8_t MyMesh::getUnsyncedCount(ClientInfo *client) {
   return count;
 }
 
-bool MyMesh::processAck(const uint8_t *data) {
-  for (int i = 0; i < acl.getNumClients(); i++) {
-    auto client = acl.getClientByIdx(i);
-    if (client->extra.room.pending_ack && memcmp(data, &client->extra.room.pending_ack, 4) == 0) { // got an ACK from Client!
-      client->extra.room.pending_ack = 0; // clear this, so next push can happen
-      client->extra.room.push_failures = 0;
-      client->extra.room.sync_since = client->extra.room.push_post_timestamp; // advance Client's SINCE timestamp, to sync next post
-      return true;
-    }
-  }
-  return false;
+bool MyMesh::processAck(ClientInfo& client, uint32_t ack) {
+  auto& room = client.extra.room;
+  if (!room.pending_ack || room.pending_ack != ack) return false;
+
+  room.pending_ack = 0;
+  room.push_failures = 0;
+  room.sync_since = room.push_post_timestamp;
+  return true;
 }
 
 mesh::Packet *MyMesh::createSelfAdvert() {
@@ -601,13 +599,13 @@ bool MyMesh::onPeerPathRecv(mesh::Packet *packet, int sender_idx, const uint8_t 
     auto client = acl.getClientByIdx(i);
     client->out_path_len = mesh::Packet::copyPath(client->out_path, path, path_len); // store a copy of path, for sendDirect()
     client->last_activity = getRTCClock()->getCurrentTime();
+    if (extra_type == PAYLOAD_TYPE_ACK && extra_len >= sizeof(uint32_t)) {
+      uint32_t ack;
+      memcpy(&ack, extra, sizeof(ack));
+      processAck(*client, ack);
+    }
   } else {
     MESH_DEBUG_PRINTLN("onPeerPathRecv: invalid peer idx: %d", i);
-  }
-
-  if (extra_type == PAYLOAD_TYPE_ACK && extra_len >= 4) {
-    // also got an encoded ACK!
-    processAck(extra);
   }
 
   // NOTE: no reciprocal path send!!
@@ -615,8 +613,12 @@ bool MyMesh::onPeerPathRecv(mesh::Packet *packet, int sender_idx, const uint8_t 
 }
 
 void MyMesh::onAckRecv(mesh::Packet *packet, uint32_t ack_crc) {
-  if (processAck((uint8_t *)&ack_crc)) {
-    packet->markDoNotRetransmit(); // ACK was for this node, so don't retransmit
+  for (int i = 0; i < acl.getNumClients(); ++i) {
+    auto client = acl.getClientByIdx(i);
+    if (!client->extra.room.pending_ack_is_flood && processAck(*client, ack_crc)) {
+      packet->markDoNotRetransmit();  // ACK was for this node, so don't retransmit.
+      return;
+    }
   }
 }
 

@@ -183,9 +183,9 @@ protected:
   /// Clear pending ACKs when TX permission changes.
   void onTxPermissionChanged() override {
     BaseChatMesh::onTxPermissionChanged();
-    for (auto& entry : expected_ack_table) entry.occupied = false;
+    for (auto& entry : expected_ack_table) entry = {};
   }
-  /// Encode a direct message and notify the client only if it was queued.
+  /// Accept a new or already queued contact message and notify the client.
   bool queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packet *pkt, uint32_t sender_timestamp,
                     const uint8_t *extra, int extra_len, const char *text);
 
@@ -340,8 +340,7 @@ private:
   bool saveChannels() { return _store->saveChannels(this); }
   /// Save pending contacts and schedule a bounded retry after failure.
   bool saveContacts();
-  /// Persist pending contacts when a save deadline exists.
-  bool flushPendingContacts() { return !dirty_contacts_expiry || saveContacts(); }
+  bool flushPendingContacts() override { return !dirty_contacts_expiry || saveContacts(); }
   /// Cancel pending writes and start an explicit storage erase.
   bool eraseStorage(bool rebuild = false);
 

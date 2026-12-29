@@ -104,7 +104,9 @@ TEST(PacketFraming, RoundTripsTransportCodesAndLargestTwoBytePath) {
   ASSERT_EQ(packet.writeTo(encoded.data()), wire.size());
   EXPECT_EQ(std::memcmp(encoded.data(), wire.data(), wire.size()), 0);
 
+  packet._snr = -32;  // A serial bridge can reuse a slot from an earlier RF reception.
   ASSERT_TRUE(packet.readFrom(encoded.data(), wire.size()));
+  EXPECT_EQ(packet.getSNR(), 0.0f);
   EXPECT_EQ(packet.getPayloadType(), PAYLOAD_TYPE_RAW_CUSTOM);
 }
 

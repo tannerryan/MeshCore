@@ -48,6 +48,7 @@ public:
 
 } // namespace
 
+/// Check the same tuning limits on CLI input and stored settings.
 TEST(CompanionNodePrefs, RejectsOutOfRangeRadioTuningBeforeSaving) {
   NodePrefs prefs;
   char reply[80];
@@ -77,6 +78,7 @@ TEST(CompanionNodePrefs, RejectsOutOfRangeRadioTuningBeforeSaving) {
   }
 }
 
+/// Only a valid radio edit should mark the node settings dirty.
 TEST(CompanionNodePrefs, RejectsMalformedAgcAndPathMode) {
   NodePrefs prefs;
   char reply[80];
@@ -88,11 +90,16 @@ TEST(CompanionNodePrefs, RejectsMalformedAgcAndPathMode) {
   }
   EXPECT_EQ(prefs.agc_reset_interval, settings::DefaultAgcResetSeconds / 4);
   EXPECT_EQ(prefs.path_hash_mode, 1);
+  EXPECT_FALSE(prefs.isDirty());
   ASSERT_TRUE(prefs.getRadioPrefs()->handleCommand("set path.hash.mode 2", 0, reply));
   EXPECT_STREQ(reply, "OK");
   EXPECT_EQ(prefs.path_hash_mode, 2);
+  EXPECT_TRUE(prefs.isDirty());
+  prefs.clearDirty();
+  EXPECT_FALSE(prefs.getRadioPrefs()->isDirty());
 }
 
+/// Preserve coordinate precision, fractional time zones and the GPS interval across reloads.
 TEST(CompanionNodePrefs, SettingsPreserveValidCoordinatesAndGpsInterval) {
   NodePrefs prefs;
   ASSERT_TRUE(settings::parseDecimal("-90", -90, 90, prefs.node_lat));
@@ -173,6 +180,7 @@ TEST(CompanionNodePrefs, TwoByteDefaultPreservesExplicitWidths) {
   }
 }
 
+/// Loading either gain setting must replace the opposite value in memory.
 TEST(CompanionNodePrefs, BoostedRxPreferenceSurvivesReload) {
   for (int enabled = 0; enabled < 2; ++enabled) {
     NodePrefs saved;

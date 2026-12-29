@@ -5,8 +5,6 @@
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/TxtDataHelpers.h>
 
-#define MAX_TEXT_LEN    (10*CIPHER_BLOCK_SIZE)  // must be LESS than (MAX_PACKET_PAYLOAD - 4 - CIPHER_MAC_SIZE - 1)
-
 #include "ContactInfo.h"
 
 #define MAX_SEARCH_RESULTS   24
@@ -153,6 +151,8 @@ protected:
     uint32_t ack;
     mesh::Identity peer;
     bool occupied;
+    uint32_t room_post_id;  // App timestamp and text, independent of the attempt number.
+    uint32_t room_timestamp;  // Companion time used on the wire, zero for direct messages.
   };
   /// Consume a match even when its peer no longer has a route or contact.
   bool consumeAck(PendingAck& entry, const uint8_t* data, ContactInfo*& peer);
@@ -290,6 +290,8 @@ public:
 
   /// Request persistence from a concrete chat role.
   virtual void savePrefs() { }
+  /// Return false if pending contact edits prevent an orderly shutdown.
+  virtual bool flushPendingContacts() { return true; }
   /// Enter role-specific command recovery mode.
   virtual void enterCLIRescue() { }
 

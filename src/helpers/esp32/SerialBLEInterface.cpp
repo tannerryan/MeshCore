@@ -1,4 +1,5 @@
 #include "SerialBLEInterface.h"
+#include <helpers/UTF8Helpers.h>
 #include "esp_mac.h"
 
 #define SERVICE_UUID           "6E400001-B5A3-F393-E0A9-E50E24DCCA9E" // UART service UUID
@@ -17,8 +18,9 @@ void SerialBLEInterface::begin(const char* prefix, char* name, uint32_t pin_code
     sprintf(name, "%02X%02X%02X%02X%02X%02X",    // modify (IN-OUT param)
           addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
   }
-  char dev_name[32+16];
-  sprintf(dev_name, "%s%s", prefix, name);
+  char dev_name[32];
+  snprintf(dev_name, sizeof(dev_name), "%s%s", prefix, name);
+  dev_name[mesh::validUtf8PrefixLength(dev_name, sizeof(dev_name) - 1)] = '\0';
 
   BLEDevice::init(dev_name);
   BLEDevice::setSecurityCallbacks(this);
@@ -44,7 +46,13 @@ void SerialBLEInterface::begin(const char* prefix, char* name, uint32_t pin_code
   pRxCharacteristic->setCallbacks(this);
 
   pService->start();
-  pServer->getAdvertising()->addServiceUUID(SERVICE_UUID);
+  auto* advertising = pServer->getAdvertising();
+  advertising->addServiceUUID(SERVICE_UUID);
+  // The 31-byte scan response needs two bytes for the name field header.
+  if (strlen(dev_name) > 29) {
+    dev_name[mesh::validUtf8PrefixLength(dev_name, 29)] = '\0';
+    advertising->setName(dev_name);
+  }
 }
 
 

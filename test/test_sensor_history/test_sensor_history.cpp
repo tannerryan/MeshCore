@@ -42,6 +42,7 @@ TEST(SensorHistory, ReplacesOldSamplesAndHandlesMillisecondRollover) {
   EXPECT_FLOAT_EQ(result._avg, 3.5f);
 }
 
+/// Subscription thresholds must fit the record budget and use a supported field type.
 TEST(SensorHistory, RejectsIncompleteAndOversizedSubscriptionDeltas) {
   bool hasGPS = false;
   const uint8_t scalar[] = {1, LPP_TEMPERATURE, 0, 1};
@@ -55,6 +56,7 @@ TEST(SensorHistory, RejectsIncompleteAndOversizedSubscriptionDeltas) {
   EXPECT_FALSE(LPPData::validDeltaRecords(vector, sizeof(vector), 14, hasGPS));
 }
 
+/// A distance threshold occupies all 11 bytes of a GPS record, including the header.
 TEST(SensorHistory, MovementThresholdUsesACompleteGpsSlot) {
   bool hasGPS = false;
   const uint8_t fields[] = {1, LPP_GPS, 0, 0, 0x04, 0xE2, 0, 0, 0, 0, 0, 2, 0, 1};
@@ -74,6 +76,7 @@ TEST(SensorHistory, MovementThresholdUsesACompleteGpsSlot) {
   EXPECT_TRUE(hasGPS);
 }
 
+/// Humidity samples use one byte in half-percent units and deltas use two in tenths.
 TEST(SensorHistory, HumiditySamplesAndSubscriptionDeltasUseTheirWireWidths) {
   const uint8_t sample[] = {1, LPP_RELATIVE_HUMIDITY, 100, 2, LPP_TEMPERATURE, 0, 215};
   const uint8_t type = sample[1];

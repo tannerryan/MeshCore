@@ -41,12 +41,18 @@ mesh::Packet* PacketQueue::removeByIdx(int i) {
   return item;
 }
 
-bool PacketQueue::add(mesh::Packet* packet, uint8_t priority, uint32_t scheduled_for) {
+bool PacketQueue::add(mesh::Packet* packet, uint8_t priority, uint32_t scheduled_for, bool airtime) {
   if (_num == _size) {
     return false;
   }
-  _entries[_num++] = {packet, scheduled_for, priority};
+  _entries[_num++] = {packet, scheduled_for, priority, airtime};
   return true;
+}
+
+void PacketQueue::retryAirtimeWaits(uint32_t now) {
+  for (int i = 0; i < _num; ++i) {
+    if (_entries[i].airtime) _entries[i].scheduled_for = now;
+  }
 }
 
 StaticPoolPacketManager::StaticPoolPacketManager(int pool_size)
@@ -91,9 +97,9 @@ void StaticPoolPacketManager::free(mesh::Packet* packet) {
   ++_free_count;
 }
 
-void StaticPoolPacketManager::queueOutbound(mesh::Packet* packet, uint8_t priority, uint32_t scheduled_for) {
+void StaticPoolPacketManager::queueOutbound(mesh::Packet* packet, uint8_t priority, uint32_t scheduled_for, bool airtime) {
   if (packet == NULL) return;
-  if (!send_queue.add(packet, priority, scheduled_for)) {
+  if (!send_queue.add(packet, priority, scheduled_for, airtime)) {
     MESH_DEBUG_PRINTLN("queueOutbound: send queue full, dropping packet");
     free(packet);
   }

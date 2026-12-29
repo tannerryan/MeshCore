@@ -94,6 +94,8 @@ class CustomSX1262 : public SX1262 {
 
     /// Start continuous reception with preamble detection included in the IRQ flags.
     int16_t startReceive() override {
+      _activityAt = 0;
+      _headerSeen = _preambleSeen = false;
       return SX1262::startReceive(RADIOLIB_SX126X_RX_TIMEOUT_INF, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
     }
 

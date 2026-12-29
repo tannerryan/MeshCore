@@ -104,8 +104,10 @@ public:
   /// Releases a packet previously obtained from this manager.
   virtual void free(Packet* packet) = 0;
 
-  /// Takes ownership of a packet scheduled for transmission at the millisecond deadline.
-  virtual void queueOutbound(Packet* packet, uint8_t priority, uint32_t scheduled_for) = 0;
+  /// Schedule a packet, marking deadlines that depend only on airtime credit.
+  virtual void queueOutbound(Packet* packet, uint8_t priority, uint32_t scheduled_for, bool airtime = false) = 0;
+  /// Make airtime-deferred packets eligible for a new budget check.
+  virtual void retryAirtimeWaits(uint32_t now) = 0;
   /// Removes the highest-priority due packet and optionally returns its priority.
   virtual Packet* getNextOutbound(uint32_t now, uint8_t* priority = nullptr) = 0;
   /// Counts outbound packets due at now.
@@ -147,9 +149,11 @@ class Dispatcher {
   void permissionChanged();
   Packet* outbound;  // current outbound packet
   unsigned long outbound_expiry, outbound_start;
+  uint32_t outbound_airtime;
   uint64_t total_air_time, rx_air_time;
   unsigned long next_tx_time;
   bool tx_waiting;
+  bool waitingForReserve = false;
   bool estimateFailed = false;
   bool cad_busy = false;
   unsigned long cad_busy_start;
@@ -159,13 +163,18 @@ class Dispatcher {
   uint32_t n_sent_flood, n_sent_direct;
   uint32_t n_recv_flood, n_recv_direct;
   unsigned long tx_budget_ms;
-  unsigned long last_budget_update;
-  unsigned long duty_cycle_window_ms;
+  float budget_factor = 1.0f;
+  float tx_budget_carry = 0;
+  uint32_t last_budget_update;
 
   /// Delivers a parsed frame to the role after receive-side scheduling.
   void processRecvPacket(Packet* pkt);
   /// Refills the transmit airtime budget from elapsed time.
   void updateTxBudget();
+  /// Schedule the post-send reserve using the current refill rate.
+  void scheduleTxReserve();
+  /// Charges airtime and schedules the minimum transmit holdoff.
+  void accountTxAirtime(uint32_t airtime);
 
 protected:
   PacketManager* _mgr;
@@ -195,7 +204,6 @@ protected:
     prev_isrecv_mode = true;
     tx_budget_ms = 0;
     last_budget_update = 0;
-    duty_cycle_window_ms = 3600000;
   }
 
   /// Lets the role release, hold or retransmit a received packet.

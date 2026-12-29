@@ -327,12 +327,12 @@ int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
 uint32_t RadioLibWrapper::getEstAirtimeFor(int len_bytes) {
   if (len_bytes == MAX_TRANS_UNIT && max_packet_airtime_ms != 0) return max_packet_airtime_ms;
 
-  // The dispatcher checks the maximum frame against the duty-cycle budget.
+  // The maximum-frame estimate is a fallback when the queued frame cannot be estimated.
   // RadioLib can query the packet type over SPI to compute this estimate.
   const uint32_t airtime_us = _radio->getTimeOnAir(len_bytes);
   // RadioLib returns negative errors through its unsigned duration type.
   if (!airtime_us || airtime_us >= 0x80000000UL) return 0;
-  const uint32_t airtime_ms = airtime_us < 1000 ? 1 : airtime_us / 1000;
+  const uint32_t airtime_ms = (airtime_us + 999) / 1000;
   if (len_bytes == MAX_TRANS_UNIT && !_rx_start_failed) {
     max_packet_airtime_ms = airtime_ms;
   }

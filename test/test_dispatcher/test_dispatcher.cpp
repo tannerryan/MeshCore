@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <vector>
 
 #include "Dispatcher.cpp"
 #include "helpers/StaticPoolPacketManager.h"
@@ -17,28 +18,36 @@ class Radio : public mesh::Radio {
 public:
   using mesh::Radio::setTxAllowed;
   unsigned sends = 0;
+  std::vector<uint8_t> lastFrame;
   unsigned agcResets = 0;
   unsigned cadChecks = 0, estimates = 0;
   bool receiving = false;
   bool armed = true;
   bool pending = false;
+  bool sendComplete = true;
   uint32_t maxAirtime = 10;
+  uint32_t frameAirtime = 10;
   /// Report no inbound frame in the dispatcher timing fixture.
   int recvRaw(uint8_t*, int) override { return 0; }
   /// Return estimated airtime for the requested length.
-  uint32_t getEstAirtimeFor(int length) override { ++estimates; return length == MAX_TRANS_UNIT ? maxAirtime : 10; }
+  uint32_t getEstAirtimeFor(int length) override { ++estimates; return length == MAX_TRANS_UNIT ? maxAirtime : frameAirtime; }
   /// Compute the fixture packet score.
   float packetScore(float, int) override { return 0; }
-  /// Record a driver send and return the configured result.
-  bool startSendRaw(const uint8_t*, int) override { ++sends; return true; }
-  /// Report whether the simulated send completed.
-  bool isSendComplete() override { return true; }
+  /// Capture the frame before the dispatcher's buffer expires.
+  bool startSendRaw(const uint8_t* bytes, int len) override {
+    ++sends;
+    lastFrame.assign(bytes, bytes + len);
+    return true;
+  }
+  /// Report the configured transmit completion state.
+  bool isSendComplete() override { return sendComplete; }
   /// Ignore send completion in this dispatcher radio double.
   void onSendFinished() override {}
   /// Count receiver gain resets requested by dispatcher timing.
   void resetAGC() override { ++agcResets; }
   /// Return the configured radio receive mode.
   bool isInRecvMode() const override { return armed; }
+  /// Simulate a packet waiting for the next receive poll.
   bool hasPendingReceive() const override { return pending; }
   /// Count CAD checks and return the configured busy state.
   bool isReceiving() override { ++cadChecks; return receiving; }
@@ -48,12 +57,15 @@ public:
 class Dispatcher : public mesh::Dispatcher {
 public:
   unsigned long dutyCycleWindow = 3600000;
+  float airtimeFactor = 1;
   int agcInterval = 0;
   /// Bind a host radio and clock to the dispatcher fixture.
   Dispatcher(Radio& radio, Clock& clock, mesh::PacketManager& manager)
       : mesh::Dispatcher(radio, clock, manager) {}
 
   unsigned received = 0;
+  /// Report whether the receive watchdog flagged a stall.
+  bool missedReceiveDeadline() const { return _err_flags & ERR_EVENT_STARTRX_TIMEOUT; }
   /// Record the dispatch decision for a received packet.
   mesh::DispatcherAction onRecvPacket(mesh::Packet*) override {
     ++received;
@@ -61,6 +73,8 @@ public:
   }
   /// Return the fixture duty-cycle window in milliseconds.
   unsigned long getDutyCycleWindowMs() const override { return dutyCycleWindow; }
+  /// Allow a live duty change while a packet waits for credit.
+  float getAirtimeBudgetFactor() const override { return airtimeFactor; }
   /// Return the fixture AGC reset interval in milliseconds.
   int getAGCResetInterval() const override { return agcInterval; }
 
@@ -74,6 +88,25 @@ public:
     sendPacket(packet, 0);
   }
 };
+}
+
+/// A scoped direct frame must reach the radio byte for byte, including its two-byte hop.
+TEST(Dispatcher, SendsTransportCodesPathAndPayloadUnchanged) {
+  Clock clock;
+  Radio radio;
+  StaticPoolPacketManager manager(2);
+  Dispatcher dispatcher(radio, clock, manager);
+  dispatcher.begin();
+  radio.setTxAllowed(true);
+
+  const std::vector<uint8_t> frame = {0x3f, 0x12, 0x34, 0x56, 0x78, 0x41, 0xab, 0xcd, 0x42};
+  auto* packet = dispatcher.obtainNewPacket();
+  ASSERT_NE(nullptr, packet);
+  ASSERT_TRUE(packet->readFromRadio(frame.data(), frame.size()));
+  dispatcher.sendPacket(packet, 0);
+  ++clock.now;
+  dispatcher.loop();
+  EXPECT_EQ(frame, radio.lastFrame);
 }
 
 /// A send leaves the outbound queue before its completion arrives.
@@ -106,6 +139,7 @@ TEST(Dispatcher, SleepRequiresArmedIdleReceiverAndNoWork) {
   EXPECT_EQ(dispatcher.maxSleepMillis(30000), 30000U);
 }
 
+/// Cap sleep at the next gain reset even when the millisecond counter wraps.
 TEST(Dispatcher, SleepStopsAtAgcDeadlineAcrossWrap) {
   Clock clock;
   Radio radio;
@@ -174,6 +208,194 @@ TEST(Dispatcher, AirtimeFailureDefersWithoutDrainingBudget) {
   clock.now += 2;
   dispatcher.loop();
   EXPECT_EQ(radio.sends, 1U);
+}
+
+/// Refill at the same rate even when each poll earns a fraction of a millisecond.
+TEST(Dispatcher, AirtimeRefillCarriesFractionsAcrossPolls) {
+  Clock clock;
+  Radio radio;
+  StaticPoolPacketManager manager(2);
+  Dispatcher dispatcher(radio, clock, manager);
+  dispatcher.begin();
+  radio.setTxAllowed(true);
+  dispatcher.queuePacket();
+  ++clock.now;
+  dispatcher.loop();
+  ASSERT_EQ(radio.sends, 1U);
+  clock.now += 30;
+  dispatcher.loop();
+  const auto budget = dispatcher.getRemainingTxBudget();
+
+  radio.receiving = true;
+  dispatcher.queuePacket();
+  for (int i = 0; i < 10; ++i) {
+    clock.now += 3;
+    dispatcher.loop();
+  }
+  EXPECT_EQ(dispatcher.getRemainingTxBudget(), budget + 15);
+  EXPECT_EQ(radio.sends, 1U);
+}
+
+/// Keep a packet queued until its full estimated airtime fits the budget.
+TEST(Dispatcher, AirtimeDefersPacketUntilItsEstimateFits) {
+  Clock clock;
+  Radio radio;
+  StaticPoolPacketManager manager(2);
+  Dispatcher dispatcher(radio, clock, manager);
+  dispatcher.dutyCycleWindow = 400;
+  dispatcher.begin();
+  radio.setTxAllowed(true);
+  dispatcher.queuePacket();
+  ++clock.now;
+  dispatcher.loop();
+  clock.now += 90;
+  dispatcher.loop();
+  ASSERT_EQ(dispatcher.getRemainingTxBudget(), 110UL);
+
+  radio.maxAirtime = 160;
+  radio.frameAirtime = 120;
+  dispatcher.queuePacket();
+  ++clock.now;
+  dispatcher.loop();
+  EXPECT_EQ(radio.sends, 1U);
+  EXPECT_EQ(manager.getOutboundTotal(), 1);
+
+  clock.now += 20;
+  dispatcher.loop();
+  EXPECT_EQ(radio.sends, 2U);
+  EXPECT_EQ(manager.getOutboundTotal(), 0);
+}
+
+/// A rate increase across wrap must advance only the airtime wait, keeping the full cost.
+TEST(Dispatcher, DutyChangeRechecksOnlyAirtimeDeadlines) {
+  Clock clock;
+  clock.now = UINT32_MAX - 4000;
+  Radio radio;
+  StaticPoolPacketManager manager(3);
+  Dispatcher dispatcher(radio, clock, manager);
+  dispatcher.airtimeFactor = 999;
+  radio.maxAirtime = radio.frameAirtime = 3085;
+  dispatcher.begin();
+  radio.setTxAllowed(true);
+  dispatcher.queuePacket();
+  ++clock.now;
+  dispatcher.loop();
+  clock.now += 3085;
+  dispatcher.loop();
+  ASSERT_EQ(dispatcher.getRemainingTxBudget(), 515U);
+
+  auto* delayed = manager.allocNew();
+  manager.queueOutbound(delayed, 0, clock.now + 10000);
+  dispatcher.queuePacket();
+  ++clock.now;
+  dispatcher.loop();
+  ASSERT_EQ(manager.getOutboundCount(clock.now), 0);
+  dispatcher.airtimeFactor = 1;
+  dispatcher.loop();
+  clock.now += 5139;
+  dispatcher.loop();
+  EXPECT_EQ(radio.sends, 1U);
+  ++clock.now;
+  dispatcher.loop();
+  EXPECT_EQ(radio.sends, 2U);
+  EXPECT_EQ(manager.getOutboundTotal(), 1);
+  EXPECT_EQ(manager.getOutboundByIdx(0), delayed);
+}
+
+/// Refill the post-send reserve at the new rate without admitting a frame above the new cap.
+TEST(Dispatcher, DutyChangeUpdatesReserveAndCapacity) {
+  Clock clock;
+  Radio radio;
+  StaticPoolPacketManager manager(2);
+  Dispatcher dispatcher(radio, clock, manager);
+  dispatcher.airtimeFactor = 999;
+  radio.maxAirtime = radio.frameAirtime = 3600;
+  dispatcher.begin();
+  radio.setTxAllowed(true);
+  dispatcher.queuePacket();
+  ++clock.now;
+  dispatcher.loop();
+  clock.now += 3600;
+  dispatcher.loop();
+  ASSERT_EQ(dispatcher.getRemainingTxBudget(), 0U);
+  dispatcher.airtimeFactor = 1;
+  radio.frameAirtime = 10;
+  dispatcher.queuePacket();
+  dispatcher.loop();
+  clock.now += 199;
+  dispatcher.loop();
+  EXPECT_EQ(radio.sends, 1U);
+  clock.now += 2;
+  dispatcher.loop();
+  ASSERT_EQ(radio.sends, 2U);
+
+  clock.now += 10;
+  dispatcher.loop();
+  radio.maxAirtime = radio.frameAirtime = 4000;
+  dispatcher.queuePacket();
+  clock.now += 20;
+  dispatcher.loop();
+  ASSERT_EQ(manager.getOutboundTotal(), 1);
+  dispatcher.airtimeFactor = 999;
+  dispatcher.loop();
+  EXPECT_EQ(manager.getFreeCount(), 2);
+  EXPECT_EQ(radio.sends, 2U);
+}
+
+/// Reject a frame that cannot fit a full budget while allowing smaller frames through.
+TEST(Dispatcher, AirtimeRejectsPacketsLargerThanTheBudget) {
+  Clock clock;
+  Radio radio;
+  StaticPoolPacketManager manager(2);
+  Dispatcher dispatcher(radio, clock, manager);
+  dispatcher.dutyCycleWindow = 12;
+  dispatcher.begin();
+  radio.setTxAllowed(true);
+  radio.maxAirtime = 30;
+  dispatcher.queuePacket();
+  ++clock.now;
+  dispatcher.loop();
+  EXPECT_EQ(radio.sends, 0U);
+  EXPECT_EQ(manager.getFreeCount(), 2);
+
+  radio.frameAirtime = 4;
+  dispatcher.queuePacket();
+  ++clock.now;
+  dispatcher.loop();
+  EXPECT_EQ(radio.sends, 1U);
+}
+
+/// Long valid transmissions get a fresh RX deadline when they finish.
+TEST(Dispatcher, LongTransmitDoesNotTriggerTheReceiveWatchdog) {
+  Clock clock;
+  Radio radio;
+  radio.maxAirtime = radio.frameAirtime = 10000;
+  StaticPoolPacketManager manager(2);
+  Dispatcher dispatcher(radio, clock, manager);
+  dispatcher.begin();
+  radio.setTxAllowed(true);
+  dispatcher.queuePacket();
+  ++clock.now;
+  dispatcher.loop();
+  ASSERT_EQ(radio.sends, 1U);
+
+  radio.armed = false;
+  radio.sendComplete = false;
+  ++clock.now;
+  dispatcher.loop();
+  clock.now += 10000;
+  dispatcher.loop();
+  EXPECT_FALSE(dispatcher.missedReceiveDeadline());
+
+  radio.sendComplete = true;
+  dispatcher.loop();
+  ++clock.now;
+  dispatcher.loop();
+  EXPECT_FALSE(dispatcher.missedReceiveDeadline());
+
+  clock.now += 8000;
+  dispatcher.loop();
+  EXPECT_TRUE(dispatcher.missedReceiveDeadline());
 }
 
 /// Verify dispatcher sends after idle beyond half the clock range.
@@ -248,8 +470,8 @@ TEST(Dispatcher, TransmitHoldoffExpiresAcrossClockRollover) {
   EXPECT_EQ(2u, radio.sends);
 }
 
-/// Verify dispatcher budget shortfall during CAD replaces the retry deadline.
-TEST(Dispatcher, BudgetShortfallDuringCadReplacesTheRetryDeadline) {
+/// A change to the maximum frame estimate leaves the current CAD retry in place.
+TEST(Dispatcher, ShortPacketKeepsCadRetryWhenMaximumEstimateChanges) {
   Clock clock;
   Radio radio;
   radio.receiving = true;
@@ -266,12 +488,13 @@ TEST(Dispatcher, BudgetShortfallDuringCadReplacesTheRetryDeadline) {
   ASSERT_EQ(0U, radio.sends);
 
   clock.now = 111;
+  dispatcher.airtimeFactor = 0;
   radio.maxAirtime = 110;
   dispatcher.loop();
   radio.maxAirtime = 10;
   radio.receiving = false;
 
-  clock.now = 121;
+  clock.now = 301;
   dispatcher.loop();
   EXPECT_EQ(1U, radio.cadChecks);
   EXPECT_EQ(0U, radio.sends);

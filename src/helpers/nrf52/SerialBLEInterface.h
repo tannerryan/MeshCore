@@ -11,7 +11,8 @@
 
 /// Exchange companion frames through the Bluefruit UART service for one active BLE session.
 class SerialBLEInterface : public BaseSerialInterface {
-  static constexpr uint8_t QUEUE_SIZE = 12;
+  static constexpr uint8_t SEND_QUEUE_SIZE = 12;
+  static constexpr uint8_t RECV_QUEUE_SIZE = 48;  // Clients can request all 40 channels in one burst.
 
   BLEDfu bledfu;
   BLEUart bleuart;
@@ -35,12 +36,12 @@ class SerialBLEInterface : public BaseSerialInterface {
   };
 
   // The BLE task and Arduino loop protect the receive queue and session together.
-  Frame recv_queue[QUEUE_SIZE];
+  Frame recv_queue[RECV_QUEUE_SIZE];
   uint8_t recv_queue_head = 0;
   uint8_t recv_queue_len = 0;
 
   // Only the Arduino loop accesses the send queue and its retry state.
-  Frame send_queue[QUEUE_SIZE];
+  Frame send_queue[SEND_QUEUE_SIZE];
   uint8_t send_queue_head = 0;
   uint8_t send_queue_len = 0;
   uint32_t send_generation = 0;

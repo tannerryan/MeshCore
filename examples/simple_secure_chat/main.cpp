@@ -11,6 +11,7 @@
 #include <helpers/LoRaStorage.h>
 #include <helpers/ContactSnapshot.h>
 #include <helpers/SerialCommandReader.h>
+#include <helpers/UTF8Helpers.h>
 #include <helpers/StaticPoolPacketManager.h>
 #include <helpers/SimpleMeshTables.h>
 #include <helpers/IdentityStore.h>
@@ -501,7 +502,7 @@ public:
 
       snprintf((char *) &temp[5], MAX_TEXT_LEN + 1, "%s: %s", _prefs.node_name, &command[7]);
 
-      int len = strlen((char *) &temp[5]);
+      const size_t len = mesh::validUtf8PrefixLength((char *) &temp[5], MAX_TEXT_LEN);
       auto pkt = createGroupDatagram(PAYLOAD_TYPE_GRP_TXT, _public->channel, temp, 5 + len);
       if (pkt) {
         terminal_chat::sendOriginFlood(*this, pkt, uint32_t{0});
