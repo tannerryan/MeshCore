@@ -652,6 +652,16 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def build_ref(source_dirty):
+    if source_dirty:
+        return "dirty"
+    tags = captured("git", "tag", "--points-at", "HEAD", "--sort=-version:refname", "--list", "v*")
+    for tag in tags.splitlines():
+        if RELEASE_TAG.fullmatch(tag):
+            return tag
+    return os.environ.get("FIRMWARE_VERSION") or "dev"
+
+
 def build_versions(ref):
     if not VERSION.fullmatch(ref):
         raise ValueError("FIRMWARE_VERSION must be 1–32 ASCII letters, digits, periods, hyphens or underscores")
@@ -666,8 +676,8 @@ def check_identifier(application, firmware_version):
 
 
 def build(paths, board, target):
-    commit, version, firmware_version = build_versions(os.environ.get("FIRMWARE_VERSION", "v1.0.0"))
     source_dirty = Path("platformio.local.ini").exists() or bool(captured("git", "status", "--porcelain"))
+    commit, version, firmware_version = build_versions(build_ref(source_dirty))
     if "_companion_radio_" in target and len(firmware_version) > 19:
         print("Warning: companion device info can show only the first 19 characters of the firmware identifier",
               file=sys.stderr)

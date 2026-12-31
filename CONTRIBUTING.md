@@ -19,6 +19,10 @@ In a new shell, activate the environment again with
 
 ## Build an image
 
+To build a release, check out its tag first, for example
+`git switch --detach v1.0.0`. The build detects the version automatically.
+Untagged commits use `dev`. Local changes use `dirty`.
+
 Choose a [target for your board and role](docs/installation.md#choose-a-target)
 and build it. Replace the example target as needed.
 

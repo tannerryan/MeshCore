@@ -28,10 +28,14 @@ Every listed file should report `OK`. Use a trusted source. Checksums detect
 changes within a bundle. The build provides no device signature verification
 or rollback protection.
 
-Local builds use `<target>-v1.0.0-<sha8>` filenames and a `v1.0.0+tr.<sha8>`
-firmware identifier. Set `FIRMWARE_VERSION` before building to replace `v1.0.0`
-with 1 to 32 ASCII characters. Start with a letter or digit. Subsequent
-characters can also be periods, hyphens or underscores.
+Local builds and GitHub Actions use the highest `vMAJOR.MINOR.PATCH` tag
+on the current commit, or `dev` if none matches. Uncommitted changes or a
+`platformio.local.ini` file always produce a `dirty` build.
+
+Filenames use `<target>-<version>-<sha8>`. The firmware reports
+`<version>+tr.<sha8>`. A custom `FIRMWARE_VERSION` replaces `dev` only on
+a clean commit without a release tag.
+
 `SOURCE_DATE_EPOCH` sets the UTC build date in Unix seconds and defaults to
 the commit timestamp.
 

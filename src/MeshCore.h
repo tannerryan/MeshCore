@@ -5,7 +5,7 @@
 #include <math.h>
 
 #ifndef FIRMWARE_VERSION
-#define FIRMWARE_VERSION "v1.0.0"
+#define FIRMWARE_VERSION "dev"
 #endif
 #ifndef FIRMWARE_BUILD_DATE
 #define FIRMWARE_BUILD_DATE "unknown"

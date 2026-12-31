@@ -357,6 +357,18 @@ class FirmwareArtifactsTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "NimBLE"):
                     firmware.validate_inventory(*args)
 
+    def test_build_ref(self):
+        with patch.dict(firmware.os.environ, {"FIRMWARE_VERSION": ""}), patch.object(firmware, "captured") as git:
+            git.return_value = ""
+            self.assertEqual(firmware.build_ref(False), "dev")
+            git.return_value = "v2.0.0-rc1\nv1.02.3"
+            self.assertEqual(firmware.build_ref(False), "dev")
+            firmware.os.environ["FIRMWARE_VERSION"] = "custom"
+            self.assertEqual(firmware.build_ref(False), "custom")
+            git.return_value = "v2.0.0-rc1\nv1.2.3\nv1.0.0"
+            self.assertEqual(firmware.build_ref(False), "v1.2.3")
+            self.assertEqual(firmware.build_ref(True), "dirty")
+
     def test_build_versions(self):
         """Bind package names and device identifiers to the same commit."""
         commit = "0ec90837" + "a" * 32

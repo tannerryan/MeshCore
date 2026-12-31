@@ -20,7 +20,6 @@ jobs:
     runs-on: ubuntu-26.04
     outputs:
       targets: ${{ steps.targets.outputs.targets }}
-      version: ${{ steps.targets.outputs.version }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -29,10 +28,8 @@ jobs:
       - name: Resolve build targets
         id: targets
         run: |
-          version=v1.0.0
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             ./build.sh validate-tag "$GITHUB_REF_NAME"
-            version="$GITHUB_REF_NAME"
           fi
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             targets=$(./build.sh list --json)
@@ -40,7 +37,6 @@ jobs:
             targets=$(./build.sh list --prebuilt --json)
           fi
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   test:
     runs-on: ubuntu-26.04
@@ -95,11 +91,11 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: ./.github/actions/setup-build-environment
       - name: Build and inspect firmware
         env:
           TARGET: ${{ matrix.target }}
-          FIRMWARE_VERSION: ${{ needs.matrix.outputs.version }}
         run: ./build.sh build-firmware "$TARGET"
       - name: Upload build records and include firmware on tag pushes
         uses: actions/upload-artifact@v7.0.2
