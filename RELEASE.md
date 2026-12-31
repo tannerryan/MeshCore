@@ -1,14 +1,19 @@
 # Firmware files and notices
 
-Download prebuilt firmware from the
-[latest release](https://github.com/tannerryan/MeshCore/releases/latest)
-or [build it locally](CONTRIBUTING.md#prepare-the-build-tools).
+The [latest release](https://github.com/tannerryan/MeshCore/releases/latest)
+includes two prebuilt images.
+
+- `RAK_4631_companion_radio_ble` application ZIP for the M1 Bluetooth companion.
+- `ThinkNode_M7_repeater` `-merged.bin` for a clean M7 repeater install.
+
+For other roles, M1 UF2 files or M7 application updates,
+[build locally](CONTRIBUTING.md#prepare-the-build-tools).
 
 ## Check the files
 
 1. [Choose the target](docs/installation.md#choose-a-target) for your board and
-   role. Download all six files for that target into one directory. Local
-   builds put them in `out/<target>/`.
+   role. For a prebuilt image, download all five files for that target into
+   one directory. Local builds include both image formats in `out/<target>/`.
 2. Match the target name and commit prefix in the filename and `-build.json`.
    Check `firmware_version` and `source_dirty`. If `source_dirty` is true,
    review local changes before installing. The commit alone cannot identify
@@ -19,9 +24,9 @@ or [build it locally](CONTRIBUTING.md#prepare-the-build-tools).
 shasum -a 256 -c FILE.sha256
 ```
 
-Every listed file should report `OK`. Use a trusted source. Checksums detect changes
-within a bundle. The build provides no device signature verification or
-rollback protection.
+Every listed file should report `OK`. Use a trusted source. Checksums detect
+changes within a bundle. The build provides no device signature verification
+or rollback protection.
 
 Local builds use `<target>-v1.0.0-<sha8>` filenames and a `v1.0.0+tr.<sha8>`
 firmware identifier. Set `FIRMWARE_VERSION` before building to replace `v1.0.0`

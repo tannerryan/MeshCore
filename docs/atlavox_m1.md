@@ -19,7 +19,8 @@ transmission (TX) grant can resume at startup.
    `-notices.zip`. Leave **Erase Flash** off. Click **Flash!**, select
    the bootloader port and wait for **Flashing complete!** and restart.
 4. Click **Close**. Open **Console** on the application port. Stop on a
-   storage error and back up flash. [M1 storage recovery](installation.md#m1-storage-recovery)
+   storage error and back up flash.
+   [M1 storage recovery](installation.md#m1-storage-recovery)
    requires the startup fault prompt.
 5. Enter `lora tx off`, even if the current session reports TX off.
    [Verify the save reply](radio_presets.md#stop-transmitting). Run

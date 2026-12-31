@@ -23,6 +23,7 @@ from platformio.project.exception import ProjectError
 
 
 BOARDS = {"rak4631": "RAK_4631_", "thinknode_m7": "ThinkNode_M7_"}
+PREBUILT_TARGETS = ("RAK_4631_companion_radio_ble", "ThinkNode_M7_repeater")
 COMMON_ROLES = (
     "companion_radio_ble", "companion_radio_ethernet", "companion_radio_usb",
     "kiss_modem", "repeater", "room_server",
@@ -900,6 +901,8 @@ def main():
     verify.add_argument("directory", type=Path)
     verify.add_argument("--metadata-only", action="store_true",
                         help="Verify only the inventory, notices and build record for each target")
+    for command in (listing, verify):
+        command.add_argument("--prebuilt", action="store_true", help="Limit to the two prebuilt targets")
     validate = subcommands.add_parser("validate-tag", help="Validate a release version tag")
     validate.add_argument("tag")
     args = parser.parse_args()
@@ -908,6 +911,8 @@ def main():
             raise ValueError("Release tags must use vMAJOR.MINOR.PATCH")
         return
     paths, targets = project_config()
+    if getattr(args, "prebuilt", False):
+        targets = {name: targets[name] for name in PREBUILT_TARGETS}
     if args.command == "list":
         print(json.dumps(list(targets)) if args.json else "\n".join(targets))
     elif args.command == "verify-release":

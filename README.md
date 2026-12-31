@@ -18,9 +18,10 @@ before approving transmission over USB. A saved approval can take effect at
 startup. Erasing a device removes its identity. Check
 [updates and recovery](docs/installation.md) before flashing a used device.
 
-We recommend downloading the prebuilt image for your board and role from the
-[latest release](https://github.com/tannerryan/MeshCore/releases/latest).
-You can also [build it locally](CONTRIBUTING.md#prepare-the-build-tools).
+Download the M1 Bluetooth companion ZIP or the M7 repeater merged BIN from
+the [latest release](https://github.com/tannerryan/MeshCore/releases/latest).
+Use the merged BIN only for clean installs. For other roles or M7 updates,
+[build locally](CONTRIBUTING.md#prepare-the-build-tools).
 Install the image with **Custom Firmware** in
 [MeshCore Flasher](https://flasher.meshcore.io/).
 

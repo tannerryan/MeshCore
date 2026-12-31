@@ -34,10 +34,10 @@ jobs:
             ./build.sh validate-tag "$GITHUB_REF_NAME"
             version="$GITHUB_REF_NAME"
           fi
-          if [[ "$GITHUB_REF_TYPE" == tag || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             targets=$(./build.sh list --json)
           else
-            targets='["RAK_4631_companion_radio_ble","ThinkNode_M7_repeater"]'
+            targets=$(./build.sh list --prebuilt --json)
           fi
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -133,8 +133,13 @@ jobs:
           merge-multiple: true
           path: release-assets
       - name: Verify release assets
-        run: ./build.sh verify-release "$GITHUB_REF_NAME" release-assets
+        run: ./build.sh verify-release --prebuilt "$GITHUB_REF_NAME" release-assets
       - name: Create draft release
+        working-directory: release-assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes
+        run: |
+          # Publish the M1 DFU ZIP, M7 merged BIN and their matching records.
+          sed -i -E '/(\.zip|-merged\.bin|\.json)$/!d' *.sha256
+          gh release create "$GITHUB_REF_NAME" *.zip *-merged.bin *.json *.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes

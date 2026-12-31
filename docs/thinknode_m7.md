@@ -1,17 +1,18 @@
 # Set up a ThinkNode M7 repeater
 
-Download the `ThinkNode_M7_repeater` image from the
-[latest release](https://github.com/tannerryan/MeshCore/releases/latest)
-or [build it locally](../CONTRIBUTING.md#prepare-the-build-tools).
+Choose the `ThinkNode_M7_repeater` image for your installation.
 [Verify the files](../RELEASE.md#check-the-files) before flashing.
 
-- For a clean install, use `-merged.bin` with **Erase device** on. Erasure
-  removes identity, settings and credentials. [Back up the identity](installation.md#identity-backup)
+- For a clean install, download `-merged.bin` from the
+  [latest release](https://github.com/tannerryan/MeshCore/releases/latest)
+  and turn **Erase device** on. Erasure removes identity, settings and
+  credentials. [Back up the identity](installation.md#identity-backup)
   first if you need it.
-- For a [compatible update](installation.md#m7-application-update), use the
-  application `.bin` with **Erase device** off. Stop if you need the existing
-  identity and cannot verify compatibility. Saved transmission permission
-  can resume at startup.
+- For a [compatible update](installation.md#m7-application-update),
+  [build locally](../CONTRIBUTING.md#prepare-the-build-tools) and use the
+  application `.bin` without `-merged`. Leave **Erase device** off. Stop if
+  you need the existing identity and cannot verify compatibility. Saved
+  transmission permission can resume at startup.
 
 **Before powering a reused M7**, unplug Ethernet and keep it out of reach
 of saved Wi-Fi networks. Saved MQTT slots can start reporting automatically,
@@ -129,5 +130,6 @@ the repeater once, enter `advert` in **Console**.
 
 ## Optional MQTT
 
-MQTT starts off on a fresh device. Follow the [MQTT reporting guide](mqtt_observer.md)
-to choose a broker, review what reports disclose and enable a slot.
+MQTT starts off on a fresh device. Follow the
+[MQTT reporting guide](mqtt_observer.md) to choose a broker, review what
+reports disclose and enable a slot.

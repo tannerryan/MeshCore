@@ -9,7 +9,8 @@ environment and list the targets.
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install --only-binary :all: --require-hashes -r requirements-build.txt
+python -m pip install --only-binary :all: --require-hashes \
+  -r requirements-build.txt
 ./build.sh list
 ```
 
@@ -35,12 +36,14 @@ The first build downloads dependencies. Files appear in `out/<target>/`.
 
 ## CI builds
 
-Pushes to `main` and pull requests build `RAK_4631_companion_radio_ble` and
-`ThinkNode_M7_repeater`. Version tag pushes and manual runs build all 21
-firmware targets. The native, sanitizer, Python and observer wire checks
-run for each workflow trigger. Pushing a `vMAJOR.MINOR.PATCH` tag creates a
-draft release with all firmware images after tests, builds and full release
-verification pass. Review and publish the draft on GitHub.
+Pushes to `main`, pull requests and version tags build
+`RAK_4631_companion_radio_ble` and `ThinkNode_M7_repeater`. Manual runs build
+all 21 targets. All runs include the native, sanitizer, Python and observer
+wire checks.
+
+After tests and verification pass, a `vMAJOR.MINOR.PATCH` tag push creates a
+draft with the M1 companion DFU ZIP, M7 repeater merged BIN and their records.
+Review and publish the draft on GitHub. Build other roles locally.
 
 ## Run the tests
 

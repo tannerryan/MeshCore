@@ -1,9 +1,10 @@
 # Install, update and recover
 
-Choose the [target for your board and role](#choose-a-target). We recommend
-downloading its prebuilt image from **Assets** in the
+For the M1 Bluetooth companion or a clean M7 repeater install, download
+the prebuilt image from the
 [latest release](https://github.com/tannerryan/MeshCore/releases/latest).
-You can also [build it locally](../CONTRIBUTING.md#prepare-the-build-tools).
+For other [targets](#choose-a-target) or M7 application updates,
+[build locally](../CONTRIBUTING.md#prepare-the-build-tools).
 [Verify the files](../RELEASE.md#check-the-files) before flashing.
 
 Open [MeshCore Flasher](https://flasher.meshcore.io/) in Chrome or Edge. Use
@@ -16,8 +17,9 @@ radio isolated until you have checked its settings. On a reused M7, disconnect
 Ethernet and keep saved Wi-Fi networks out of reach until you have checked
 [saved MQTT slots](mqtt_observer.md#connect-a-broker) over USB.
 
-Erasing a device removes its identity and settings. [Back up the identity](#identity-backup)
-before erasing a companion or repeater. If the installed firmware lacks
+Erasing a device removes its identity and settings.
+[Back up the identity](#identity-backup) before erasing a companion or
+repeater. If the installed firmware lacks
 these commands and the identity matters, use only a verified compatible
 update. Check the erase choice after selecting a file.
 
@@ -111,7 +113,8 @@ Other builds use USB text at 115200 baud.
    running `lora tx confirm`. Importing the active identity changes nothing.
 
 Companions and repeaters share one administrator password across role changes
-and settings recovery. Room and sensor logins cannot authorize identity commands.
+and settings recovery. Room and sensor logins cannot authorize identity
+commands.
 
 - If power fails during first setup, restart in the same role. The radio
   reuses any verified key and keeps TX off. Finish enrollment over USB.
@@ -151,12 +154,13 @@ For a missing drive, try a USB data cable, stable power and another double
 press of the baseboard reset control. This also works when the application
 advertises only Bluetooth updates.
 
-**Changing the bootloader can remove user data.** If the bootloader or S140
-version differs, follow the
-[RAK4631 bootloader guide](https://docs.rakwireless.com/product-categories/wisblock/rak4631/bootloader-update/).
-On a verified matching RAK4631,
-[OTAFix](https://github.com/oltaco/Adafruit_nRF52_Bootloader_OTAFIX)
-is optional. Skip it if the board or installed bootloader is uncertain.
+**Changing the bootloader can remove user data.** Skip OTAFix if the board
+or installed bootloader is uncertain.
+
+| RAK4631 check | Action |
+| --- | --- |
+| Bootloader or S140 version differs | Follow the [RAK4631 bootloader guide](https://docs.rakwireless.com/product-categories/wisblock/rak4631/bootloader-update/). |
+| Board and bootloader match | [OTAFix](https://github.com/oltaco/Adafruit_nRF52_Bootloader_OTAFIX) is optional. |
 
 ### M1 storage recovery
 
@@ -181,9 +185,12 @@ The M7 does not roll back a failed update. Check the source and build history
 of both images for compatible partition layouts, LittleFS, NVS and role data
 formats. Matching partitions alone do not guarantee compatibility.
 
-For a compatible update, select the application `.bin` without `-merged` in
+For a compatible update, [build the firmware locally][build]
+and select the application `.bin` without `-merged` in
 **Custom Firmware**. Clear **Erase device** after file selection. Flash and
 [check the device](#connect-after-flashing).
+
+[build]: ../CONTRIBUTING.md#prepare-the-build-tools
 
 ### M7 recovery
 
