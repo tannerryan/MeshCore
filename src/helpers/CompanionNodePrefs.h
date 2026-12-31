@@ -17,6 +17,8 @@
 class NodePrefs : public ConfigSerializer, public RadioSettings {
 public:
   char node_name[32];
+  char password[16]{};
+  bool meshLogin = false;
   double node_lat = 0, node_lon = 0;
   uint8_t manual_add_contacts = 0;
   uint8_t telemetry_mode_base = 0;
@@ -73,7 +75,7 @@ private:
       def("int", _parent->gps_interval);   // interval in seconds
       def("period", _parent->gps_period);  // periodic acquisition interval in seconds
       def("adv_loc", _parent->advert_loc_policy);
-      def("ffix", _parent->gps_first_fix);
+      defOrDefault("ffix", _parent->gps_first_fix, 86400, -1);
 #ifdef GPS_GUARD
       def("fence", _parent->gps_fence);
       def("guard", _parent->gps_guard);
@@ -128,6 +130,9 @@ private:
   protected:
     /// Bind companion fields to their serialized keys.
     void structure() override {
+      if (_context->op() == READ) {
+        def("admin", _parent->password, sizeof(_parent->password));
+      }
       def("auto_max", _parent->autoadd_max_hops);  // 0 = no limit, 1 = direct (0 hops), N = up to N-1 hops (max 64)
       def("defs_nm", _parent->default_scope_name, sizeof(_parent->default_scope_name));
       def("defs_key", (void *) _parent->default_scope_key, sizeof(_parent->default_scope_key));

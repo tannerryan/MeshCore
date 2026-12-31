@@ -27,18 +27,26 @@ struct ClientInfo {
     /// Room cursor and retry state. Only sync_since is serialized.
     struct {
       uint32_t sync_since;  // sync messages SINCE this timestamp (by OUR clock)
+      mesh::Packet* pending_push;
       uint32_t pending_ack;
+      uint32_t sent_acks[4];
       uint32_t push_post_timestamp;
       uint32_t prior_cursor;  // Reported before the room pushed this timestamp.
       unsigned long ack_timeout;
+      uint32_t login_ready;  // Bounded grace for this client's login response.
       uint8_t  push_failures;
+      uint8_t  sent_mask;
+      uint8_t  direct_mask;
+      uint8_t  first_attempt;
+      uint8_t  pending_attempt;
+      bool awaiting_ack;
       bool lastWasPost;
       uint8_t lastPostFlags;
-      bool pending_ack_is_flood;  // Flooded pushes require an authenticated path return.
       uint32_t lastPostHash;
     } room;
     /// Sensor subscription and last transmitted values.
     struct {
+      uint32_t sync_since;  // Preserve the room cursor across role changes.
       uint32_t expiry_timestamp;  // epoch seconds
       uint32_t push_tag;
       uint16_t scope_region_id;  // scope to use when sending telemetry to this client/subscriber
@@ -61,6 +69,8 @@ class ClientACL {
   FILESYSTEM* _fs;
   ClientInfo clients[MAX_CLIENTS];
   int num_clients;
+  void (*beforeRemove)(ClientInfo&, void*) = nullptr;
+  void* removalContext = nullptr;
 
 public:
   /// Start with no clients or attached filesystem.
@@ -74,6 +84,11 @@ public:
   void load(FILESYSTEM* _fs, const mesh::LocalIdentity& self_id);
   /// Commit saved entries with an optional filter. Transient logins are omitted.
   bool save(FILESYSTEM* _fs, bool (*filter)(ClientInfo*)=NULL);
+  /// Notify a role before an entry with pending work leaves the table.
+  void setRemovalHandler(void (*handler)(ClientInfo&, void*), void* context) {
+    beforeRemove = handler;
+    removalContext = context;
+  }
   /// Remove both committed copies, then clear RAM only after successful removal.
   bool clear();
 

@@ -101,6 +101,23 @@ public:
     return 1;
   }
 
+  /// Borrow the first complete matching LPP value, or return null.
+  static const uint8_t* findTelemValueRaw(const uint8_t* buf, uint8_t size, uint8_t channel, uint8_t type) {
+    for (size_t i = 0; i + 2 < size;) {
+      const uint8_t width = getDataSize(buf[i + 1]);
+      if (width > size - i - 2) break;
+      if (buf[i] == channel && buf[i + 1] == type) return buf + i + 2;
+      i += 2 + width;
+    }
+    return nullptr;
+  }
+
+  /// Decode the first matching scalar, or return zero if absent.
+  static float findTelemValue(const uint8_t* buf, uint8_t size, uint8_t channel, uint8_t type) {
+    const auto* value = findTelemValueRaw(buf, size, channel, type);
+    return value ? getFloat(value, getDataSize(type), getMultiplier(type), isSigned(type)) : 0.0f;
+  }
+
   /// Subscription thresholds retain the two-byte humidity field in tenths.
   static uint8_t getDeltaSize(uint8_t type) {
     return type == LPP_RELATIVE_HUMIDITY ? 2 : getDataSize(type);

@@ -124,7 +124,9 @@ void AutoDiscoverRTCClock::setCurrentTime(uint32_t time) {
       rv3028.setTime(date.year(), date.month(), date.dayOfTheWeek(), date.day(), date.hour(), date.minute(), date.second());
       break;
     case PCF8563: pcf8563.adjust(date); break;
-    case RX8130: rx8130.adjust(date); break;
+    case RX8130:
+      if (!rx8130.adjust(date)) return;
+      break;
   }
   if (source == RV3028 || source == RX8130) {
     const uint32_t written = readClock(*_wire, source, false);

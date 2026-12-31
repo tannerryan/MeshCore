@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <Arduino.h>
 #include <string>
+#include <utility>
 
 namespace {
 Stream Serial;
@@ -128,6 +129,11 @@ TEST_F(ObserverConfigTest, ChangingCustomServerClearsOldAuthenticationSettings) 
   ASSERT_TRUE(observer::endpoint(broker, target));
   EXPECT_TRUE(target.passwordAuth);
 
+  for (const char* invalid : {"mqtts://:8883", "ws://:80/mqtt", "wss://[]/mqtt", "ws://[::1/mqtt"}) {
+    EXPECT_FALSE(observer::configure(config, "mqtt1.server", invalid));
+    EXPECT_STREQ(broker.uri, "mqtts://old.example:8883");
+    EXPECT_STREQ(broker.password, "fixture-password");
+  }
   ASSERT_TRUE(observer::configure(config, "mqtt1.server", "mqtts://old.example:8883"));
   EXPECT_STREQ(broker.username, "fixture-user");
   EXPECT_STREQ(broker.password, "fixture-password");
@@ -181,8 +187,14 @@ TEST_F(ObserverConfigTest, OnlyChangesToCapturePolicyOrDestinationDiscardQueuedT
   ASSERT_TRUE(observer::configure(next, "mqtt.iata", "NEW"));
   EXPECT_TRUE(observer::invalidatesCaptures(config, next, 0));
   EXPECT_FALSE(observer::invalidatesCaptures(config, next, 1));
-  ASSERT_TRUE(observer::configure(next, "mqtt2.rx", "off"));
-  EXPECT_TRUE(observer::invalidatesCaptures(config, next, 1));
+  for (const auto& change : {std::pair{"mqtt2.rx", "off"}, std::pair{"mqtt2.packets", "off"},
+                             std::pair{"mqtt2.raw", "on"}, std::pair{"mqtt2.tx", "on"}}) {
+    SCOPED_TRACE(change.first);
+    next = config;
+    ASSERT_TRUE(observer::configure(next, change.first, change.second));
+    EXPECT_FALSE(observer::invalidatesCaptures(config, next, 0));
+    EXPECT_TRUE(observer::invalidatesCaptures(config, next, 1));
+  }
   next = config;
   ASSERT_TRUE(observer::configure(next, "mqtt1.preset", "none"));
   EXPECT_TRUE(observer::invalidatesCaptures(config, next, 0));
@@ -271,6 +283,7 @@ TEST_F(ObserverConfigTest, UsesOnlyTheExplicitlySelectedTransport) {
   EXPECT_FALSE(target.plaintext);
   EXPECT_FALSE(observer::configure(config, "mqtt1.server", "https://local.example/mqtt"));
   EXPECT_FALSE(observer::configure(config, "mqtt1.server", "mqtts://"));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.server", "wss://[::1]:443/mqtt?client=test"));
 
   ASSERT_TRUE(observer::configure(config, "mqtt1.server", "mqtt://local.example:1883"));
   ASSERT_TRUE(observer::endpoint(broker, target));

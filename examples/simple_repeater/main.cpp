@@ -1,4 +1,5 @@
 #include <helpers/FileSnapshot.h>
+#include <helpers/IdentityBackup.h>
 #include <Arduino.h>   // needed for PlatformIO
 #include <Mesh.h>
 
@@ -18,7 +19,11 @@ SimpleMeshTables tables;
 
 MyMesh the_mesh(board, radio_driver, *new ArduinoMillis(), fast_rng, rtc_clock, tables);
 
+#ifdef OBSERVER_ONLY
 static char command[160];
+#else
+static char command[176];  // Room for a tagged identity import and the full admin password.
+#endif
 static SerialCommandReader commandReader;
 #ifdef ETHERNET_ENABLED
 static char ethernet_command[160];
@@ -71,7 +76,8 @@ void setup() {
 #else
   #error "need to define filesystem"
 #endif
-  if (!store.loadOrCreateMain(the_mesh.self_id, radio_new_identity)) {
+  const auto initialize = !strcmp(the_mesh.getRole(), "repeater") ? identity_backup::initializeAdmin : nullptr;
+  if (!store.loadOrCreateMain(the_mesh.self_id, radio_new_identity, initialize)) {
     file_snapshot::storageError();
   }
 
@@ -135,6 +141,7 @@ void loop() {
 #endif
     if (reply[0]) {
       Serial.print("  -> "); Serial.println(reply);
+      IdentityStore::clearBytes(reply, sizeof(reply));
     }
 
 #ifdef WITH_MQTT_OBSERVER
@@ -147,17 +154,17 @@ void loop() {
 #endif
     }
 #endif
-    command[0] = 0;  // reset command buffer
+    IdentityStore::clearBytes(command, sizeof(command));
   }
 
   board.loop();   // let the board feed its watchdog, run periodic housekeeping
 
 #ifdef ETHERNET_ENABLED
-  if (ethernet_read_line(ethernet_command, sizeof(ethernet_command))) {
+  if (ethernet_read_line(ethernet_command, sizeof(ethernet_command), the_mesh)) {
     char reply[163];
     reply[0] = 0;
     if (!ethernet_handle_command(ethernet_command, reply)) {
-      the_mesh.handleCommand(0, ethernet_command, reply);
+      the_mesh.handleCommand(0, ethernet_command, reply, false, ethernetReplySession);
     }
     ethernet_send_reply(reply);
     ethernet_command[0] = 0;
@@ -181,7 +188,7 @@ void loop() {
 #if defined(NRF52_PLATFORM)
   if (!the_mesh.hasPendingWork()) board.sleep(0);
 #else
-  if (firstSleepDelayElapsed) {
+  if (firstSleepDelayElapsed && !Serial.available()) {
     const uint32_t sleepMs = the_mesh.idleSleepMillis();
     if (sleepMs) board.sleepMillis(sleepMs);
   }

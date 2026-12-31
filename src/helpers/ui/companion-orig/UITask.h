@@ -19,7 +19,7 @@
   #include <helpers/ui/DRV2605Vibration.h>
 #endif
 
-/// Companion or server UI task for the selected role.
+/// Handle companion screens, input and mesh notifications.
 class UITask : public AbstractUITask {
   DisplayDriver* _display;
   SensorManager* _sensors;
@@ -78,7 +78,7 @@ public:
       _next_refresh = 0;
       ui_started_at = 0;
   }
-  /// Initialize this UI task or peripheral before regular loop calls.
+  /// Bind companion services before processing input or mesh events.
   void begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* node_prefs, MultiSerialInterface* serial,
              BaseChatMesh* mesh, uint32_t ble_pin, const char* ver, const char* build_date);
 

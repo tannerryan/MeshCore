@@ -135,11 +135,11 @@ void loop() {
   }
 
 #ifdef ETHERNET_ENABLED
-  if (ethernet_read_line(ethernet_command, sizeof(ethernet_command))) {
+  if (ethernet_read_line(ethernet_command, sizeof(ethernet_command), the_mesh)) {
     char reply[163];
     reply[0] = 0;
     if (!ethernet_handle_command(ethernet_command, reply)) {
-      the_mesh.handleCommand(0, ethernet_command, reply);
+      the_mesh.handleCommand(0, ethernet_command, reply, false, ethernetReplySession);
     }
     ethernet_send_reply(reply);
     ethernet_command[0] = 0;

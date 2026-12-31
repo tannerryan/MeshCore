@@ -18,6 +18,8 @@ class RakLocationProvider : public LocationProvider {
     uint64_t _acquisitionStarted = 0;
     uint64_t _nextSample = 0;
     bool _currentFix = false;
+    bool _hadFixAtStart = false;
+    bool _foundPosition = false;
 
     /// Retain the last good I2C snapshot if the new position is out of range.
     bool saveRak12500Fix(uint64_t now) {
@@ -30,7 +32,8 @@ class RakLocationProvider : public LocationProvider {
         fix.timestamp = _driver.getTimestamp();
         fix.acquiredAt = now;
         fix.valid = true;
-        if (!_lastFix.valid || _lastFix.acquiredAt < _acquisitionStarted) {
+        if (!_foundPosition) {
+            _foundPosition = true;
             fixStatsFix(now - _acquisitionStarted);
         }
         _lastFix = fix;
@@ -134,7 +137,8 @@ public:
     void begin() override {
         if (_detected && _useI2c) {
             _driver.begin();
-            _currentFix = false;
+            _hadFixAtStart = _lastFix.valid;
+            _foundPosition = _currentFix = false;
             _nextSample = _acquisitionStarted = arduinoUptimeMillis();
         } else if (_detected) {
             _nmea.begin();
@@ -158,8 +162,8 @@ public:
 
         _nmeaDriver.begin();
         if (_driver.detect(timeout_ms)) {
-            // Keep any serial rail claim while the RAK12500 manages its own power pin.
-            _nmeaDriver.closeSerial();
+            // The I2C receiver has taken its own claim on a managed supply.
+            _nmeaDriver.stop();
             _useI2c = true;
         } else if (!_nmeaDriver.detect(0)) {
             _nmeaDriver.stop();
@@ -168,7 +172,8 @@ public:
         _detected = true;
 
         if (_useI2c) {
-            _currentFix = false;
+            _hadFixAtStart = _lastFix.valid;
+            _foundPosition = _currentFix = false;
             _nextSample = _acquisitionStarted = arduinoUptimeMillis();
         } else {
             _nmea.setGpsPeriod(_gpsPeriodSeconds);
@@ -203,17 +208,18 @@ public:
         if (now >= _nextSample) {
             _nextSample = now + 1000;
             _currentFix = _driver.hasFix() && saveRak12500Fix(now);
-            if (_currentFix && _time_sync_needed && _clock && _lastFix.timestamp > 0) {
+            if (_currentFix && _time_sync_needed && _clock && _lastFix.timestamp &&
+                GpsGuard::automaticTimeStepAllowed(_lastFix.timestamp, _clock->getCurrentTime())) {
                 _clock->advanceTo(_lastFix.timestamp);
                 _time_sync_needed = false;
             }
         }
         if (!_gpsPeriodSeconds) return;
-        if (!_currentFix) {
-            const uint32_t limit = _lastFix.valid ? GPS_PERIODIC_ACQUISITION_TIMEOUT_MS
-                                                  : _firstFixTimeoutSeconds * 1000UL;
+        if (!_currentFix || (_time_sync_needed && _clock && !_lastFix.timestamp)) {
+            const uint32_t limit = _hadFixAtStart || (!_firstFixTimeoutSeconds && _foundPosition)
+                ? GPS_PERIODIC_ACQUISITION_TIMEOUT_MS : _firstFixTimeoutSeconds * 1000UL;
             if (!limit || now - _acquisitionStarted < limit) return;
-            fixStatsMiss();
+            if (!_foundPosition) fixStatsMiss();
         }
         _driver.stop();
         _nextAcquisition = arduinoUptimeMillis() + _gpsPeriodSeconds * 1000ULL;
@@ -236,13 +242,13 @@ public:
         return _gpsPeriodSeconds;
     }
 
-    /// Set the first search timeout in seconds for either receiver.
+    /// Set both receivers' timeout in seconds for periodic searches begun without a valid fix.
     void setFirstFixTimeout(uint32_t seconds) override {
         _firstFixTimeoutSeconds = seconds;
         _nmea.setFirstFixTimeout(seconds);
     }
 
-    /// Return the first search limit in seconds.
+    /// Return the selected receiver's first-fix timeout in seconds.
     uint32_t getFirstFixTimeout() const override {
         return _useI2c ? _firstFixTimeoutSeconds : _nmea.getFirstFixTimeout();
     }

@@ -32,8 +32,14 @@ public:
     }
   }
 
-  /// Accept the HMAC reset call in this host stub.
-  void resetHMAC(const uint8_t* key, size_t keyLen) {}
-  /// Accept the HMAC finalization call in this host stub.
-  void finalizeHMAC(const uint8_t* key, size_t keyLen, void* hash, size_t hashLen) {}
+  /// Reset the test digest and add the supplied key.
+  void resetHMAC(const uint8_t* key, size_t keyLen) {
+    _len = 0;
+    memset(_state, 0, sizeof(_state));
+    update(key, keyLen);
+  }
+  /// Return the deterministic keyed test digest.
+  void finalizeHMAC(const uint8_t*, size_t, void* hash, size_t hashLen) {
+    finalize(hash, hashLen);
+  }
 };

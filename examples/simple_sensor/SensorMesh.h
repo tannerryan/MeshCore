@@ -59,6 +59,7 @@ public:
   NodePrefs* getNodePrefs() { return &_prefs; }
   /// Persist the active node preferences and report success.
   bool savePrefs() override { return _cli.savePrefs(_fs); }
+  bool savePendingACL() override { return !dirty_contacts_expiry || acl.save(_fs); }
   /// Erase the node filesystem and report whether the reset succeeded.
   bool formatFileSystem() override;
   /// Queue a local or flooded self-advertisement after the requested millisecond delay.
@@ -145,6 +146,10 @@ protected:
     Trigger() { text[0] = 0; }
     /// Report whether the alert remains latched until its condition clears.
     bool isTriggered() const { return text[0] != 0; }
+    /// Return the recipient permission required by this alert.
+    uint8_t permissionMask() const {
+      return pri == HIGH_PRI_ALERT ? PERM_RECV_ALERTS_HI : PERM_RECV_ALERTS_LO;
+    }
   };
   /// Queue an eligible new alert or remove and rearm it when the condition clears.
   void alertIf(bool condition, Trigger& t, AlertPriority pri, const char* text);
@@ -195,6 +200,11 @@ private:
   FILESYSTEM* _fs;
   /// Reschedule advertisements and sampling, and clear queued alerts after a permission change.
   void onTxPermissionChanged() override;
+  void logTx(mesh::Packet* pkt, int len) override;
+  void logTxFail(mesh::Packet* pkt, int len) override;
+  /// Close a queued attempt without waiting for an impossible ACK.
+  void onTxRejected(mesh::Packet* pkt, int len) override;
+  mesh::Packet* pendingAlert = nullptr;
   unsigned long next_local_advert, next_flood_advert;
   NodePrefs _prefs;
   ClientACL  acl;
@@ -228,8 +238,12 @@ private:
   /// Build a sensor advertisement using this node identity and current preferences.
   mesh::Packet* createSelfAdvert();
 
-  /// Queue one delivery attempt and record its expected acknowledgment and expiry.
+  /// Queue one delivery attempt and record its expected acknowledgment.
   void sendAlert(const ClientInfo* c, Trigger* t);
+  /// Forget the current send and remove it if it has not started.
+  void cancelPendingAlert();
+  /// Stop pending sends and retries for the current recipient.
+  void cancelRecipient();
   /// Match a path-return ACK to its sender, or match a bare ACK to a direct send.
   bool processAlertAck(uint32_t ack, const ClientInfo* from);
 

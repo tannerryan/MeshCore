@@ -92,7 +92,7 @@ bool endpoint(const BrokerConfig& config, BrokerEndpoint& result);
 const char* effectiveRegion(const Config& config, size_t slot);
 /// Validate and apply one local setting in memory. Accept a repeated value.
 bool configure(Config& config, const char* setting, const char* value);
-/** Discard queued frames for this slot when their destination or reporting context changes. */
+/// Return whether queued captures must be discarded for this slot.
 bool invalidatesCaptures(const Config& current, const Config& next, size_t slot);
 /// Resolve node and slot neighbor switches against the selected preset.
 bool wantsNeighbors(const BrokerConfig& broker, uint8_t nodeMode, uint8_t slotMode);

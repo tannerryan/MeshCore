@@ -1333,13 +1333,14 @@ void UITask::toggleGPS() {
       if (strcmp(_sensors->getSettingName(i), "gps") == 0) {
         if (strcmp(_sensors->getSettingValue(i), "1") == 0) {
           _node_prefs->getGpsPrefs()->setGpsEnabled(*_sensors, false);
-          notify(UIEventType::ack);
         } else {
           _node_prefs->getGpsPrefs()->setGpsEnabled(*_sensors, true);
-          notify(UIEventType::ack);
         }
-        the_mesh->savePrefs();
-        showAlert(_node_prefs->getGpsPrefs()->isGpsEnabled() ? "GPS: Enabled" : "GPS: Disabled", 800);
+        const bool saved = the_mesh->savePrefs();
+        if (saved) notify(UIEventType::ack);
+        const bool enabled = _node_prefs->getGpsPrefs()->isGpsEnabled();
+        showAlert(saved ? (enabled ? "GPS: Enabled" : "GPS: Disabled")
+                        : (enabled ? "GPS on, not saved" : "GPS off, not saved"), 800);
         _next_refresh = arduinoUptimeMillis();
         break;
       }

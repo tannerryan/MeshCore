@@ -143,6 +143,8 @@ def check_output(lines):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Observer wire checks require assertions. Run Python without optimization.")
     with tempfile.TemporaryDirectory(prefix="meshcore-observer-wire-") as temporary:
         check_output(build_fixture(Path(temporary)))
     print("Observer wire fixture passed")

@@ -34,7 +34,11 @@ jobs:
             ./build.sh validate-tag "$GITHUB_REF_NAME"
             version="$GITHUB_REF_NAME"
           fi
-          targets=$(./build.sh list --json)
+          if [[ "$GITHUB_REF_TYPE" == tag || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            targets=$(./build.sh list --json)
+          else
+            targets='["RAK_4631_companion_radio_ble","ThinkNode_M7_repeater"]'
+          fi
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -64,6 +68,9 @@ jobs:
         run: |
           mkdir -p test-results
           pio test -e native -e native_kiss_modem --junit-output-path test-results/
+      - name: Check room delivery
+        if: matrix.mode == 'sanitizers'
+        run: python3 test/room_delivery/run.py --require-delivery
       - name: Fuzz packet and advertisement framing
         if: matrix.mode == 'sanitizers'
         env:

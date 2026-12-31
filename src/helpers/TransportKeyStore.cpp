@@ -51,15 +51,10 @@ void TransportKeyStore::getAutoKeyFor(uint16_t id, const char* name, TransportKe
 
 int TransportKeyStore::loadKeysFor(uint16_t id, TransportKey keys[], int max_num) {
   int n = 0;
-  for (int i = 0; i < num_cache && n < max_num; i++) {  // first, check cache
+  for (int i = 0; i < num_cache && n < max_num; i++) {
     if (cache_ids[i] == id) {
       keys[n++] = cache_keys[i];
     }
-  }
-  if (n > 0) return n;
-
-  for (int i = 0; i < n; i++) {
-    putCache(id, keys[i]);
   }
   return n;
 }

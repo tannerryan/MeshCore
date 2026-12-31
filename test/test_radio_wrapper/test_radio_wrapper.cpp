@@ -203,6 +203,7 @@ TEST_F(RadioWrapperTest, CalibrationContinuesAcrossRejectedSamplesAndRetune) {
   for (int i = 0; i < 16; ++i) wrapper.loop();
   wrapper.rssi = -95;
   for (int i = 0; i < 140; ++i) wrapper.loop();
+  EXPECT_EQ(wrapper.rssiProbes, 128U);
   EXPECT_EQ(wrapper.getNoiseFloor(), -110);
 
   wrapper.triggerNoiseFloorCalibrate(10);
@@ -454,6 +455,23 @@ TEST_F(RadioWrapperTest, MaximumAirtimeCacheRetriesAfterRadioLibError) {
   radio.airtimeError = RADIOLIB_ERR_NONE;
   EXPECT_EQ(wrapper.getEstAirtimeFor(MAX_TRANS_UNIT), MAX_TRANS_UNIT);
   EXPECT_EQ(radio.airtimeCalls, 2U);
+}
+
+/// Preserve an ordinary RadioLib receive estimate and bound unusable estimates by the frame size.
+TEST_F(RadioWrapperTest, ReceiveDeadlineCoversTheLongestFrameWhenEstimationFails) {
+  const auto ordinary = wrapper.calcMaxPacketMillis(7, 62.5f, 5, 32);
+  EXPECT_EQ(ordinary.preambleMillis, 91U);
+  EXPECT_EQ(ordinary.payloadMillis, 264U);
+
+  radio.airtimePerByteUs = 0;
+  EXPECT_EQ(wrapper.calcMaxPacketMillis(12, 7.8f, 5, 16).payloadMillis, 218454U);
+  radio.airtimePerByteUs = 1;
+  EXPECT_EQ(wrapper.calcMaxPacketMillis(12, 41.7f, 5, 16).payloadMillis, 40895U);
+  radio.airtimePerByteUs = INT32_MAX / MAX_TRANS_UNIT;
+  EXPECT_EQ(wrapper.calcMaxPacketMillis(12, 62.5f, 5, 16).payloadMillis, 27263U);
+  radio.airtimeError = -20;
+  EXPECT_EQ(wrapper.calcMaxPacketMillis(12, 7.8f, 5, 16).payloadMillis, 218454U);
+  EXPECT_EQ(wrapper.calcMaxPacketMillis(12, 62.5f, 8, 16).payloadMillis, 27263U);
 }
 
 /// Verify radio wrapper receive requires CRC.
@@ -892,7 +910,6 @@ TEST_F(RadioWrapperTest, ReceiverHealthDistinguishesFailedAndSuccessfulRecovery)
   EXPECT_NE(strstr(reply, "rx:0 age_s:never rec:0 last:none fail:0"), nullptr);
 }
 
-/// Verify radio wrapper startup failures remain visible after receiver begins.
 TEST(RadioWrapper, StartupFailuresRemainVisibleAfterReceiverBegins) {
   PhysicalLayer radio;
   FakeBoard board;

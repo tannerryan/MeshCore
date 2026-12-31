@@ -6,6 +6,7 @@ namespace mesh {
 
 Packet::Packet() {
   header = 0;
+  _ackSource = _ackSlot = 0;
   path_len = 0;
   payload_len = 0;
 }
@@ -31,6 +32,25 @@ uint8_t Packet::copyPath(uint8_t* dest, const uint8_t* src, uint8_t path_len) {
 
 int Packet::getRawLength() const {
   return 2 + getPathByteLen() + payload_len + (hasTransportCodes() ? sizeof(transport_codes) : 0);
+}
+
+bool Packet::hasValidRelayLayout() const {
+  size_t prefix;
+  switch (getPayloadType()) {
+    case PAYLOAD_TYPE_ACK: return payload_len >= 4;
+    case PAYLOAD_TYPE_MULTIPART:
+      return payload_len && ((payload[0] & 0x0F) != PAYLOAD_TYPE_ACK || payload_len >= 5);
+    case PAYLOAD_TYPE_PATH:
+    case PAYLOAD_TYPE_REQ:
+    case PAYLOAD_TYPE_RESPONSE:
+    case PAYLOAD_TYPE_TXT_MSG: prefix = 2; break;
+    case PAYLOAD_TYPE_ANON_REQ: prefix = 1 + PUB_KEY_SIZE; break;
+    case PAYLOAD_TYPE_GRP_DATA:
+    case PAYLOAD_TYPE_GRP_TXT: prefix = 1; break;
+    default: return true;
+  }
+  const int bytes = payload_len - static_cast<int>(prefix + CIPHER_MAC_SIZE);
+  return bytes > 0 && bytes % CIPHER_BLOCK_SIZE == 0;
 }
 
 void Packet::calculatePacketHash(uint8_t* hash) const {
@@ -70,6 +90,7 @@ bool Packet::readFromRadio(const uint8_t src[], size_t len) {
 }
 
 bool Packet::decode(const uint8_t src[], size_t len, bool from_radio) {
+  _ackSource = _ackSlot = 0;
   _localOnly = false;
   _snr = 0;  // Only the radio receive path supplies a measurement.
   if (!src || len < 2 || len > MAX_TRANS_UNIT) return false;

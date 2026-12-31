@@ -171,7 +171,7 @@ bool RegionMap::save(FILESYSTEM* fs, uint32_t timestamp) {
 }
 
 RegionEntry* RegionMap::putRegion(const char* name, uint16_t parent_id, uint16_t id) {
-  if (!*skip_hash(name)) return NULL;
+  if (!*skip_hash(name) || strlen(name) >= sizeof(wildcard.name)) return NULL;
   const char* sp = name;  // check for illegal name chars
   while (*sp) {
     if (!is_name_char(*sp)) return NULL;   // error

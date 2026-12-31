@@ -59,22 +59,6 @@
 
 #define ALERT_ACK_EXPIRY_MILLIS         8000   // wait 8 secs for ACKs to alert messages
 
-/// Borrow the payload of the first matching channel and type, or return null.
-static const uint8_t* findTelemValueRaw(const uint8_t* buf, uint8_t size, uint8_t channel, uint8_t type) {
-  uint8_t i = 0;
-
-  while (i + 2 < size) {
-    uint8_t ch = buf[i++];  // Get channel #
-    uint8_t t = buf[i++];  // Get data type
-    uint8_t sz = LPPData::getDataSize(t);
-
-    if (sz > size - i) break;
-    if (ch == channel && t == type) return &buf[i];
-    i += sz;  // skip
-  }
-  return NULL;   // not found
-}
-
 /// Copy complete telemetry records except GPS and return the number of bytes written.
 static uint8_t copyTelemWithoutGPS(uint8_t* dest, const uint8_t* buf, uint8_t size) {
   uint8_t i = 0, n = 0;
@@ -89,24 +73,6 @@ static uint8_t copyTelemWithoutGPS(uint8_t* dest, const uint8_t* buf, uint8_t si
     i += sz;
   }
   return n;
-}
-
-/// Decode the first matching telemetry value or return the supplied default.
-static float findTelemValue(const uint8_t* buf, uint8_t size, uint8_t channel, uint8_t type, float def_value) {
-  uint8_t i = 0;
-
-  while (i + 2 < size) {
-    uint8_t ch = buf[i++];  // Get channel #
-    uint8_t t = buf[i++];  // Get data type
-    uint8_t sz = LPPData::getDataSize(t);
-
-    if (sz > size - i) break;
-    if (ch == channel && t == type) {
-      return LPPData::getFloat(&buf[i], sz, LPPData::getMultiplier(t), LPPData::isSigned(t));
-    }
-    i += sz;  // skip
-  }
-  return def_value;   // not found
 }
 
 #include <helpers/GPSLocHelper.h>
@@ -133,7 +99,7 @@ bool SensorMesh::telemHasChanged(ClientInfo* c) {
       LPPData::readGPS(&c->extra.sensor.prev_telem[i + 2], prev_lat, prev_lon, _alt);
       float curr_lat, curr_lon;
       {
-        const uint8_t* curr = findTelemValueRaw(buf, size, ch, t);
+        const uint8_t* curr = LPPData::findTelemValueRaw(buf, size, ch, t);
         if (curr) {
           LPPData::readGPS(curr, curr_lat, curr_lon, _alt);
         } else {
@@ -144,9 +110,9 @@ bool SensorMesh::telemHasChanged(ClientInfo* c) {
       if (dist > min_distance) changed = true;   // Yes, has Moved!
     } else {
       float min_delta = LPPData::getFloat(&c->extra.sensor.min_deltas[i + 2], sz, LPPData::getDeltaMultiplier(t), LPPData::isSigned(t));
-      float pv = LPPData::getFloat(&c->extra.sensor.prev_telem[i + 2], sz, LPPData::getDeltaMultiplier(t), LPPData::isSigned(t));
+      float pv = LPPData::getFloat(&c->extra.sensor.prev_telem[i + 2], LPPData::getDataSize(t), LPPData::getMultiplier(t), LPPData::isSigned(t));
 
-      float v = findTelemValue(buf, size, ch, t, 0.0f);
+      float v = LPPData::findTelemValue(buf, size, ch, t);
       if (abs(v - pv) > min_delta) changed = true;   // Yes, has changed
     }
 
@@ -162,17 +128,10 @@ bool SensorMesh::telemHasChanged(ClientInfo* c) {
 
       c->extra.sensor.prev_telem[i] = ch;
       c->extra.sensor.prev_telem[i + 1] = t;
-      if (t == LPP_GPS) {  // special case for GPS data
-        const uint8_t* v_ptr = findTelemValueRaw(buf, size, ch, t);
-        if (v_ptr) {
-          memcpy(&c->extra.sensor.prev_telem[i + 2], v_ptr, 9);  // LPP_GPS format: 3 x 3 byte values
-        } else {
-          memset(&c->extra.sensor.prev_telem[i + 2], 0, 9);
-        }
-      } else {
-        float v = findTelemValue(buf, size, ch, t, 0.0f);
-        LPPData::putFloat(&c->extra.sensor.prev_telem[i + 2], v, sz, LPPData::getDeltaMultiplier(t), LPPData::isSigned(t));
-      }
+      auto* previous = &c->extra.sensor.prev_telem[i + 2];
+      const auto* value = LPPData::findTelemValueRaw(buf, size, ch, t);
+      if (value) memcpy(previous, value, LPPData::getDataSize(t));
+      else memset(previous, 0, sz);
       i += 2 + sz;  // skip
     }
   }
@@ -304,7 +263,7 @@ mesh::Packet* SensorMesh::createSelfAdvert() {
 }
 
 void SensorMesh::sendAlert(const ClientInfo* c, Trigger* t) {
-  const uint8_t attempt = t->attempt++;
+  const uint8_t attempt = t->attempt;
   const size_t text_len = mesh::validUtf8PrefixLength(t->text, MAX_TEXT_LEN);
 
   uint8_t data[MAX_PACKET_PAYLOAD];
@@ -313,19 +272,47 @@ void SensorMesh::sendAlert(const ClientInfo* c, Trigger* t) {
   memcpy(&data[5], t->text, text_len);
 
   auto pkt = createDatagram(PAYLOAD_TYPE_TXT_MSG, c->id, c->shared_secret, data, 5 + text_len);
-  if (pkt) {
-    mesh::Utils::sha256((uint8_t *)&t->expected_acks[attempt], sizeof(uint32_t), data, 5 + text_len, self_id.pub_key, PUB_KEY_SIZE);
-    t->sent_attempts |= 1U << attempt;
-    if (c->out_path_len != OUT_PATH_UNKNOWN) {  // we have an out_path, so send DIRECT
-      t->direct_attempts |= 1U << attempt;
-      sendDirect(pkt, c->out_path, c->out_path_len);
-    } else {
-      unsigned long delay_millis = 0;
-      sendFloodScoped(default_scope, pkt, delay_millis, _prefs.path_hash_mode + 1);
-    }
+  if (!pkt) {
+    t->send_expiry = futureMillis(200) | 1;
+    return;
   }
-  t->send_expiry = futureMillis(ALERT_ACK_EXPIRY_MILLIS);
+  const int queued = _mgr->getOutboundTotal();
+  const bool direct = c->out_path_len != OUT_PATH_UNKNOWN;
+  if (direct) {
+    sendDirect(pkt, c->out_path, c->out_path_len);
+  } else {
+    sendFloodScoped(default_scope, pkt, 0, _prefs.path_hash_mode + 1);
+  }
+  if (_mgr->getOutboundTotal() == queued) {
+    t->send_expiry = futureMillis(200) | 1;
+    return;
+  }
+  ++t->attempt;
+  pendingAlert = pkt;
+  mesh::Utils::sha256((uint8_t *)&t->expected_acks[attempt], sizeof(uint32_t), data, 5 + text_len,
+                      self_id.pub_key, PUB_KEY_SIZE);
+  t->sent_attempts |= 1U << attempt;
+  if (direct) t->direct_attempts |= 1U << attempt;
   t->waiting_for_ack = true;
+}
+
+void SensorMesh::cancelRecipient() {
+  cancelPendingAlert();
+  auto t = alert_tasks[0];
+  t->waiting_for_ack = false;
+  t->sent_attempts = t->direct_attempts = 0;
+  t->send_expiry = 0;
+  t->attempt = 4;
+}
+
+void SensorMesh::cancelPendingAlert() {
+  if (!pendingAlert) return;
+  for (int i = 0; i < _mgr->getOutboundTotal(); ++i) {
+    if (_mgr->getOutboundByIdx(i) != pendingAlert) continue;
+    releasePacket(_mgr->removeOutboundByIdx(i));
+    break;
+  }
+  pendingAlert = nullptr;
 }
 
 void SensorMesh::alertIf(bool condition, Trigger& t, AlertPriority pri, const char* text) {
@@ -335,6 +322,8 @@ void SensorMesh::alertIf(bool condition, Trigger& t, AlertPriority pri, const ch
       StrHelper::strncpy(t.text, text, sizeof(t.text));
       t.pri = pri;
       t.waiting_for_ack = false;
+      t.send_expiry = 0;
+      t.sent_attempts = t.direct_attempts = 0;
       t.attempt = 4;
       t.curr_contact_idx = -1;  // start iterating thru contacts[]
 
@@ -348,6 +337,7 @@ void SensorMesh::alertIf(bool condition, Trigger& t, AlertPriority pri, const ch
       while (i < num_alert_tasks && alert_tasks[i] != &t) i++;
 
       if (i < num_alert_tasks) {  // found,  now delete from array
+        if (i == 0) cancelPendingAlert();
         num_alert_tasks--;
         while (i < num_alert_tasks) {
           alert_tasks[i] = alert_tasks[i + 1];
@@ -445,7 +435,7 @@ uint8_t SensorMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* 
       if (!saved) client->permissions |= PERM_RECV_ALERTS_HI | PERM_RECV_ALERTS_LO;  // same defaults as a new admin
       client->permissions |= PERM_ACL_ADMIN;
       client->shared_login = false;
-      dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
+      if (!dirty_contacts_expiry) dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
     } else if (!saved) {  // shared passwords don't change saved entries
       client->permissions = perms;
       client->shared_login = true;
@@ -521,14 +511,11 @@ void SensorMesh::handleCommand(ClientInfo* from, uint32_t sender_timestamp, char
       } else {
         int removed = -1;
         if (acl.applyPermissions(self_id, pubkey, hex_len / 2, static_cast<uint8_t>(perms), &removed)) {
-          if (removed >= 0 && num_alert_tasks) {
-            // Only the head alert has started walking the compacted ACL.
+          if (num_alert_tasks && alert_tasks[0]->curr_contact_idx >= 0) {
+            // Only the head alert has started walking the ACL.
             auto t = alert_tasks[0];
-            if (t->curr_contact_idx == removed) {
-              t->waiting_for_ack = false;
-              t->attempt = 4;
-            }
-            if (t->curr_contact_idx >= removed) --t->curr_contact_idx;
+            if (removed < 0 && !(perms & t->permissionMask()) && t->recipient.matches(pubkey)) cancelRecipient();
+            if (removed >= 0 && t->curr_contact_idx >= removed) --t->curr_contact_idx;
           }
           const bool saved = acl.save(_fs);
           dirty_contacts_expiry = saved ? 0 : futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
@@ -801,7 +788,7 @@ bool SensorMesh::onPeerPathRecv(mesh::Packet* packet, int sender_idx, const uint
   from->out_path_len = mesh::Packet::copyPath(from->out_path, path, path_len);  // store a copy of path, for sendDirect()
   from->last_activity = getRTCClock()->getCurrentTime();
 
-  if (from->isAdmin()) {
+  if (from->isAdmin() && !dirty_contacts_expiry) {
     dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
   }
 
@@ -817,7 +804,7 @@ bool SensorMesh::onPeerPathRecv(mesh::Packet* packet, int sender_idx, const uint
 bool SensorMesh::processAlertAck(uint32_t ack, const ClientInfo* from) {
   if (num_alert_tasks == 0) return false;
   auto t = alert_tasks[0];
-  if (!t->waiting_for_ack || (from && !t->recipient.matches(from->id))) return false;
+  if (!t->sent_attempts || (from && !t->recipient.matches(from->id))) return false;
 
   const uint8_t attempts = from ? t->sent_attempts : t->direct_attempts;
   for (uint8_t i = 0; i < t->attempt; ++i) {
@@ -825,9 +812,12 @@ bool SensorMesh::processAlertAck(uint32_t ack, const ClientInfo* from) {
     const auto* recipient = from ? from : acl.getClient(t->recipient.pub_key, PUB_KEY_SIZE);
     if (!recipient) return false;
 
+    cancelPendingAlert();
     t->curr_contact_idx = recipient - acl.getClientByIdx(0);
     t->attempt = 4;  // Move to the next contact.
     t->waiting_for_ack = false;
+    t->send_expiry = 0;
+    t->sent_attempts = t->direct_attempts = 0;
     return true;
   }
   return false;
@@ -893,6 +883,11 @@ void SensorMesh::begin(FILESYSTEM* fs) {
   mesh::Mesh::begin();
 
   acl.load(_fs, self_id);
+  acl.setRemovalHandler([](ClientInfo& client, void* context) {
+    auto self = static_cast<SensorMesh*>(context);
+    if (self->num_alert_tasks && self->alert_tasks[0]->curr_contact_idx >= 0 &&
+        self->alert_tasks[0]->recipient.matches(client.id)) self->cancelRecipient();
+  }, this);
   region_map.load(_fs);
 
   // establish default-scope
@@ -998,7 +993,43 @@ void SensorMesh::onTxPermissionChanged() {
   updateAdvertTimer();
   updateFloodAdvertTimer();
   last_read_ms = _ms->getMillis();
-  num_alert_tasks = 0;
+  if (!_radio->txGranted() && pendingAlert && num_alert_tasks) {
+    for (int i = 0; i < _mgr->getOutboundTotal(); ++i) {
+      if (_mgr->getOutboundByIdx(i) != pendingAlert) continue;
+      auto* t = alert_tasks[0];
+      if (t->waiting_for_ack) {
+        const uint8_t bit = 1U << --t->attempt;
+        t->sent_attempts &= ~bit;
+        t->direct_attempts &= ~bit;
+        t->waiting_for_ack = false;
+        t->send_expiry = 0;
+      }
+      pendingAlert = nullptr;
+      break;
+    }
+  }
+}
+
+void SensorMesh::logTx(mesh::Packet* pkt, int) {
+  if (pendingAlert != pkt) return;
+  pendingAlert = nullptr;
+  alert_tasks[0]->send_expiry = futureMillis(ALERT_ACK_EXPIRY_MILLIS) | 1;
+}
+
+void SensorMesh::logTxFail(mesh::Packet* pkt, int len) {
+  logTx(pkt, len);
+}
+
+void SensorMesh::onTxRejected(mesh::Packet* pkt, int) {
+  if (pendingAlert != pkt) return;
+  pendingAlert = nullptr;
+  auto t = alert_tasks[0];
+  // Queue admission counts as an attempt. Earlier sends can still be acknowledged.
+  const uint8_t bit = 1U << (t->attempt - 1);
+  t->sent_attempts &= ~bit;
+  t->direct_attempts &= ~bit;
+  t->waiting_for_ack = false;
+  t->send_expiry = futureMillis(200) | 1;
 }
 
 void SensorMesh::updateAdvertTimer() {
@@ -1034,7 +1065,7 @@ void SensorMesh::formatPacketStatsReply(char *reply) {
 }
 
 float SensorMesh::getTelemValue(uint8_t channel, uint8_t type) {
-  return findTelemValue(telemetry.getBuffer(), telemetry.getSize(), channel, type, 0.0f);
+  return LPPData::findTelemValue(telemetry.getBuffer(), telemetry.getSize(), channel, type);
 }
 
 bool  SensorMesh::getGPS(uint8_t channel, float& lat, float& lon, float& alt) {
@@ -1129,13 +1160,17 @@ void SensorMesh::loop() {
   }
 
   // check the alert send queue
-  if (num_alert_tasks > 0) {
+  if (num_alert_tasks > 0 && !pendingAlert) {
     auto t = alert_tasks[0];   // process head of queue
 
-    if (!t->waiting_for_ack || millisHasNowPassed(t->send_expiry)) {
+    if (t->send_expiry && millisHasNowPassed(t->send_expiry)) {
       t->waiting_for_ack = false;
-      const uint8_t pri_mask = t->pri == HIGH_PRI_ALERT ? PERM_RECV_ALERTS_HI : PERM_RECV_ALERTS_LO;
+      t->send_expiry = 0;
+    }
+    if (_radio->txAllowed() && !t->send_expiry) {
+      const uint8_t pri_mask = t->permissionMask();
       if (t->attempt >= 4) {  // max attempts reached, try next contact
+        t->sent_attempts = t->direct_attempts = 0;
         t->curr_contact_idx++;
         if (t->curr_contact_idx >= acl.getNumClients()) {  // no more contacts to try?
           num_alert_tasks--;   // remove t from queue
@@ -1151,7 +1186,7 @@ void SensorMesh::loop() {
             t->recipient = c->id;
             t->timestamp = getRTCClock()->getCurrentTimeUnique();   // need unique timestamp per contact
 
-            sendAlert(c, t);  // NOTE: modifies attempt, expected_acks[] and send_expiry
+            sendAlert(c, t);
           } else {
             // next contact tested in next ::loop()
           }

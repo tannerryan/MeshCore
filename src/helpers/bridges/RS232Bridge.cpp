@@ -8,6 +8,7 @@ RS232Bridge::RS232Bridge(NodePrefs *prefs, Stream &serial, mesh::PacketManager *
     : BridgeBase(prefs, mgr, rtc), _serial(&serial) {}
 
 void RS232Bridge::begin() {
+  _rx_buffer_pos = 0;
   BRIDGE_DEBUG_PRINTLN("Initializing at %d baud...\n", _prefs->bridge_baud);
 #if !defined(WITH_RS232_BRIDGE_RX) || !defined(WITH_RS232_BRIDGE_TX)
 #error "WITH_RS232_BRIDGE_RX and WITH_RS232_BRIDGE_TX must be defined"
@@ -27,6 +28,7 @@ void RS232Bridge::begin() {
 }
 
 void RS232Bridge::end() {
+  _rx_buffer_pos = 0;
   BRIDGE_DEBUG_PRINTLN("Stopping...\n");
   ((HardwareSerial *)_serial)->end();
 

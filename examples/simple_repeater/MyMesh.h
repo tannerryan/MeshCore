@@ -71,7 +71,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   void onTxPermissionChanged() override;
   unsigned long next_local_advert, next_flood_advert;
   bool _logging;
-  NodePrefs _prefs;
+  NodePrefs _prefs{false};
   ClientACL  acl;
   ReplyEchoGuard _reply_echo;
   CommonCLI _cli;
@@ -88,6 +88,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint32_t pending_discover_tag;
   unsigned long pending_discover_until;
   bool region_load_active;
+  uint32_t region_load_session = 0;
   unsigned long dirty_contacts_expiry;
 #if MAX_NEIGHBOURS
   NeighbourInfo neighbours[MAX_NEIGHBOURS];
@@ -232,6 +233,7 @@ public:
   bool savePrefs() override {
     return _cli.savePrefs(_fs);
   }
+  bool savePendingACL() override { return !dirty_contacts_expiry || acl.save(_fs); }
 
   /// Queue a flood with the supplied transport scope, using an ordinary flood for a null scope.
   void sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint32_t delay_millis, uint8_t path_hash_size);
@@ -272,7 +274,13 @@ public:
   /// Start assembling a temporary region map for a multiline import.
   void startRegionsLoad() override;
   /// Reject the pending map at the final blank line if the console dropped a line.
-  void invalidateRegionsLoad() { if (region_load_active) load_stack[0] = nullptr; }
+  void invalidateRegionsLoad(uint32_t session = 0) {
+    if (region_load_active && session == region_load_session) load_stack[0] = nullptr;
+  }
+  /// Discard a partial Ethernet import when its console closes.
+  void checkRegionsSession(uint32_t session) {
+    if (region_load_session && session != region_load_session) region_load_active = false;
+  }
   /// Refresh the default flood scope or clear it when the region is removed.
   void onDefaultRegionChanged(const RegionEntry* r) override;
 
@@ -283,7 +291,7 @@ public:
   void clearStats() override;
 
   /// Dispatch CLI commands and region imports, preserving the USB console distinction.
-  void handleCommand(uint32_t sender_timestamp, char* command, char* reply, bool usbConsole = false);
+  void handleCommand(uint32_t sender_timestamp, char* command, char* reply, bool usbConsole = false, uint32_t session = 0);
   /// Service the mesh, optional bridge and observer, scheduled radio changes and telemetry.
   void loop();
 

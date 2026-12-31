@@ -1,4 +1,5 @@
 #include "MyMesh.h"
+#include <helpers/IdentityBackup.h>
 #ifdef WITH_MQTT_OBSERVER
 #include <helpers/observer/Observer.h>
 #endif
@@ -67,10 +68,16 @@
 
 #define LAZY_CONTACTS_WRITE_DELAY    5000
 
+/// Reserve zero for empty entries while keeping ages in seconds.
+static uint32_t neighbourTime() {
+  return static_cast<uint32_t>(arduinoUptimeMillis() / 1000) + 1;
+}
+
 void MyMesh::putNeighbour(const mesh::Identity &id, float snr) {
 #if MAX_NEIGHBOURS
   // find existing neighbour, else use least recently updated
-  uint32_t oldest_timestamp = 0xFFFFFFFF;
+  const uint32_t now = neighbourTime();
+  uint32_t oldest_age = 0;
   NeighbourInfo *neighbour = &neighbours[0];
   for (int i = 0; i < MAX_NEIGHBOURS; i++) {
     if (id.matches(neighbours[i].id)) {
@@ -78,14 +85,15 @@ void MyMesh::putNeighbour(const mesh::Identity &id, float snr) {
       break;
     }
 
-    if (neighbours[i].heard_timestamp < oldest_timestamp) {
+    const uint32_t age = neighbours[i].heard_timestamp ? now - neighbours[i].heard_timestamp : UINT32_MAX;
+    if (age > oldest_age) {
       neighbour = &neighbours[i];
-      oldest_timestamp = neighbour->heard_timestamp;
+      oldest_age = age;
     }
   }
 
   neighbour->id = id;
-  neighbour->heard_timestamp = getRTCClock()->getCurrentTime();
+  neighbour->heard_timestamp = now ? now : 1;
   neighbour->snr = (int8_t)(snr * 4);
 #endif
 }
@@ -102,7 +110,7 @@ uint8_t MyMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* secr
   }
   if (client == NULL) {
     uint8_t perms;
-    if (_prefs.password[0] && strcmp((const char*)data, _prefs.password) == 0) { // check for valid admin password
+    if (_prefs.meshLogin && _prefs.password[0] && strcmp((const char*)data, _prefs.password) == 0) {
       perms = PERM_ACL_ADMIN;
     } else if (_prefs.ro_password[0] && strcmp((char *)data, _prefs.ro_password) == 0) { // check read-only password
       perms = PERM_ACL_READ_ONLY;
@@ -132,7 +140,7 @@ uint8_t MyMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* secr
     }
     memcpy(client->shared_secret, secret, PUB_KEY_SIZE);
 
-    if (!shared_pw) {   // keep number of FS writes to a minimum
+    if (!shared_pw && !dirty_contacts_expiry) {
       dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
     }
   }
@@ -227,24 +235,6 @@ static bool validDeltaFields(const uint8_t* fields, size_t size) {
   return offset == size;
 }
 
-/// Decode the first matching telemetry value or return the supplied default.
-static float findTelemValue(const uint8_t* buf, uint8_t size, uint8_t channel, uint8_t type, float def_value) {
-  uint8_t i = 0;
-
-  while (i + 2 < size) {
-    uint8_t ch = buf[i++];
-    uint8_t t = buf[i++];
-    uint8_t sz = LPPData::getDataSize(t);
-
-    if (sz > size - i) break;
-    if (ch == channel && t == type) {
-      return LPPData::getFloat(&buf[i], sz, LPPData::getMultiplier(t), LPPData::isSigned(t));
-    }
-    i += sz;  // skip
-  }
-  return def_value;   // not found
-}
-
 bool MyMesh::telemHasChanged(ClientInfo* c) {
   auto buf = telemetry.getBuffer();
   uint8_t size = telemetry.getSize();
@@ -257,9 +247,9 @@ bool MyMesh::telemHasChanged(ClientInfo* c) {
     uint8_t sz = LPPData::getDeltaSize(t);
 
     float min_delta = LPPData::getFloat(&c->extra.sensor.min_deltas[i + 2], sz, LPPData::getDeltaMultiplier(t), LPPData::isSigned(t));
-    float pv = LPPData::getFloat(&c->extra.sensor.prev_telem[i + 2], sz, LPPData::getDeltaMultiplier(t), LPPData::isSigned(t));
+    float pv = LPPData::getFloat(&c->extra.sensor.prev_telem[i + 2], LPPData::getDataSize(t), LPPData::getMultiplier(t), LPPData::isSigned(t));
 
-    float v = findTelemValue(buf, size, ch, t, 0.0f);
+    float v = LPPData::findTelemValue(buf, size, ch, t);
     if (abs(v - pv) > min_delta) changed = true;   // Yes, has changed
 
     i += 2 + sz;  // skip
@@ -274,10 +264,10 @@ bool MyMesh::telemHasChanged(ClientInfo* c) {
 
       c->extra.sensor.prev_telem[i] = ch;
       c->extra.sensor.prev_telem[i + 1] = t;
-
-      float v = findTelemValue(buf, size, ch, t, 0.0f);
-      LPPData::putFloat(&c->extra.sensor.prev_telem[i + 2], v, sz, LPPData::getDeltaMultiplier(t), LPPData::isSigned(t));
-
+      auto* previous = &c->extra.sensor.prev_telem[i + 2];
+      const auto* value = LPPData::findTelemValueRaw(buf, size, ch, t);
+      if (value) memcpy(previous, value, LPPData::getDataSize(t));
+      else memset(previous, 0, sz);
       i += 2 + sz;  // skip
     }
   }
@@ -364,6 +354,7 @@ int MyMesh::handleRequest(const mesh::Packet& request, ClientInfo *sender, uint3
       int16_t neighbours_count = 0;
 #if MAX_NEIGHBOURS
       NeighbourInfo* sorted_neighbours[MAX_NEIGHBOURS];
+      const uint32_t now = neighbourTime();
       for (int i = 0; i < MAX_NEIGHBOURS; i++) {
         auto neighbour = &neighbours[i];
         if (neighbour->heard_timestamp > 0) {
@@ -376,14 +367,14 @@ int MyMesh::handleRequest(const mesh::Packet& request, ClientInfo *sender, uint3
       if (order_by == 0) {
         // sort by newest to oldest
         MESH_DEBUG_PRINTLN("REQ_TYPE_GET_NEIGHBOURS sorting newest to oldest");
-        std::sort(sorted_neighbours, sorted_neighbours + neighbours_count, [](const NeighbourInfo* a, const NeighbourInfo* b) {
-          return a->heard_timestamp > b->heard_timestamp; // desc
+        std::sort(sorted_neighbours, sorted_neighbours + neighbours_count, [now](const NeighbourInfo* a, const NeighbourInfo* b) {
+          return now - a->heard_timestamp < now - b->heard_timestamp;
         });
       } else if (order_by == 1) {
         // sort by oldest to newest
         MESH_DEBUG_PRINTLN("REQ_TYPE_GET_NEIGHBOURS sorting oldest to newest");
-        std::sort(sorted_neighbours, sorted_neighbours + neighbours_count, [](const NeighbourInfo* a, const NeighbourInfo* b) {
-          return a->heard_timestamp < b->heard_timestamp; // asc
+        std::sort(sorted_neighbours, sorted_neighbours + neighbours_count, [now](const NeighbourInfo* a, const NeighbourInfo* b) {
+          return now - a->heard_timestamp > now - b->heard_timestamp;
         });
       } else if (order_by == 2) {
         // sort by strongest to weakest
@@ -400,37 +391,25 @@ int MyMesh::handleRequest(const mesh::Packet& request, ClientInfo *sender, uint3
       }
 #endif
 
-      // build results buffer
-      int results_count = 0;
-      int results_offset = 0;
-      uint8_t results_buffer[130];
-      for(int index = 0; index < count && index + offset < neighbours_count; index++){
-
-        // stop if we can't fit another entry in results
-        int entry_size = pubkey_prefix_length + 4 + 1;
-        if(results_offset + entry_size > sizeof(results_buffer)){
-          MESH_DEBUG_PRINTLN("REQ_TYPE_GET_NEIGHBOURS no more entries can fit in results buffer");
-          break;
-        }
-
+      uint16_t results_count = 0;
+      memcpy(&reply_data[reply_offset], &neighbours_count, 2);
+      reply_offset += 4;  // total and returned counts
 #if MAX_NEIGHBOURS
-        // add next neighbour to results
-        auto neighbour = sorted_neighbours[index + offset];
-        uint32_t heard_seconds_ago = getRTCClock()->getCurrentTime() - neighbour->heard_timestamp;
-        memcpy(&results_buffer[results_offset], neighbour->id.pub_key, pubkey_prefix_length); results_offset += pubkey_prefix_length;
-        memcpy(&results_buffer[results_offset], &heard_seconds_ago, 4); results_offset += 4;
-        memcpy(&results_buffer[results_offset], &neighbour->snr, 1); results_offset += 1;
-        results_count++;
-#endif
-
+      const int capacity = std::min<int>(reply_offset + 130, ClientACL::replyCapacity(request));
+      const int entry_size = pubkey_prefix_length + 5;
+      for (int index = offset; index < neighbours_count && results_count < count; ++index) {
+        if (reply_offset + entry_size > capacity) break;
+        const auto* neighbour = sorted_neighbours[index];
+        const uint32_t age = now - neighbour->heard_timestamp;
+        memcpy(&reply_data[reply_offset], neighbour->id.pub_key, pubkey_prefix_length);
+        reply_offset += pubkey_prefix_length;
+        memcpy(&reply_data[reply_offset], &age, 4);
+        reply_offset += 4;
+        reply_data[reply_offset++] = neighbour->snr;
+        ++results_count;
       }
-
-      // build reply
-      MESH_DEBUG_PRINTLN("REQ_TYPE_GET_NEIGHBOURS neighbours_count=%d results_count=%d", neighbours_count, results_count);
-      memcpy(&reply_data[reply_offset], &neighbours_count, 2); reply_offset += 2;
-      memcpy(&reply_data[reply_offset], &results_count, 2); reply_offset += 2;
-      memcpy(&reply_data[reply_offset], &results_buffer, results_offset); reply_offset += results_offset;
-
+#endif
+      memcpy(&reply_data[6], &results_count, 2);
       return reply_offset;
     }
   } else if (payload[0] == REQ_TYPE_GET_OWNER_INFO) {
@@ -1025,6 +1004,11 @@ void MyMesh::begin(FILESYSTEM *fs) {
 #endif
   // load persisted prefs
   const bool restoreTx = _cli.loadPrefs(_fs, radio_driver);
+#ifndef OBSERVER_ONLY
+  if (!identity_backup::loadAdmin(_fs, _prefs.password, _prefs.meshLogin)) {
+    file_snapshot::storageError();
+  }
+#endif
   mesh::Mesh::begin();
   acl.load(_fs, self_id);
 
@@ -1172,6 +1156,7 @@ void MyMesh::formatNeighborsReply(char *reply) {
 #if MAX_NEIGHBOURS
   // create copy of neighbours list, skipping empty entries so we can sort it separately from main list
   int16_t neighbours_count = 0;
+  const uint32_t now = neighbourTime();
   NeighbourInfo* sorted_neighbours[MAX_NEIGHBOURS];
   for (int i = 0; i < MAX_NEIGHBOURS; i++) {
     auto neighbour = &neighbours[i];
@@ -1182,8 +1167,8 @@ void MyMesh::formatNeighborsReply(char *reply) {
   }
 
   // sort neighbours newest to oldest
-  std::sort(sorted_neighbours, sorted_neighbours + neighbours_count, [](const NeighbourInfo* a, const NeighbourInfo* b) {
-    return a->heard_timestamp > b->heard_timestamp; // desc
+  std::sort(sorted_neighbours, sorted_neighbours + neighbours_count, [now](const NeighbourInfo* a, const NeighbourInfo* b) {
+    return now - a->heard_timestamp < now - b->heard_timestamp;
   });
 
   for (int i = 0; i < neighbours_count && dp - reply < 134; i++) {
@@ -1197,8 +1182,8 @@ void MyMesh::formatNeighborsReply(char *reply) {
     mesh::Utils::toHex(hex, neighbour->id.pub_key, 4);
 
     // add next neighbour
-    uint32_t secs_ago = getRTCClock()->getCurrentTime() - neighbour->heard_timestamp;
-    sprintf(dp, "%s:%d:%d", hex, secs_ago, neighbour->snr);
+    uint32_t secs_ago = now - neighbour->heard_timestamp;
+    sprintf(dp, "%s:%lu:%d", hex, static_cast<unsigned long>(secs_ago), neighbour->snr);
     while (*dp)
       dp++; // find end of string
   }
@@ -1254,8 +1239,12 @@ void MyMesh::clearStats() {
   ((SimpleMeshTables *)getTables())->resetStats();
 }
 
-void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply, bool usbConsole) {
+void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply, bool usbConsole, uint32_t session) {
   if (region_load_active) {
+    if (region_load_session != session) {
+      strcpy(reply, "Err - region import busy");
+      return;
+    }
     if (StrHelper::isBlank(command)) {
       region_load_active = false;
       if (!load_stack[0]) {
@@ -1300,6 +1289,30 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
       !strncmp(command, "advert", 6) || !strncmp(command, "discover.neighbors", 18) ||
       !strncmp(command, "set repeat", 10) || !strncmp(command, "log start", 9)) {
     strcpy(reply, "Unavailable in receive-only observer mode");
+    return;
+  }
+#endif
+
+#ifndef OBSERVER_ONLY
+  if (!strncmp(command, "password ", 9)) {
+    identity_backup::setPassword(usbConsole, command + 9, _prefs.password, reply, _fs, true,
+        _prefs.meshLogin, _prefs.ethernet_password, _prefs.guest_password, _prefs.ro_password);
+    return;
+  }
+  if (!strncmp(command, "identity ", 9)) {
+    if (identity_backup::command(command, reply, usbConsole, _prefs.password, self_id, _fs, radio_driver,
+        [&](const mesh::LocalIdentity& replacement) {
+#ifdef NRF52_PLATFORM
+          IdentityStore store(*_fs, "");
+#else
+          IdentityStore store(*_fs, "/identity");
+#endif
+          return savePendingACL() && store.save("_main", replacement, &self_id);
+        })) {
+      Serial.println(reply);
+      delay(20);
+      board.reboot();
+    }
     return;
   }
 #endif
@@ -1356,6 +1369,7 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     }
   } else{
     _cli.handleCommand(sender_timestamp, command, reply, usbConsole);  // common CLI commands
+    if (region_load_active) region_load_session = session;
   }
 }
 
@@ -1375,7 +1389,6 @@ void MyMesh::loop() {
     if (pkt) sendFloodScoped(default_scope, pkt, delay_millis, _prefs.path_hash_mode + 1);
 
     updateFloodAdvertTimer(); // schedule next flood advert
-    updateAdvertTimer();      // also schedule local advert (so they don't overlap)
   } else if (_radio->txAllowed() && _prefs.advert_interval && millisHasNowPassed(next_local_advert)) {
     mesh::Packet *pkt = createSelfAdvert();
     if (pkt) sendZeroHop(pkt);

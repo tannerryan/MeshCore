@@ -46,6 +46,7 @@ struct ContactInfo {
     return true;
   }
 
+  /// Return whether this slot contains the all-zero identity key.
   bool isEmptySlot() const { return isEmptyKey(id.pub_key); }
 
 private:

@@ -214,7 +214,7 @@ TEST_F(KissHwControlTest, AcceptsWireCommand04WithoutDelayingCompletion) {
   EXPECT_EQ(serial.takeHardwareFrames(), (std::vector<std::vector<uint8_t>>{{HW_RESP_TX_DONE, 1}}));
 }
 
-/// Verify every M1 integer bandwidth applies its canonical radio value.
+/// Check exact frequency limits and each supported wire bandwidth.
 TEST_F(KissHwControlTest, SetRadioAcceptsEverySupportedBandwidth) {
   static float appliedWidth;
   static unsigned applies;
@@ -224,6 +224,7 @@ TEST_F(KissHwControlTest, SetRadioAcceptsEverySupportedBandwidth) {
   modem.setRadioCallback([](float, float width, uint8_t, uint8_t) {
     appliedWidth = width;
     ++applies;
+    return true;
   });
   /// Pair each wire bandwidth in hertz with its driver value in kilohertz.
   const struct { uint32_t hz; float khz; } widths[] = {
@@ -231,19 +232,25 @@ TEST_F(KissHwControlTest, SetRadioAcceptsEverySupportedBandwidth) {
     {31250, 31.25f}, {41700, 41.7f}, {62500, 62.5f},
     {125000, 125.0f}, {250000, 250.0f}, {500000, 500.0f}
   };
-  for (const auto& width : widths) {
+  auto setRadio = [&](uint32_t frequency, uint32_t bandwidth) {
     std::vector<uint8_t> command{HW_CMD_SET_RADIO};
-    const uint32_t frequency = 450125000;
-    for (uint32_t value : {frequency, width.hz}) {
+    for (uint32_t value : {frequency, bandwidth}) {
       for (int i = 0; i < 4; ++i) command.push_back(uint8_t(value >> (8 * i)));
     }
     command.push_back(8);
     command.push_back(5);
+    return hw1(command);
+  };
+  for (const auto& width : widths) {
     SCOPED_TRACE(width.hz);
-    EXPECT_EQ(hw1(command), (std::vector<uint8_t>{HW_RESP_OK}));
+    EXPECT_EQ(setRadio(450125000, width.hz), (std::vector<uint8_t>{HW_RESP_OK}));
     EXPECT_EQ(appliedWidth, width.khz);
   }
-  EXPECT_EQ(applies, 10U);
+  for (uint32_t hz : {150000000U, 960000000U})
+    EXPECT_EQ(setRadio(hz, 125000), (std::vector<uint8_t>{HW_RESP_OK}));
+  for (uint32_t hz : {149999999U, 960000001U})
+    EXPECT_EQ(setRadio(hz, 125000), (std::vector<uint8_t>{HW_RESP_ERROR, HW_ERR_INVALID_PARAM}));
+  EXPECT_EQ(applies, 12U);
 }
 
 /// Verify kiss hw control capabilities on bare board are AGC only.
@@ -537,7 +544,7 @@ TEST_F(KissHwControlTest, PermissionRepliesUnderBackpressure) {
     saved = driver->permitted = enable;
     return 0;
   }, false);
-  modem.setTxPowerCallback([](uint8_t) {});
+  modem.setTxPowerCallback([](uint8_t power) { return power != 6; });
   const Bytes confirm{HW_CMD_LORA_TX, 'c','o','n','f','i','r','m'};
   const Bytes off{HW_CMD_LORA_TX, 'o','f','f'};
   auto congest = [&]() {
@@ -573,14 +580,28 @@ TEST_F(KissHwControlTest, PermissionRepliesUnderBackpressure) {
     const Bytes result = fail ? Bytes{HW_RESP_ERROR, HW_ERR_STORAGE} : Bytes{HW_RESP(HW_CMD_LORA_TX), 0};
     EXPECT_EQ(drain(), (std::vector<Bytes>{{HW_RESP_RX_META, 0, 0}, result}));
   }
+  const int before = writes;
   congest();
   EXPECT_TRUE(hw({HW_CMD_SET_TX_POWER, 5}).empty());
+  EXPECT_EQ(writes, before);
   EXPECT_FALSE(radio.permitted);
   EXPECT_TRUE(saved);
-  EXPECT_EQ(drain(), (std::vector<Bytes>{{HW_RESP_RX_META, 0, 0}, {HW_RESP_ERROR, HW_ERR_STORAGE}}));
+  EXPECT_EQ(drain(), (std::vector<Bytes>{{HW_RESP_RX_META, 0, 0}, {HW_RESP_ERROR, HW_ERR_TX_BUSY}}));
+  EXPECT_EQ(hw1({HW_CMD_SET_TX_POWER, 5}), (Bytes{HW_RESP_ERROR, HW_ERR_STORAGE}));
   EXPECT_EQ(hw1({HW_CMD_GET_TX_POWER}), (Bytes{HW_RESP(HW_CMD_GET_TX_POWER), 4}));
   refuse = false;
   EXPECT_EQ(hw1({HW_CMD_SET_TX_POWER, 5}), Bytes{HW_RESP_OK});
+  EXPECT_EQ(hw1({HW_CMD_SET_TX_POWER, 6}), (Bytes{HW_RESP_ERROR, HW_ERR_INVALID_PARAM}));
+  EXPECT_EQ(hw1({HW_CMD_GET_TX_POWER}), (Bytes{HW_RESP(HW_CMD_GET_TX_POWER), 5}));
   EXPECT_FALSE(saved || radio.permitted);
   EXPECT_EQ(radio.starts, 0);
+
+  for (const auto& command : {Bytes{HW_CMD_SET_AGC_RESET_INTERVAL, 4, 0},
+                              Bytes{HW_CMD_SET_SIGNAL_REPORT, 0}}) {
+    congest();
+    EXPECT_TRUE(hw(command).empty());
+    EXPECT_EQ(drain(), (std::vector<Bytes>{{HW_RESP_RX_META, 0, 0}, {HW_RESP_ERROR, HW_ERR_TX_BUSY}}));
+  }
+  EXPECT_EQ(hw1({HW_CMD_GET_SIGNAL_REPORT}), (Bytes{HW_RESP(HW_CMD_GET_SIGNAL_REPORT), 1}));
+  EXPECT_EQ(hw1({HW_CMD_GET_AGC_RESET_INTERVAL}), (Bytes{HW_RESP(HW_CMD_GET_AGC_RESET_INTERVAL), 32, 0}));
 }

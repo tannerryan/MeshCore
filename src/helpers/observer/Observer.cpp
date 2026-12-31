@@ -93,6 +93,7 @@ struct Broker {
   SemaphoreHandle_t wake = nullptr;
   std::atomic<uint32_t> revision{0};
   std::atomic<uint32_t> captureRevision{0};
+  std::atomic<uint32_t> retiredCaptureRevision{0};
   std::atomic<Connection> connection{Idle};
   std::atomic<uint32_t> attempts{0};
   std::atomic<uint32_t> failures{0};
@@ -517,7 +518,7 @@ bool makeTopic(const BrokerSettings& settings, const BrokerEndpoint& endpoint,
   return true;
 }
 
-/// Use a per-slot origin override or the boot-time device name.
+/// Use the shared origin override or the boot-time device name.
 const char* originFor(const BrokerSettings& settings) {
   return settings.origin[0] ? settings.origin : origin;
 }
@@ -657,7 +658,7 @@ bool publish(esp_mqtt_client_handle_t client, const char* topic,
   return esp_mqtt_client_enqueue(client, topic, json, length, qos, retain, true) >= 0;
 }
 
-/// Expire an old capture and enqueue selected packet and raw reports.
+/// Discard expired captures and enqueue the selected reports for fresh ones.
 void publishCapture(Broker& broker, esp_mqtt_client_handle_t client, const Capture& event,
                     const BrokerSettings& settings, const BrokerEndpoint& endpoint) {
   const uint64_t age = static_cast<uint64_t>(esp_timer_get_time() / 1000) - event.receivedAt;
@@ -672,19 +673,21 @@ void publishCapture(Broker& broker, esp_mqtt_client_handle_t client, const Captu
   bool published = false;
   if (!settings.options.packetsDisabled && makeTopic(settings, endpoint, "packets", topic)) {
     const int length = packetJson(event, originFor(settings), deviceKey, timestamp, false, json, sizeof(json));
-    published = publish(client, topic, json, length, 0, false);
+    published = settings.captureRevision == broker.captureRevision.load() &&
+                publish(client, topic, json, length, 0, false);
     if (!published) ++broker.dropped;
   }
   if (settings.config.raw && !endpoint.meshRank && makeTopic(settings, endpoint, "raw", topic)) {
     const int rawLength = packetJson(event, originFor(settings), deviceKey, timestamp, true, json, sizeof(json));
-    if (publish(client, topic, json, rawLength, 0, false)) published = true;
+    if (settings.captureRevision == broker.captureRevision.load() &&
+        publish(client, topic, json, rawLength, 0, false)) published = true;
     else ++broker.dropped;
   }
   if (published) ++broker.published;
 }
 
-/// Serialize a passive neighbor snapshot without growing the steady worker stack.
-bool publishNeighbors(esp_mqtt_client_handle_t client, const BrokerSettings& settings,
+/// Recheck the policy after formatting. The worker retires the outbox if enqueue overlaps opt-out.
+bool publishNeighbors(Broker& broker, esp_mqtt_client_handle_t client, const BrokerSettings& settings,
                       const BrokerEndpoint& endpoint, uint64_t now, bool& replaceRetained) {
   NeighborSnapshot snapshot;
   portENTER_CRITICAL(&neighborLock);
@@ -700,7 +703,8 @@ bool publishNeighbors(esp_mqtt_client_handle_t client, const BrokerSettings& set
   auto* json = new (std::nothrow) char[Capacity];
   if (!json) return false;
   const int length = neighborsJson(snapshot, originFor(settings), deviceKey, wallClockMs(), now, json, Capacity);
-  const bool queued = publish(client, topic, json, length, 0, endpoint.retain);
+  const bool queued = settings.captureRevision == broker.captureRevision.load() &&
+                      publish(client, topic, json, length, 0, endpoint.retain);
   if (queued) replaceRetained = snapshot.count != 0;
   delete[] json;
   return queued;
@@ -732,11 +736,12 @@ void runBroker(void* arg) {
   for (;;) {
     const uint32_t now = millis();
     const uint32_t revision = broker.revision.load();
-    bool reconnect = false;
+    bool reconnect = settings.captureRevision != broker.retiredCaptureRevision.load();
     if (revision != configuration) {
       BrokerSettings updated;
       getBrokerSettings(index, updated);
-      reconnect = memcmp(&updated.config, &settings.config, offsetof(BrokerConfig, filter)) ||
+      reconnect = reconnect || updated.captureRevision != settings.captureRevision ||
+                  memcmp(&updated.config, &settings.config, offsetof(BrokerConfig, filter)) ||
                   updated.statusDisabled != settings.statusDisabled ||  // Will is set at CONNECT.
                   strcmp(updated.options.topic, settings.options.topic) ||
                   strcmp(updated.owner, settings.owner) || strcmp(updated.email, settings.email) ||
@@ -781,6 +786,8 @@ void runBroker(void* arg) {
         delayMs = 2500;
       }
     }
+    // Old ESP-MQTT outbox data is gone only after the worker destroys the client.
+    if (!client) broker.retiredCaptureRevision.store(settings.captureRevision);
     if (establish && (state != Connecting || !client)) {
       handshake.clear();
       establish = false;
@@ -829,10 +836,13 @@ void runBroker(void* arg) {
       wait = pdMS_TO_TICKS(ConnectTimeoutMs - (now - startedAt));
     } else if (client && state == Connected) {
       delayMs = 2500;
-      if (!settings.statusDisabled && (statusDue || reached(now, nextStatus))) {
+      const bool sendStatus = !settings.statusDisabled && (statusDue || reached(now, nextStatus));
+      bool snapshotReady = false;
+      if (sendStatus) {
         char topic[TopicSize];
         char json[StatusJsonSize];
         const int length = makeStatus(broker, settings, true, json, sizeof(json));
+        snapshotReady = length > 0;
         const bool queued = configuration == broker.revision.load() && makeTopic(settings, target, "status", topic) &&
                             publish(client, topic, json, length, 1, target.retain);
         const uint32_t interval = settings.statusMinutes ? settings.statusMinutes * 60000U : StatusIntervalMs;
@@ -845,15 +855,18 @@ void runBroker(void* arg) {
         const uint32_t request = neighborRequest.load();
         if (monotonicNow >= nextNeighbors || request != snapshotRequest) {
           const bool queued = neighborQueue.load() &&
-                              (!settings.statusDisabled || requestSnapshot(broker)) &&
+                              (sendStatus ? snapshotReady : requestSnapshot(broker)) &&
                               configuration == broker.revision.load() &&
-                              publishNeighbors(client, settings, target, esp_timer_get_time() / 1000, replaceRetainedNeighbors);
+                              publishNeighbors(broker, client, settings, target, esp_timer_get_time() / 1000,
+                                               replaceRetainedNeighbors);
           const uint64_t interval = (settings.neighborHours ? settings.neighborHours : 24) * 3600000ULL;
           nextNeighbors = monotonicNow + (queued ? interval : 60000);
           snapshotRequest = request;
         }
       }
 
+      // Leave allowed captures queued for the replacement client.
+      if (settings.captureRevision != broker.captureRevision.load()) continue;
       Capture event;
       portENTER_CRITICAL(&captureQueueLock);
       const bool captured = xQueueReceive(broker.queue, &event, 0) == pdTRUE;
@@ -1089,6 +1102,14 @@ static void printBroker(size_t index) {
                 task ? uxTaskGetStackHighWaterMark(task) : 0);
 }
 
+/// Keep changes pending until affected workers retire their old outboxes.
+static bool capturePolicyPending() {
+  for (const auto& broker : brokers) {
+    if (broker.task && broker.retiredCaptureRevision.load() != broker.captureRevision.load()) return true;
+  }
+  return false;
+}
+
 bool handleCommand(const char* command) {
   if (strcmp(command, "get mqtt.presets") == 0) {
     printPresets();
@@ -1110,6 +1131,7 @@ bool handleCommand(const char* command) {
                   ESP.getFreeHeap(), ESP.getMinFreeHeap(),
                   static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
                   runtime.statusDisabled ? "off" : "on", settings ? " unsaved" : "");
+    if (capturePolicyPending()) Serial.println("Capture policy applying. Old outbox retirement pending.");
     if (allocationDelay) {
       Serial.printf("allocation=retrying link_worker=%s neighbors=%s\n", networkTask ? "ready" : "unavailable",
                     !captureNeighbors ? "off" : (neighborQueue.load() ? "ready" : "unavailable"));
@@ -1149,7 +1171,7 @@ bool handleCommand(const char* command) {
     if (!settings) Serial.println("No pending observer settings");
     else if (!save(*settings)) Serial.println("Save failed. Check the selected brokers and regional settings.");
     else {
-      bool changed[BrokerCount], discard[BrokerCount];
+      bool changed[BrokerCount], retire[BrokerCount];
       const bool commonChanged = settings->options.neighbors != runtime.options.neighbors ||
                                  settings->options.neighborHours != runtime.options.neighborHours ||
                                  settings->statusDisabled != runtime.statusDisabled ||
@@ -1158,10 +1180,15 @@ bool handleCommand(const char* command) {
                                strcmp(settings->wifiPassword, runtime.wifiPassword) || strcmp(settings->ntp, runtime.ntp);
       for (size_t i = 0; i < BrokerCount; ++i) {
         // Capture and configuration run on the mesh task. A worker may be draining in parallel.
-        discard[i] = invalidatesCaptures(runtime, *settings, i);
-        changed[i] = discard[i] || commonChanged ||
+        const bool discard = invalidatesCaptures(runtime, *settings, i);
+        // An enqueue already in progress can finish after this save. Acknowledge
+        // opt-out only after the worker has destroyed that slot's old outbox.
+        retire[i] = discard ||
+            (wantsNeighbors(runtime.brokers[i], runtime.options.neighbors, runtime.options.slots[i].neighbors) &&
+             !wantsNeighbors(settings->brokers[i], settings->options.neighbors, settings->options.slots[i].neighbors));
+        changed[i] = discard || commonChanged ||
                      settings->options.slots[i].neighbors != runtime.options.slots[i].neighbors;
-        if (discard[i] && brokers[i].queue) {
+        if (discard && brokers[i].queue) {
           Capture pending;
           while (xQueueReceive(brokers[i].queue, &pending, 0) == pdTRUE) ++brokers[i].dropped;
         }
@@ -1169,7 +1196,7 @@ bool handleCommand(const char* command) {
       portENTER_CRITICAL(&settingsLock);
       runtime = *settings;
       for (size_t i = 0; i < BrokerCount; ++i) {
-        if (discard[i]) ++brokers[i].captureRevision;
+        if (retire[i]) ++brokers[i].captureRevision;
         if (changed[i]) ++brokers[i].revision;
       }
       if (linkChanged) ++linkRevision;
@@ -1179,7 +1206,8 @@ bool handleCommand(const char* command) {
       settings = nullptr;
       startConfiguredBrokers();
       wakeBrokers();
-      Serial.println(allocationDelay ? "Saved. Retrying unavailable observer resources." : "Saved and applied");
+      if (capturePolicyPending()) Serial.println("Saved. Capture policy applying. Check get mqtt.status.");
+      else Serial.println(allocationDelay ? "Saved. Retrying unavailable observer resources." : "Saved and applied");
     }
     return true;
   }

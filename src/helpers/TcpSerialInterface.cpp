@@ -4,6 +4,7 @@
 void TcpSerialInterface::resetSession() {
   ++generation;
   head = count = sent = 0;
+  roomFrameDistance = -1;
   frameLength = receivedLength = 0;
   state = ReceiveState::Marker;
 }
@@ -27,6 +28,18 @@ size_t TcpSerialInterface::writeFrame(const uint8_t src[], size_t len) {
   return len;
 }
 
+RoomFrameWrite TcpSerialInterface::writeRoomFrame(const uint8_t src[], size_t len) {
+  if (roomFrameDistance > 0 || !len || writeFrame(src, len) != len) return RoomFrameWrite::Refused;
+  roomFrameDistance = count;
+  roomFrameGeneration = generation;
+  return RoomFrameWrite::Pending;
+}
+
+bool TcpSerialInterface::roomFrameWritten() const {
+  return roomFrameDistance == 0 && enabled && isConnected() &&
+         roomFrameGeneration == generation;
+}
+
 size_t TcpSerialInterface::checkRecvFrame(uint8_t dest[]) {
   if (!enabled || !isConnected()) return 0;
 
@@ -43,6 +56,7 @@ size_t TcpSerialInterface::checkRecvFrame(uint8_t dest[]) {
       head = (head + 1) % QueueSize;
       --count;
       sent = 0;
+      if (roomFrameDistance > 0) --roomFrameDistance;
     }
     // Keep space for a command response when the peer is applying backpressure.
     if (isWriteBusy()) return 0;

@@ -145,15 +145,15 @@ void UITask::onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t t
   vibration.trigger();   // vibrate even while the app is connected (honors quiet + cooldown)
 #endif
 
-  uint8_t path_len = pkt->isRouteFlood() ? pkt->path_len : 0xFF;
-  if (path_len == 0xFF) {
-    snprintf(_origin, sizeof(_origin), "(F) %s", from.name);
-  } else {
-    snprintf(_origin, sizeof(_origin), "(%d) %s", (uint32_t) path_len, from.name);
-  }
-  StrHelper::strncpy(_msg, text, sizeof(_msg));
-
   if (_display != NULL) {
+    uint8_t path_len = pkt->isRouteFlood() ? pkt->path_len : 0xFF;
+    if (path_len == 0xFF) {
+      snprintf(_origin, sizeof(_origin), "(F) %s", from.name);
+    } else {
+      snprintf(_origin, sizeof(_origin), "(%d) %s", (uint32_t) path_len, from.name);
+    }
+    StrHelper::strncpy(_msg, text, sizeof(_msg));
+
     if (!_display->isOn() && !hasConnection()) {
       _display->turnOn();
       _next_refresh = millis();
@@ -173,15 +173,15 @@ void UITask::onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_det
   vibration.trigger();   // vibrate even while the app is connected (honors quiet + cooldown)
 #endif
 
-  uint8_t path_len = pkt->isRouteFlood() ? pkt->path_len : 0xFF;
-  if (path_len == 0xFF) {
-    snprintf(_origin, sizeof(_origin), "(F) %s", channel_details.name);
-  } else {
-    snprintf(_origin, sizeof(_origin), "(%d) %s", (uint32_t) path_len, channel_details.name);
-  }
-  StrHelper::strncpy(_msg, text, sizeof(_msg));
-
   if (_display != NULL) {
+    uint8_t path_len = pkt->isRouteFlood() ? pkt->path_len : 0xFF;
+    if (path_len == 0xFF) {
+      snprintf(_origin, sizeof(_origin), "(F) %s", channel_details.name);
+    } else {
+      snprintf(_origin, sizeof(_origin), "(%d) %s", (uint32_t) path_len, channel_details.name);
+    }
+    StrHelper::strncpy(_msg, text, sizeof(_msg));
+
     if (!_display->isOn() && !hasConnection()) {
       _display->turnOn();
       _next_refresh = millis();

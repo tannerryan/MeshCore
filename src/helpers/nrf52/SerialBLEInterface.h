@@ -23,6 +23,7 @@ class SerialBLEInterface : public BaseSerialInterface {
     uint16_t handle = BLE_CONN_HANDLE_INVALID;
     bool enabled = false;
     bool secured = false;
+    bool disconnecting = false;
 
     /// Require both an enabled interface and the session security flag.
     bool connected() const { return enabled && secured; }
@@ -44,9 +45,11 @@ class SerialBLEInterface : public BaseSerialInterface {
   Frame send_queue[SEND_QUEUE_SIZE];
   uint8_t send_queue_head = 0;
   uint8_t send_queue_len = 0;
+  int8_t roomFramesPending = -1;
   uint32_t send_generation = 0;
   unsigned long _last_health_check = 0;
   unsigned long _last_retry_attempt = 0;
+  uint8_t sendRetries = 0;
 
   /// Copy the current session inside a critical section.
   Session getSession() const;
@@ -54,7 +57,7 @@ class SerialBLEInterface : public BaseSerialInterface {
   void resetReceiveQueue();
   /// Clear pending output and retry timing for the supplied session generation.
   void resetSendQueue(uint32_t generation);
-  /// Try the oldest frame, retrying zero-byte writes and dropping partial writes.
+  /// Retry a whole frame after zero progress or disconnect the failed session.
   void sendQueuedFrame(const Session& current);
   /// Check whether the SoftDevice reports an address for advertising handle zero.
   bool isAdvertising() const;
@@ -89,6 +92,10 @@ public:
   bool isWriteBusy() const override;
   /// Queue a frame for the last polled connection and return its length, or zero if rejected.
   size_t writeFrame(const uint8_t src[], size_t len) override;
+  /// Track a queued room reply until the complete frame reaches Bluefruit.
+  RoomFrameWrite writeRoomFrame(const uint8_t src[], size_t len) override;
+  /// Report completion only for the currently connected generation.
+  bool roomFrameWritten() const override;
   /// Poll output and input and maintain advertising when idle. Returns bytes received or zero.
   size_t checkRecvFrame(uint8_t dest[]) override;
 };

@@ -28,15 +28,16 @@ AutoDiscoverRTCClock rtc_clock(fallback_clock);
 
 #if ENV_INCLUDE_GPS
   #include <helpers/sensors/RakLocationProvider.h>
-  RakI2cGpsDriver gps_driver;
   #ifdef GPS_RAIL_POWER_CONTROL
   #ifdef ETHERNET_ENABLED
     #error "GPS_RAIL_POWER_CONTROL would cut the RAK13800's power, which also comes from WB_IO2"
   #endif
   // WB_IO2 switches the 3V3_S rail shared by the serial GPS and other modules.
   RefCountedDigitalPin gps_rail(WB_IO2);
+  RakI2cGpsDriver gps_driver(Wire, &gps_rail);
   RakLocationProvider location(gps_driver, &rtc_clock, Serial1, &gps_rail);
   #else
+  RakI2cGpsDriver gps_driver;
   RakLocationProvider location(gps_driver, &rtc_clock);
   #endif
   EnvironmentSensorManager sensors(location);

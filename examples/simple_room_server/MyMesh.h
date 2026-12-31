@@ -72,6 +72,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   unsigned long next_local_advert, next_flood_advert;
   bool _logging;
   bool region_load_active;
+  uint32_t region_load_session = 0;
   NodePrefs _prefs;
   TransportKeyStore key_store;
   RegionMap region_map, temp_map;
@@ -86,6 +87,12 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   int next_post_idx;
   /// Bound a startup cursor or resume from a post in the current queue.
   void reconcileSync(ClientInfo* client, uint32_t since);
+  /// Release queued work and forget acknowledgments for an obsolete push.
+  void cancelPush(ClientInfo& client);
+  /// Cancel a push before the ACL removes or reuses its entry.
+  static void cancelClientPush(ClientInfo& client, void* context);
+  /// Reopen a paused client's retry budget after renewed contact.
+  void resumePush(ClientInfo& client);
   PostInfo posts[MAX_UNSYNCED_POSTS];   // cyclic queue
   CayenneLPP telemetry;
   RegionEntry* load_stack[8];
@@ -106,6 +113,8 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint8_t getUnsyncedCount(ClientInfo* client);
   /// Consume a matching push ACK and advance that client cursor.
   bool processAck(ClientInfo& client, uint32_t ack);
+  /// Match a completed attempt for the current post and route.
+  static bool matchesPushAck(const ClientInfo& client, uint32_t ack, bool authenticated);
   /// Allocate an advertisement packet for this room identity.
   mesh::Packet* createSelfAdvert();
   /// Write a supported client request response into reply_data.
@@ -204,6 +213,7 @@ public:
   bool savePrefs() override {
     return _cli.savePrefs(_fs);
   }
+  bool savePendingACL() override { return !dirty_contacts_expiry || acl.save(_fs, saveFilter); }
 
   /// Schedule a flood using the supplied scope and path width.
   void sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint32_t delay_millis, uint8_t path_hash_size);
@@ -248,7 +258,13 @@ public:
   /// Start a temporary region-map import.
   void startRegionsLoad() override;
   /// Reject the pending map at the final blank line if the console dropped a line.
-  void invalidateRegionsLoad() { if (region_load_active) load_stack[0] = nullptr; }
+  void invalidateRegionsLoad(uint32_t session = 0) {
+    if (region_load_active && session == region_load_session) load_stack[0] = nullptr;
+  }
+  /// Discard a partial Ethernet import when its console closes.
+  void checkRegionsSession(uint32_t session) {
+    if (region_load_session && session != region_load_session) region_load_active = false;
+  }
   /// Refresh the default flood transport scope.
   void onDefaultRegionChanged(const RegionEntry* r) override;
 
@@ -261,7 +277,7 @@ public:
   /// Reset radio, mesh and routing statistics.
   void clearStats() override;
   /// Handle a room console command and write its reply.
-  void handleCommand(uint32_t sender_timestamp, char* command, char* reply, bool usbConsole = false);
+  void handleCommand(uint32_t sender_timestamp, char* command, char* reply, bool usbConsole = false, uint32_t session = 0);
   /// Service routing, MQTT observer, posts, ACKs and scheduled work.
   void loop();
 };

@@ -9,7 +9,41 @@
 
 namespace {
 
-/// Verify companion transport USB resumes partial frames before accepting the next command.
+TEST(CompanionTransport, FinalUsbReplyDrainsOnceOrTimesOutWithoutReadingAnotherCommand) {
+  struct Port : Stream {
+    std::deque<uint8_t> input{'<', 1, 0, 66, '<', 1, 0, 66};
+    std::vector<uint8_t> output;
+    bool stalled = false;
+    unsigned calls = 0;
+    int available() override { return input.size(); }
+    int read() override { auto b = input.front(); input.pop_front(); return b; }
+    size_t write(const uint8_t* bytes, size_t) override {
+      if (++calls == 1 || (stalled && calls > 2)) return 0;
+      output.push_back(bytes[0]);
+      return 1;
+    }
+  };
+  for (bool stalled : {false, true}) {
+    Port port;
+    port.stalled = stalled;
+    ArduinoSerialInterface usb;
+    usb.begin(port);
+    MultiSerialInterface serial;
+    ASSERT_TRUE(serial.addInterface(InterfaceType::USB, &usb));
+    serial.enable();
+    uint8_t frame[MAX_FRAME_SIZE];
+    ASSERT_EQ(serial.checkRecvFrame(frame), 1U);
+    const uint8_t reply[] = {29, 'O', 'K'};
+    const auto start = millis();
+    EXPECT_EQ(serial.writeFinalUsbFrame(reply, sizeof(reply)), !stalled);
+    EXPECT_LE(millis() - start, 250U);
+    EXPECT_EQ(port.input.size(), 4U);
+    std::vector<uint8_t> expected{'>', 3, 0, 29, 'O', 'K'};
+    if (stalled) expected.resize(1);
+    EXPECT_EQ(port.output, expected);
+  }
+}
+
 TEST(CompanionTransport, UsbResumesPartialFramesBeforeAcceptingTheNextCommand) {
   /// Synthetic port used by the companion transport test.
   struct Port : Stream {
@@ -60,7 +94,6 @@ TEST(CompanionTransport, UsbResumesPartialFramesBeforeAcceptingTheNextCommand) {
   }
 }
 
-/// Verify companion transport USB drains oversized frame across polls.
 TEST(CompanionTransport, UsbDrainsOversizedFrameAcrossPolls) {
   /// Synthetic port used by the companion transport test.
   struct Port : Stream {
@@ -138,7 +171,6 @@ public:
   }
 };
 
-/// Verify companion transport maintains framing across partial reads and writes.
 TEST(CompanionTransport, MaintainsFramingAcrossPartialReadsAndWrites) {
   TestTransport transport;
   transport.enable();
@@ -163,7 +195,6 @@ TEST(CompanionTransport, MaintainsFramingAcrossPartialReadsAndWrites) {
   EXPECT_EQ(transport.outbound, (std::vector<uint8_t>{'>', 2, 0, 13, 14}));
 }
 
-/// Verify companion transport reconnect does not inherit previous session state.
 TEST(CompanionTransport, ReconnectDoesNotInheritPreviousSessionState) {
   TestTransport transport;
   transport.enable();
@@ -185,7 +216,6 @@ TEST(CompanionTransport, ReconnectDoesNotInheritPreviousSessionState) {
   EXPECT_TRUE(transport.outbound.empty());
 }
 
-/// Verify companion transport retains pending commands while responses have backpressure.
 TEST(CompanionTransport, RetainsPendingCommandsWhileResponsesHaveBackpressure) {
   TestTransport transport;
   transport.enable();
@@ -209,7 +239,87 @@ TEST(CompanionTransport, RetainsPendingCommandsWhileResponsesHaveBackpressure) {
   EXPECT_EQ(transport.outbound, (std::vector<uint8_t>{'>', 1, 0, 13}));
 }
 
-/// Verify companion transport routes replies and pushes to active app only.
+/// Require a complete marked room reply in its original TCP session.
+TEST(CompanionTransport, TcpRoomHandoffWaitsForExactFramedReply) {
+  TestTransport transport;
+  transport.enable();
+  transport.connect();
+  transport.writeSize = 0;
+  const uint8_t other[] = {9};
+  const uint8_t post101[] = {101, 1};
+  const uint8_t post102[] = {102, 2};
+  ASSERT_EQ(transport.writeFrame(other, sizeof(other)), sizeof(other));
+  ASSERT_EQ(transport.writeRoomFrame(post101, sizeof(post101)), RoomFrameWrite::Pending);
+  EXPECT_EQ(transport.writeRoomFrame(post102, sizeof(post102)), RoomFrameWrite::Refused);
+  uint8_t frame[MAX_FRAME_SIZE];
+  EXPECT_EQ(transport.checkRecvFrame(frame), 0U);
+  EXPECT_TRUE(transport.outbound.empty());
+  EXPECT_FALSE(transport.roomFrameWritten());
+
+  transport.writeSize = 4;
+  EXPECT_EQ(transport.checkRecvFrame(frame), 0U);  // unrelated frame completed
+  EXPECT_FALSE(transport.roomFrameWritten());
+  transport.writeSize = 3;
+  EXPECT_EQ(transport.checkRecvFrame(frame), 0U);  // room header only
+  EXPECT_FALSE(transport.roomFrameWritten());
+  transport.writeSize = 2;
+  EXPECT_EQ(transport.checkRecvFrame(frame), 0U);
+  EXPECT_TRUE(transport.roomFrameWritten());
+  EXPECT_EQ(transport.outbound,
+            (std::vector<uint8_t>{'>', 1, 0, 9, '>', 2, 0, 101, 1}));
+
+  transport.writeSize = 0;
+  EXPECT_EQ(transport.writeRoomFrame(post102, sizeof(post102)), RoomFrameWrite::Pending);
+  EXPECT_FALSE(transport.roomFrameWritten());
+  transport.disconnect();
+  transport.connect();
+  EXPECT_FALSE(transport.roomFrameWritten());
+  for (int i = 0; i < 4; ++i) {
+    ASSERT_EQ(transport.writeFrame(other, sizeof(other)), sizeof(other));
+  }
+  EXPECT_EQ(transport.writeRoomFrame(post101, sizeof(post101)), RoomFrameWrite::Refused);
+  EXPECT_FALSE(transport.roomFrameWritten());
+}
+
+/// Require every byte of a USB room reply before reporting local completion.
+TEST(CompanionTransport, UsbRoomHandoffWaitsForFullStreamWrite) {
+  struct Port : Stream {
+    std::vector<uint8_t> output;
+    size_t budget = 0;
+    int available() override { return 0; }
+    int read() override { return -1; }
+    size_t write(const uint8_t* bytes, size_t size) override {
+      const size_t count = std::min(budget, size);
+      output.insert(output.end(), bytes, bytes + count);
+      budget -= count;
+      return count;
+    }
+  } port;
+  ArduinoSerialInterface usb;
+  usb.begin(port);
+  usb.enable();
+  const uint8_t post101[] = {101, 1};
+  const uint8_t post102[] = {102, 2};
+  EXPECT_EQ(usb.writeRoomFrame(post101, sizeof(post101)), RoomFrameWrite::Refused);
+  port.budget = 2;
+  EXPECT_EQ(usb.writeRoomFrame(post101, sizeof(post101)), RoomFrameWrite::Pending);
+  EXPECT_FALSE(usb.roomFrameWritten());
+  EXPECT_EQ(usb.writeRoomFrame(post102, sizeof(post102)), RoomFrameWrite::Refused);
+  uint8_t frame[MAX_FRAME_SIZE];
+  port.budget = 2;
+  EXPECT_EQ(usb.checkRecvFrame(frame), 0U);
+  EXPECT_FALSE(usb.roomFrameWritten());
+  port.budget = 1;
+  EXPECT_EQ(usb.checkRecvFrame(frame), 0U);
+  EXPECT_TRUE(usb.roomFrameWritten());
+  EXPECT_EQ(port.output, (std::vector<uint8_t>{'>', 2, 0, 101, 1}));
+  port.budget = 5;
+  EXPECT_EQ(usb.writeRoomFrame(post102, sizeof(post102)), RoomFrameWrite::HandedOff);
+  EXPECT_TRUE(usb.roomFrameWritten());
+  usb.disable();
+  EXPECT_FALSE(usb.roomFrameWritten());
+}
+
 TEST(CompanionTransport, RoutesRepliesAndPushesToActiveAppOnly) {
   MultiSerialInterface manager;
   TestTransport ethernet, wifi;

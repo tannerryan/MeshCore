@@ -8,7 +8,7 @@ PacketQueue::PacketQueue(int max_entries)
 int PacketQueue::countBefore(uint32_t now) const {
   int n = 0;
   for (int j = 0; j < _num; j++) {
-    if (static_cast<int32_t>(now - _entries[j].scheduled_for) >= 0) n++;
+    if (_entries[j].due(now)) n++;
   }
   return n;
 }
@@ -16,7 +16,7 @@ int PacketQueue::countBefore(uint32_t now) const {
 mesh::Packet* PacketQueue::get(uint32_t now, uint8_t* priority) {
   int best_idx = -1;
   for (int j = 0; j < _num; j++) {
-    if (static_cast<int32_t>(now - _entries[j].scheduled_for) < 0) continue;
+    if (!_entries[j].due(now)) continue;
     if (_entries[j].priority == 0) {
       if (priority) *priority = 0;
       return removeByIdx(j);
@@ -45,7 +45,7 @@ bool PacketQueue::add(mesh::Packet* packet, uint8_t priority, uint32_t scheduled
   if (_num == _size) {
     return false;
   }
-  _entries[_num++] = {packet, scheduled_for, priority, airtime};
+  _entries[_num++] = {packet, scheduled_for, priority, airtime, false};
   return true;
 }
 
@@ -53,6 +53,16 @@ void PacketQueue::retryAirtimeWaits(uint32_t now) {
   for (int i = 0; i < _num; ++i) {
     if (_entries[i].airtime) _entries[i].scheduled_for = now;
   }
+}
+
+mesh::Packet* PacketQueue::removeAirtimeWait(uint32_t now, bool reserveWait) {
+  int candidate = -1;
+  for (int i = _num - 1; i >= 0; --i) {
+    const bool due = _entries[i].due(now);
+    if ((due ? reserveWait : _entries[i].airtime) &&
+        (candidate < 0 || _entries[i].priority > _entries[candidate].priority)) candidate = i;
+  }
+  return removeByIdx(candidate);
 }
 
 StaticPoolPacketManager::StaticPoolPacketManager(int pool_size)
@@ -81,6 +91,7 @@ mesh::Packet* StaticPoolPacketManager::allocNew() {
   _first_free = _free_links[index];
   _free_links[index] = IN_USE;
   --_free_count;
+  _packets[index]._ackSource = 0;
   return &_packets[index];
 }
 
@@ -106,7 +117,9 @@ void StaticPoolPacketManager::queueOutbound(mesh::Packet* packet, uint8_t priori
 }
 
 mesh::Packet* StaticPoolPacketManager::getNextOutbound(uint32_t now, uint8_t* priority) {
-  return send_queue.get(now, priority);
+  auto packet = send_queue.get(now, priority);
+  if (packet) packet->_ackSource = 0;
+  return packet;
 }
 
 int  StaticPoolPacketManager::getOutboundCount(uint32_t now) const {

@@ -42,12 +42,16 @@ class Packet {
   bool decode(const uint8_t src[], size_t len, bool from_radio);
 
 public:
+  /// Check the existing data-block layout before forwarding a known payload.
+  bool hasValidRelayLayout() const;
   static constexpr uint8_t MAX_PATH_HASH_COUNT = 63;
 
   /// Initialize an empty header, path and payload.
   Packet();
 
   uint8_t header;
+  uint8_t _ackSource : 4;  ///< Original type of a queued relay ACK, zero otherwise.
+  uint8_t _ackSlot : 4;    ///< Offset in the sequence of optional and ordinary ACKs.
   uint16_t payload_len, path_len;
   uint16_t transport_codes[2];
   uint8_t path[MAX_PATH_SIZE];

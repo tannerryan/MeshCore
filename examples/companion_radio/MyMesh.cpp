@@ -1,5 +1,5 @@
 #include "MyMesh.h"
-#include <helpers/LoRaStorage.h>
+#include <helpers/IdentityBackup.h>
 #include <helpers/AirtimePrefs.h>
 #if defined(ETHERNET_ENABLED) || defined(ENABLE_WIFI_INTERFACE)
 #include <helpers/LocalListener.h>
@@ -101,7 +101,6 @@ bool MyMesh::tcpEnabled() const { return tcp.enabled(_store->getPrimaryFS()); }
 #define RESP_CODE_EXPORT_CONTACT      11
 #define RESP_CODE_BATT_AND_STORAGE    12 // a reply to a CMD_GET_BATT_AND_STORAGE
 #define RESP_CODE_DEVICE_INFO         13 // a reply to CMD_DEVICE_QUERY
-#define RESP_CODE_PRIVATE_KEY         14 // a reply to CMD_EXPORT_PRIVATE_KEY
 #define RESP_CODE_DISABLED            15
 #define RESP_CODE_CONTACT_MSG_RECV_V3 16 // a reply to CMD_SYNC_NEXT_MESSAGE (ver >= 3)
 #define RESP_CODE_CHANNEL_MSG_RECV_V3 17 // a reply to CMD_SYNC_NEXT_MESSAGE (ver >= 3)
@@ -237,6 +236,25 @@ bool MyMesh::Frame::isChannelMsg() const {
          buf[0] == RESP_CODE_CHANNEL_DATA_RECV;
 }
 
+bool MyMesh::Frame::isSignedPost() const {
+  if (buf[0] != RESP_CODE_CONTACT_MSG_RECV && buf[0] != RESP_CODE_CONTACT_MSG_RECV_V3) return false;
+  const int type = (buf[0] == RESP_CODE_CONTACT_MSG_RECV_V3 ? 4 : 1) + 7;
+  return len >= type + 5 && buf[type] == TXT_TYPE_SIGNED_PLAIN;
+}
+
+void MyMesh::finishInboxReply() {
+  const auto& message = offline_queue[0];
+  if (message.isSignedPost() && !message.staleRoom) {
+    const int sender = message.buf[0] == RESP_CODE_CONTACT_MSG_RECV_V3 ? 4 : 1;
+    uint32_t timestamp;
+    memcpy(&timestamp, &message.buf[sender + 8], sizeof(timestamp));
+    commitRoomHandoff(&message.buf[sender], timestamp);
+  }
+  --offline_queue_len;
+  memmove(offline_queue, offline_queue + 1, offline_queue_len * sizeof(offline_queue[0]));
+  if (_listener) _listener->onQueueSizeChanged(offline_queue_len);
+}
+
 bool MyMesh::addToOfflineQueue(const uint8_t frame[], int len) {
   if (offline_queue_len >= OFFLINE_QUEUE_SIZE) {
     MESH_DEBUG_PRINTLN("WARN: offline_queue is full!");
@@ -253,6 +271,7 @@ bool MyMesh::addToOfflineQueue(const uint8_t frame[], int len) {
     MESH_DEBUG_PRINTLN("INFO: removed oldest channel message from queue.");
   }
   offline_queue[offline_queue_len].len = len;
+  offline_queue[offline_queue_len].staleRoom = false;
   memcpy(offline_queue[offline_queue_len].buf, frame, len);
   offline_queue_len++;
   return true;
@@ -363,6 +382,7 @@ int MyMesh::getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[], s
 }
 
 void MyMesh::onContactOverwrite(const uint8_t* pub_key) {
+  invalidateRoomRetry(pub_key);
   _store->markContact(pub_key);
   putBlobByKey(pub_key, PUB_KEY_SIZE, nullptr, 0);
   if (_serial && _serial->isConnected()) {
@@ -415,12 +435,12 @@ void MyMesh::onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path
   if (!is_new) scheduleContacts(contact.id.pub_key); // only schedule lazy write for contacts that are in contacts[]
 }
 
-void MyMesh::onContactPathUpdated(const ContactInfo &contact) {
+void MyMesh::onContactPathUpdated(const ContactInfo &contact, bool changed) {
   out_frame[0] = PUSH_CODE_PATH_UPDATED;
   memcpy(&out_frame[1], contact.id.pub_key, PUB_KEY_SIZE);
   _serial->writeFrame(out_frame, 1 + PUB_KEY_SIZE); // NOTE: app may not be connected
 
-  if (contact.type != ADV_TYPE_NONE) scheduleContacts(contact.id.pub_key);
+  if (changed && contact.type != ADV_TYPE_NONE) scheduleContacts(contact.id.pub_key);
 }
 
 bool MyMesh::processAck(const uint8_t* data, ContactInfo*& peer) {
@@ -439,12 +459,13 @@ bool MyMesh::processAck(const uint8_t* data, ContactInfo*& peer) {
       return true;
     }
   }
-  peer = checkConnectionsAck(data);
-  return peer != nullptr;
+  peer = nullptr;
+  return false;
 }
 
 bool MyMesh::queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packet *pkt,
-                          uint32_t sender_timestamp, const uint8_t *extra, int extra_len, const char *text) {
+                          uint32_t sender_timestamp, const uint8_t *extra, int extra_len, const char *text,
+                          bool retained_only) {
   int i = 0;
   if (app_target_ver >= 3) {
     out_frame[i++] = RESP_CODE_CONTACT_MSG_RECV_V3;
@@ -468,6 +489,7 @@ bool MyMesh::queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packe
   }
   int tlen = strlen(text);
   if (i + tlen > MAX_FRAME_SIZE) {
+    if (retained_only) return false;
     tlen = MAX_FRAME_SIZE - i;
   }
   memcpy(&out_frame[i], text, tlen);
@@ -479,6 +501,7 @@ bool MyMesh::queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packe
     const int message_len = i - message_offset;
     for (int j = 0; j < offline_queue_len; ++j) {
       const auto& queued = offline_queue[j];
+      if (queued.staleRoom) continue;
       const auto code = queued.buf[0];
       if (code != RESP_CODE_CONTACT_MSG_RECV && code != RESP_CODE_CONTACT_MSG_RECV_V3) continue;
       const int queued_sender = code == RESP_CODE_CONTACT_MSG_RECV_V3 ? 4 : 1;
@@ -491,6 +514,7 @@ bool MyMesh::queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packe
       }
     }
   }
+  if (retained_only) return duplicate;
   if (!duplicate && !addToOfflineQueue(out_frame, i)) return false;
 
   if (_serial->isConnected()) {
@@ -504,6 +528,34 @@ bool MyMesh::queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packe
     _listener->onQueueSizeChanged(offline_queue_len);
   }
   return true;
+}
+
+bool MyMesh::retryDuplicatePeerText() const {
+  return room_retry_armed && _serial->isConnected() &&
+         _serialGeneration == _serial->connectionGeneration();
+}
+
+bool MyMesh::claimSignedPostRetry(const ContactInfo& from, mesh::Packet* packet, uint32_t timestamp,
+                                  const uint8_t* author, const char* text) {
+  if (!retryDuplicatePeerText() || !room_retry_peer.matches(from.id) ||
+      uniqueInboxRoom(from.id.pub_key, true) != &from ||
+      !queueMessage(from, TXT_TYPE_SIGNED_PLAIN, packet, timestamp, author, 4, text, true)) return false;
+  room_retry_armed = false;
+  return true;
+}
+
+void MyMesh::invalidateRoomRetry(const uint8_t* key) {
+  if (!key || room_retry_peer.matches(key)) room_retry_armed = false;
+  for (int i = 0; i < offline_queue_len; ++i) {
+    auto& message = offline_queue[i];
+    if (!message.isSignedPost()) continue;
+    const int sender = message.buf[0] == RESP_CODE_CONTACT_MSG_RECV_V3 ? 4 : 1;
+    if (!key || memcmp(&message.buf[sender], key, 6) == 0) message.staleRoom = true;
+  }
+}
+
+void MyMesh::armRoomRetry(const ContactInfo& contact) {
+  room_retry_armed = contact.type == ADV_TYPE_ROOM && room_retry_peer.matches(contact.id);
 }
 
 bool MyMesh::filterRecvFloodPacket(mesh::Packet* packet) {
@@ -560,18 +612,15 @@ void MyMesh::onContactHeard(const ContactInfo& from, bool syncChanged) {
 
 bool MyMesh::onMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                            const char *text) {
-  markConnectionActive(from); // in case this is from a server, and we have a connection
   return queueMessage(from, TXT_TYPE_PLAIN, pkt, sender_timestamp, NULL, 0, text);
 }
 
 void MyMesh::onCommandDataRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp, const char *text) {
-  markConnectionActive(from); // in case this is from a server, and we have a connection
   queueMessage(from, TXT_TYPE_CLI_DATA, pkt, sender_timestamp, NULL, 0, text);
 }
 
 void MyMesh::onCLICommandRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                                const char *text, char* reply) {
-  markConnectionActive(from); // in case this is from a server, and we have a connection
   if (from.isRemoteCLIAllowed()) {
     if (!handleCommand(text, sender_timestamp, reply)) {
       strcat(reply, "Unknown command");   // reply may have cmd prefix from 'text'
@@ -583,7 +632,6 @@ void MyMesh::onCLICommandRecv(const ContactInfo &from, mesh::Packet *pkt, uint32
 
 bool MyMesh::onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                                  const uint8_t *sender_prefix, const char *text) {
-  markConnectionActive(from);
   return queueMessage(from, TXT_TYPE_SIGNED_PLAIN, pkt, sender_timestamp, sender_prefix, 4, text);
 }
 
@@ -736,10 +784,8 @@ void MyMesh::onContactResponse(const ContactInfo &contact, const uint8_t *data, 
       memcpy(&out_frame[i], contact.id.pub_key, 6);
       i += 6;                                     // pub_key_prefix
     } else if (data[4] == RESP_SERVER_LOGIN_OK) { // new login response
-      uint16_t keep_alive_secs = ((uint16_t)data[5]) * 16;
-      if (keep_alive_secs > 0) {
-        startConnection(contact, keep_alive_secs);
-      }
+      armRoomRetry(contact);
+      if (data[5]) startConnection(contact);
       out_frame[i++] = PUSH_CODE_LOGIN_SUCCESS;
       out_frame[i++] = data[6]; // permissions (eg. is_admin)
       memcpy(&out_frame[i], contact.id.pub_key, 6);
@@ -1005,6 +1051,9 @@ void MyMesh::begin() {
 
   // load persisted prefs
   const bool restoreTx = _store->loadPrefs(_prefs);
+  if (!identity_backup::loadAdmin(_store->getPrimaryFS(), _prefs.password, _prefs.meshLogin)) {
+    file_snapshot::storageError();
+  }
   BaseChatMesh::begin();
   sensors.node_lat = _prefs.node_lat;
   sensors.node_lon = _prefs.node_lon;
@@ -1076,8 +1125,11 @@ void MyMesh::startInterface(MultiSerialInterface& serial) {
   serial.enable();
 }
 
-void MyMesh::reportRadioApply() {
-  if (radio_driver.applyPending() || radio_driver.ready(LoRaProfile::from(_prefs))) {
+void MyMesh::reportRadioApply(bool accepted, bool wasGranted) {
+  if ((accepted || wasGranted) && !savePrefsChecked()) {
+    radio_driver.disableTx();
+    writeErrFrame(ERR_CODE_FILE_IO_ERROR);
+  } else if (accepted) {
     writeOKFrame();
   } else {
     radio_driver.disableTx();
@@ -1161,7 +1213,7 @@ void MyMesh::handleCmdFrame(size_t len) {
                      (_prefs.telemetry_mode_base); // v5+
     out_frame[i++] = _prefs.manual_add_contacts;
 
-    uint32_t freq = _prefs.freq * 1000;
+    uint32_t freq = lroundf(_prefs.freq * 1000);
     memcpy(&out_frame[i], &freq, 4);
     i += 4;
     uint32_t bw = _prefs.bw * 1000;
@@ -1187,7 +1239,11 @@ void MyMesh::handleCmdFrame(size_t len) {
     out_frame[0] = RESP_CODE_CLI_REPLY;
     int rlen = strlen(reply_buf);
     memcpy(&out_frame[1], reply_buf, rlen);
-    _serial->writeFrame(out_frame, 1 + rlen);
+    if (identityRestored) _serial->writeFinalUsbFrame(out_frame, 1 + rlen);
+    else _serial->writeFrame(out_frame, 1 + rlen);
+    IdentityStore::clearBytes(text, tlen);
+    IdentityStore::clearBytes(reply_buf, rlen);
+    IdentityStore::clearBytes(out_frame + 1, rlen);
   } else if (cmd_frame[0] == CMD_SEND_TXT_MSG && len >= 14) {
     int i = 1;
     uint8_t txt_type = cmd_frame[i++];
@@ -1403,8 +1459,11 @@ void MyMesh::handleCmdFrame(size_t len) {
     uint8_t *pub_key = &cmd_frame[1];
     ContactInfo *recipient = lookupContactByPubKey(pub_key, PUB_KEY_SIZE);
     if (recipient) {
-      recipient->out_path_len = OUT_PATH_UNKNOWN;
-      if (recipient->type != ADV_TYPE_NONE) scheduleContacts(pub_key);
+      if (recipient->out_path_len != OUT_PATH_UNKNOWN) {
+        recipient->out_path_len = OUT_PATH_UNKNOWN;
+        recipient->lastmod = getRTCClock()->getCurrentTime();
+        if (recipient->type != ADV_TYPE_NONE) scheduleContacts(pub_key);
+      }
       writeOKFrame();
     } else {
       writeErrFrame(ERR_CODE_NOT_FOUND); // unknown contact
@@ -1434,6 +1493,7 @@ void MyMesh::handleCmdFrame(size_t len) {
     ContactInfo *recipient = lookupContactByPubKey(pub_key, PUB_KEY_SIZE);
     const bool temporary = recipient && recipient->type == ADV_TYPE_NONE;
     if (recipient && removeContact(*recipient, _iter_started ? &_iter : nullptr)) {
+      invalidateRoomRetry(pub_key);
       if (temporary) {
         writeOKFrame();
         return;
@@ -1503,12 +1563,15 @@ void MyMesh::handleCmdFrame(size_t len) {
       writeErrFrame(ERR_CODE_ILLEGAL_ARG);
     }
   } else if (cmd_frame[0] == CMD_SYNC_NEXT_MESSAGE) {
+    if (roomReplyPending) return;
     if (offline_queue_len > 0) {
       const auto& message = offline_queue[0];
-      if (_serial->writeFrame(message.buf, message.len) == message.len) {
-        --offline_queue_len;
-        memmove(offline_queue, offline_queue + 1, offline_queue_len * sizeof(offline_queue[0]));
-        if (_listener) _listener->onQueueSizeChanged(offline_queue_len);
+      if (message.isSignedPost()) {
+        const auto result = _serial->writeRoomFrame(message.buf, message.len);
+        roomReplyPending = result == RoomFrameWrite::Pending;
+        if (result == RoomFrameWrite::HandedOff) finishInboxReply();
+      } else if (_serial->writeFrame(message.buf, message.len) == message.len) {
+        finishInboxReply();
       }
     } else {
       out_frame[0] = RESP_CODE_NO_MORE_MESSAGES;
@@ -1529,25 +1592,23 @@ void MyMesh::handleCmdFrame(size_t len) {
       repeat = cmd_frame[i++];   // FIRMWARE_VER_CODE  9+
     }
 
+    const float mhz = freq / 1000.0;
     float width;
     if (repeat && !isValidClientRepeatFreq(freq)) {
       writeErrFrame(ERR_CODE_ILLEGAL_ARG);
     } else if (LoRaProfile::bandwidthFromHz(bw, width) &&
-               LoRaProfile::validParams(freq / 1000.0f, width, sf, cr)) {
-      _prefs.sf = sf;
-      _prefs.cr = cr;
-      _prefs.freq = (float)freq / 1000.0;
-      _prefs.bw = width;
-      _prefs.setRepeatEn(repeat != 0);
-      if (!savePrefsChecked()) {
-        writeErrFrame(ERR_CODE_FILE_IO_ERROR);
-        return;
+               LoRaProfile::validParams(mhz, width, sf, cr)) {
+      const bool wasGranted = radio_driver.txGranted();
+      const LoRaProfile requested{mhz, width, sf, cr, _prefs.tx_power_dbm};
+      const bool accepted = radio_driver.ready(requested) || radio_driver.setParams(mhz, width, sf, cr);
+      if (accepted) {
+        _prefs.sf = sf;
+        _prefs.cr = cr;
+        _prefs.freq = mhz;
+        _prefs.bw = width;
+        _prefs.setRepeatEn(repeat != 0);
       }
-      radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
-      MESH_DEBUG_PRINTLN("OK: CMD_SET_RADIO_PARAMS: f=%d, bw=%d, sf=%d, cr=%d", freq, bw, (uint32_t)sf,
-                         (uint32_t)cr);
-
-      reportRadioApply();
+      reportRadioApply(accepted, wasGranted);
     } else {
       MESH_DEBUG_PRINTLN("Error: CMD_SET_RADIO_PARAMS: f=%d, bw=%d, sf=%d, cr=%d", freq, bw, (uint32_t)sf,
                          (uint32_t)cr);
@@ -1558,13 +1619,10 @@ void MyMesh::handleCmdFrame(size_t len) {
     if (power < -9 || power > MAX_LORA_TX_POWER) {
       writeErrFrame(ERR_CODE_ILLEGAL_ARG);
     } else {
-      _prefs.tx_power_dbm = power;
-      if (!savePrefsChecked()) {
-        writeErrFrame(ERR_CODE_FILE_IO_ERROR);
-        return;
-      }
-      radio_driver.setTxPower(_prefs.tx_power_dbm);
-      reportRadioApply();
+      const bool wasGranted = radio_driver.txGranted();
+      const bool accepted = radio_driver.powerApplied(power) || radio_driver.setTxPower(power);
+      if (accepted) _prefs.tx_power_dbm = power;
+      reportRadioApply(accepted, wasGranted);
     }
   } else if (cmd_frame[0] == CMD_SET_TUNING_PARAMS && len >= 9) {
     int i = 1;
@@ -1579,7 +1637,7 @@ void MyMesh::handleCmdFrame(size_t len) {
       return;
     }
     _prefs.rx_delay_base = static_cast<float>(rx) / 1000.0f;
-    _prefs.airtime_factor = static_cast<float>(af) / 1000.0f;
+    _prefs.airtime_factor = af / 1000.0;
     if (savePrefsChecked()) writeOKFrame();
     else writeErrFrame(ERR_CODE_FILE_IO_ERROR);
   } else if (cmd_frame[0] == CMD_GET_TUNING_PARAMS) {
@@ -1635,43 +1693,10 @@ void MyMesh::handleCmdFrame(size_t len) {
     memcpy(&reply[i], &used, 4); i += 4;
     memcpy(&reply[i], &total, 4); i += 4;
     _serial->writeFrame(reply, i);
-  } else if (cmd_frame[0] == CMD_EXPORT_PRIVATE_KEY) {
-#if ENABLE_PRIVATE_KEY_EXPORT
-    if (_serial->activeType() != InterfaceType::USB) {
-      writeDisabledFrame();
-      return;
-    }
-    uint8_t reply[65];
-    reply[0] = RESP_CODE_PRIVATE_KEY;
-    self_id.writeTo(&reply[1], 64);
-    _serial->writeFrame(reply, 65);
-#else
+  } else if (cmd_frame[0] == CMD_EXPORT_PRIVATE_KEY ||
+             (cmd_frame[0] == CMD_IMPORT_PRIVATE_KEY && len >= 65)) {
+    // These legacy frames carry no administrator credential.
     writeDisabledFrame();
-#endif
-  } else if (cmd_frame[0] == CMD_IMPORT_PRIVATE_KEY && len >= 65) {
-#if ENABLE_PRIVATE_KEY_IMPORT
-    if (_serial->activeType() != InterfaceType::USB) {
-      writeDisabledFrame();
-      return;
-    }
-    if (!mesh::LocalIdentity::validatePrivateKey(&cmd_frame[1])) {
-        writeErrFrame(ERR_CODE_ILLEGAL_ARG); // invalid key
-    } else {
-        mesh::LocalIdentity identity;
-        identity.readFrom(&cmd_frame[1], 64);
-        if (flushPendingContacts() && _store->saveMainIdentity(identity)) {
-          self_id = identity;
-          writeOKFrame();
-          // re-load contacts, to invalidate ecdh shared_secrets
-          resetContacts();
-          _store->loadContacts(this);
-        } else {
-          writeErrFrame(ERR_CODE_FILE_IO_ERROR);
-        }
-    }
-#else
-    writeDisabledFrame();
-#endif
   } else if (cmd_frame[0] == CMD_SEND_RAW_DATA && len >= 6) {
     int i = 1;
     uint8_t path_len = cmd_frame[i++];
@@ -1704,7 +1729,9 @@ void MyMesh::handleCmdFrame(size_t len) {
       if (result == MSG_SEND_FAILED) {
         writeErrFrame(ERR_CODE_TABLE_FULL);
       } else {
+        room_retry_armed = false;
         clearPendingReqs();
+        if (recipient->type == ADV_TYPE_ROOM) room_retry_peer = recipient->id;
         memcpy(&pending_login, recipient->id.pub_key, 4); // match this to onContactResponse()
         out_frame[0] = RESP_CODE_SENT;
         out_frame[1] = (result == MSG_SEND_SENT_FLOOD) ? 1 : 0;
@@ -2241,6 +2268,23 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     command += 3;
   }
 
+  if (!strncmp(command, "password ", 9)) {
+    identity_backup::setPassword(local, command + 9, _prefs.password, reply,
+                                 _store->getPrimaryFS(), false, _prefs.meshLogin);
+    return true;
+  }
+  if (!strncmp(command, "identity ", 9)) {
+    identityRestored = identity_backup::command(command, reply, local, _prefs.password, self_id,
+        _store->getPrimaryFS(), radio_driver, [&](const mesh::LocalIdentity& replacement) {
+          return flushPendingContacts() && _store->saveMainIdentity(replacement, &self_id);
+        });
+    return true;
+  }
+  if (local && !strcmp(command, "get public.key")) {
+    strcpy(reply, "> ");
+    mesh::Utils::toHex(reply + 2, self_id.pub_key, PUB_KEY_SIZE);
+    return true;
+  }
   if (!strcmp(command, "get storage")) {
     const char* contacts = contactsFailed ? "failed" : dirty_contacts_expiry ? "pending" : "saved";
     const char* radio = radio_driver.applyPending() ? "pending" :
@@ -2263,23 +2307,21 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     return false;
   };
 
-  if (_prefs.getRadioPrefs()->handleCommand(command, sender_timestamp, reply)) {  // is radio CLI command?
-    if (_prefs.getRadioPrefs()->isDirty() && !saveSettings()) return true;
-    if (!strncmp(command, "set tx ", 7) && !strcmp(reply, "OK")) {
-      if (radio_driver.applyPending()) strcpy(reply, "OK - pending");
-      else if (!radio_driver.ready(LoRaProfile::from(_prefs))) strcpy(reply, "Error: radio settings not applied");
-    }
+  bool edited;
+  auto* radio = _prefs.getRadioPrefs();
+  if (radio->trackEdit([&] { return radio->handleCommand(command, sender_timestamp, reply); }, edited)) {
+    if (edited) saveSettings();
     return true;
   }
 
-  if (_prefs.getGpsPrefs()->handleCommand(command, sensors, reply)) {
-    if (_prefs.getGpsPrefs()->isDirty()) saveSettings();
+  auto* gps = _prefs.getGpsPrefs();
+  if (gps->trackEdit([&] { return gps->handleCommand(command, sensors, reply); }, edited)) {
+    if (edited) saveSettings();
     return true;
   }
 
   // hook for variant-specific CLI processing
   if (board.handleCommand(command, sender_timestamp, reply)) {
-    if (_prefs.isDirty()) saveSettings();
     return true;
   }
 
@@ -2510,38 +2552,19 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
 }
 
 void MyMesh::checkCLIRescueCmd() {
-  int len = strlen(cli_command);
-  // `cli_command` must stay NUL-terminated within its bounds. If it ever isn't,
-  // strlen() above can return >= sizeof(cli_command) and the loop below would
-  // then index past the buffer, so clamp defensively.
-  if (len >= (int)sizeof(cli_command)) {
-    cli_command[0] = 0;
-    len = 0;
-  }
-  while (Serial.available() && len < sizeof(cli_command)-1) {
-    char c = Serial.read();
-    if (c != '\n') {
-      cli_command[len++] = c;
-      cli_command[len] = 0;
-    }
-    Serial.print(c);  // echo
-  }
-  if (len == sizeof(cli_command)-1) {  // buffer full: treat as a completed line
-    cli_command[sizeof(cli_command)-2] = '\r';  // place end-of-line marker inside the buffer
-    cli_command[sizeof(cli_command)-1] = 0;     // keep the buffer NUL-terminated
-  }
-
-  if (len > 0 && cli_command[len - 1] == '\r') {  // received complete line
-    cli_command[len - 1] = 0;  // replace newline with C string null terminator
-
+  static SerialCommandReader reader;
+  if (reader.read(Serial, cli_command)) {
     reply_buf[0] = 0;
     if (handleCommand(cli_command, 0, reply_buf, true)) {
       // command was handled, print reply output
       Serial.print("  "); Serial.print(reply_buf); Serial.println();
     } else if (strcmp(cli_command, "rebuild") == 0) {
+      const bool hasAdmin = !file_snapshot::missing(_store->getPrimaryFS(), identity_backup::AdminPath) ||
+                            !file_snapshot::missing(_store->getPrimaryFS(), identity_backup::AdminBackup);
       if (!eraseStorage(true)) {
         Serial.println("  Error: erase failed");
-      } else if (!_store->saveMainIdentity(self_id)) {
+      } else if ((hasAdmin && !identity_backup::saveAdmin(_store->getPrimaryFS(), _prefs.password, _prefs.meshLogin)) ||
+                 !_store->saveMainIdentity(self_id)) {
         Serial.println("  Error: identity write failed. Keep power on to retry rebuild.");
       } else if (!savePrefsChecked()) {
         Serial.println("  Error: preferences write failed");
@@ -2606,6 +2629,10 @@ void MyMesh::checkCLIRescueCmd() {
           root2.close();
         }
       }
+    } else if ((!strncmp(cli_command, "cat", 3) || !strncmp(cli_command, "rm ", 3)) &&
+               (strstr(cli_command, "_main.id") || strstr(cli_command, "prefs.json") ||
+                strstr(cli_command, "tx_rev"))) {
+      Serial.println("  Error: protected file");
     } else if (memcmp(cli_command, "cat", 3) == 0) {
 
       // get path from command e.g: "cat /contacts3"
@@ -2676,7 +2703,8 @@ void MyMesh::checkCLIRescueCmd() {
       Serial.println("  Error: unknown command");
     }
 
-    cli_command[0] = 0;  // reset command buffer
+    IdentityStore::clearBytes(cli_command, sizeof(cli_command));
+    IdentityStore::clearBytes(reply_buf, sizeof(reply_buf));
   }
 }
 
@@ -2699,6 +2727,8 @@ void MyMesh::checkLocalProvisioning() {
   }
 #endif
   bool accepted = !strcmp(cli_command, "reboot") || !strcmp(cli_command, "get storage") || !strcmp(cli_command, "get radio") || !strcmp(cli_command, "get tx") ||
+                  !strncmp(cli_command, "password ", 9) || !strncmp(cli_command, "identity ", 9) ||
+                  !strcmp(cli_command, "get public.key") ||
                   !strncmp(cli_command, "set radio ", 10) || !strncmp(cli_command, "set tx ", 7) ||
                   !strcmp(cli_command, "get lora.tx") || !strcmp(cli_command, "get radio.health") ||
                   !strncmp(cli_command, "lora tx ", 8);
@@ -2707,6 +2737,8 @@ void MyMesh::checkLocalProvisioning() {
 #endif
   if (accepted && handleCommand(cli_command, 0, reply_buf, true)) Serial.println(reply_buf);
   else Serial.println("Error: unknown provisioning command");
+  IdentityStore::clearBytes(cli_command, sizeof(cli_command));
+  IdentityStore::clearBytes(reply_buf, sizeof(reply_buf));
 }
 #endif
 
@@ -2714,12 +2746,18 @@ void MyMesh::checkSerialInterface() {
   size_t len = _serial->checkRecvFrame(cmd_frame);
   if (_serialGeneration != _serial->connectionGeneration()) {
     _serialGeneration = _serial->connectionGeneration();
+    roomReplyPending = false;
+    room_retry_armed = false;
     _iter_started = false;
     clearPendingReqs();
     for (auto& entry : expected_ack_table) entry = {};
     free(sign_data);
     sign_data = nullptr;
     sign_data_len = 0;
+  }
+  if (roomReplyPending && _serial->roomFrameWritten()) {
+    roomReplyPending = false;
+    finishInboxReply();
   }
   if (len > 0) {
     handleCmdFrame(len);
@@ -2760,6 +2798,10 @@ void MyMesh::loop() {
 #endif
   }
 
+  if (identityRestored) {
+    delay(20);  // Allow the short reply to leave the USB/UART FIFO before reset.
+    board.reboot();
+  }
   if (dirty_contacts_expiry && millisHasNowPassed(dirty_contacts_expiry)) {
     saveContacts();
   }

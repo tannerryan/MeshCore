@@ -99,6 +99,18 @@ TEST(CompanionNodePrefs, RejectsMalformedAgcAndPathMode) {
   EXPECT_FALSE(prefs.getRadioPrefs()->isDirty());
 }
 
+/// Validate the full token before reducing a mode to a byte or a timeout to milliseconds.
+TEST(CompanionNodePrefs, RestoresInvalidFieldsIndependently) {
+  NodePrefs prefs;
+  ReplayStream input("{radio:{hash_mode:256,multi_ack:1},gps:{ffix:4294968,int:17}}");
+  ASSERT_TRUE(prefs.loadSerial(input));
+  EXPECT_EQ(prefs.path_hash_mode, 1);
+  EXPECT_EQ(prefs.multi_acks, 1);
+  EXPECT_EQ(prefs.gps_first_fix, -1);
+  EXPECT_EQ(prefs.gps_interval, 17U);
+  EXPECT_FALSE(prefs.isDirty());
+}
+
 /// Preserve coordinate precision, fractional time zones and the GPS interval across reloads.
 TEST(CompanionNodePrefs, SettingsPreserveValidCoordinatesAndGpsInterval) {
   NodePrefs prefs;
@@ -165,7 +177,6 @@ TEST(CompanionNodePrefs, DutyCycleValidationAndPersistence) {
   EXPECT_STREQ(reply, "> 0.1%");
 }
 
-/// Verify companion node prefs two byte default preserves explicit widths.
 TEST(CompanionNodePrefs, TwoByteDefaultPreservesExplicitWidths) {
   for (uint8_t mode : {0, 1, 2}) {
     NodePrefs saved;
@@ -198,7 +209,6 @@ TEST(CompanionNodePrefs, BoostedRxPreferenceSurvivesReload) {
   }
 }
 
-/// Verify companion node prefs setup radio commands reject invalid profiles.
 TEST(CompanionNodePrefs, SetupRadioCommandsRejectInvalidProfiles) {
   NodePrefs p;
   char reply[80];
@@ -215,7 +225,6 @@ TEST(CompanionNodePrefs, SetupRadioCommandsRejectInvalidProfiles) {
   EXPECT_EQ(p.sf, 10);
 }
 
-/// Verify companion node prefs radio GPS and repeater settings survive reload.
 TEST(CompanionNodePrefs, RadioGpsAndRepeaterSettingsSurviveReload) {
   NodePrefs saved;
   strcpy(saved.node_name, "Companion 1");

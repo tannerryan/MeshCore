@@ -42,10 +42,25 @@ static LoRaProfile profile(const RadioConfig& config) {
           static_cast<int8_t>(config.tx_power)};
 }
 
+/// Read a complete KISS record without applying its settings or grant.
+static lora::State readRadio(File& file, RadioConfig& config) {
+  if ((file.size() != RadioBytes + lora::TailSize &&
+       file.size() != RadioBytes + lora::BindingSize + lora::TailSize) ||
+      file.read(reinterpret_cast<uint8_t*>(&config), RadioBytes) != RadioBytes ||
+      !RadioConfig::validFrequency(config.freq_hz)) return lora::State::Fault;
+  const auto p = profile(config);
+  const auto state = lora::verify(file, lora::seed("kiss", p));
+  if (state == lora::State::Unknown || !p.valid()) return lora::State::Fault;
+  return state;
+}
+
 /// Write the KISS radio record with an attached TX permission.
 static bool savePermission(const RadioConfig& config, const LoRaProfile& p, bool enabled) {
   return lora::save(storage, ProfilePath, "kiss", p, enabled, [&](Stream& file) {
     return file.write(reinterpret_cast<const uint8_t*>(&config), RadioBytes) == RadioBytes;
+  }, nullptr, [](File& file, const char*) {
+    RadioConfig previous{};
+    return readRadio(file, previous);
   });
 }
 
@@ -74,26 +89,22 @@ static uint8_t setPermission(const RadioConfig& config, bool enable) {
 /// Load the saved profile and grant before binding KISS provisioning.
 static void loadRadio() {
   RadioConfig config{};
-  File file = storage->open(ProfilePath);
   // An unreadable primary may still contain a valid grant on the next boot.
-  bool storedGrant = file || !file_snapshot::missing(storage, ProfilePath);
-  if (file) {
-    if ((file.size() == RadioBytes + lora::TailSize
-         || file.size() == RadioBytes + lora::BindingSize + lora::TailSize
-        ) &&
-        file.read(reinterpret_cast<uint8_t*>(&config), RadioBytes) == RadioBytes) {
-      const auto p = profile(config);
-      const auto state = lora::verify(file, lora::seed("kiss", p));
-      if (state != lora::State::Unknown && p.valid()) {
-        storedGrant = state == lora::State::On && !lora::revoked(storage, ProfilePath);
-        radio_driver.configure(p, storedGrant);
-      } else {
-        config = {};
-      }
-    } else {
-      config = {};
-    }
+  bool storedGrant = false;
+  const char* paths[] = {ProfilePath, "/kiss_radio.bak"};
+  for (const char* path : paths) {
+    File file = storage->open(path);
+    const bool primary = path == ProfilePath;
+    if (primary) storedGrant = file || !file_snapshot::missing(storage, ProfilePath);
+    if (!file) continue;
+    RadioConfig candidate{};
+    const auto state = readRadio(file, candidate);
     file.close();
+    if (state == lora::State::Fault) continue;
+    config = candidate;
+    if (primary) storedGrant = state == lora::State::On && !lora::revoked(storage, ProfilePath);
+    radio_driver.configure(profile(config), primary && storedGrant);
+    break;
   }
   modem->setProvisioning(config, setPermission, storedGrant && !lora::revoked(storage, ProfilePath));
 }
@@ -119,13 +130,13 @@ void loadOrCreateIdentity() {
 }
 
 /// Apply KISS radio parameters to the driver.
-void onSetRadio(float freq, float bw, uint8_t sf, uint8_t cr) {
-  radio_driver.setParams(freq, bw, sf, cr);
+bool onSetRadio(float freq, float bw, uint8_t sf, uint8_t cr) {
+  return radio_driver.setParams(freq, bw, sf, cr);
 }
 
 /// Apply requested transmit power to the driver.
-void onSetTxPower(uint8_t power) {
-  radio_driver.setTxPower(power);
+bool onSetTxPower(uint8_t power) {
+  return radio_driver.setTxPower(power);
 }
 
 /// Read current radio RSSI in dBm.

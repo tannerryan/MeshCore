@@ -40,7 +40,24 @@ int Mesh::searchChannelsByHash(const uint8_t* hash, GroupChannel channels[], int
   return 0;  // not found
 }
 
+/// Strip the multipart wrapper before duplicate detection and ACK delivery.
+static bool unwrapAck(Packet* pkt, uint32_t* delay = nullptr) {
+  if ((pkt->payload[0] & 0x0F) != PAYLOAD_TYPE_ACK) return false;
+  if (delay) *delay += ((pkt->payload[0] >> 4) + 1U) * 300;
+  pkt->header = (PAYLOAD_TYPE_ACK << PH_TYPE_SHIFT) | pkt->getRouteType();
+  --pkt->payload_len;
+  memmove(pkt->payload, pkt->payload + 1, pkt->payload_len);
+  return true;
+}
+
+void Mesh::deliverAck(Packet* packet) {
+  uint32_t ack;
+  memcpy(&ack, packet->payload, sizeof(ack));
+  onAckRecv(packet, ack);
+}
+
 DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
+  if (!pkt->hasValidRelayLayout()) return ACTION_RELEASE;
   if (pkt->isRouteDirect() && pkt->getPayloadType() == PAYLOAD_TYPE_TRACE) {
     if (pkt->payload_len >= TRACE_PREFIX_SIZE && pkt->path_len <= Packet::MAX_PATH_HASH_COUNT) {
       const uint8_t flags = pkt->payload[8];
@@ -80,27 +97,23 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
   }
 
   if (pkt->isRouteDirect() && pkt->getPathHashCount() > 0) {
-    // check for 'early received' ACK
+    // A plain ACK can complete a local send before its last hop.
     if (pkt->getPayloadType() == PAYLOAD_TYPE_ACK) {
-      uint32_t ack_crc;
-      if (pkt->payload_len < sizeof(ack_crc)) return ACTION_RELEASE;
-      memcpy(&ack_crc, pkt->payload, sizeof(ack_crc));
-      onAckRecv(pkt, ack_crc);
-      // Consuming an ACK overwrites the header, so check before routing by type.
-      if (pkt->isMarkedDoNotRetransmit()) return ACTION_RELEASE;
-    }
-
-    if (self_id.isHashMatch(pkt->path, pkt->getPathHashSize()) && allowPacketForward(pkt)) {
-      uint32_t d = getDirectRetransmitDelay(pkt);
-      if (pkt->getPayloadType() == PAYLOAD_TYPE_MULTIPART) {
-        return forwardMultipartDirect(pkt, d);
-      } else if (pkt->getPayloadType() == PAYLOAD_TYPE_ACK) {
-        if (!_tables->checkAndMark(pkt)) {  // don't retransmit!
-          removeSelfFromPath(pkt);
-          routeDirectRecvAcks(pkt, d);
-        }
+      const uint8_t header = pkt->header;
+      deliverAck(pkt);
+      if (pkt->isMarkedDoNotRetransmit()) {
+        // Remember the consumed ACK, not the no-retransmit marker.
+        pkt->header = header;
+        _tables->checkAndMark(pkt);
+        pkt->markDoNotRetransmit();
         return ACTION_RELEASE;
       }
+    }
+
+    if (_radio->txAllowed() && self_id.isHashMatch(pkt->path, pkt->getPathHashSize()) && allowPacketForward(pkt)) {
+      uint32_t d = getDirectRetransmitDelay(pkt);
+      if (pkt->getPayloadType() == PAYLOAD_TYPE_ACK || pkt->getPayloadType() == PAYLOAD_TYPE_MULTIPART)
+        return routeDirectRecvAcks(pkt, d);
 
       if (!_tables->checkAndMark(pkt)) {
         removeSelfFromPath(pkt);
@@ -116,14 +129,13 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
   DispatcherAction action = ACTION_RELEASE;
 
   switch (pkt->getPayloadType()) {
+    case PAYLOAD_TYPE_MULTIPART:
     case PAYLOAD_TYPE_ACK: {
-      uint32_t ack_crc;
-      if (pkt->payload_len < sizeof(ack_crc)) {
-        MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): incomplete ACK packet", getLogDateTime());
-      } else if (!_tables->checkAndMark(pkt)) {
-        memcpy(&ack_crc, pkt->payload, sizeof(ack_crc));
-        onAckRecv(pkt, ack_crc);
-        action = routeRecvPacket(pkt);
+      const bool multipart = pkt->getPayloadType() == PAYLOAD_TYPE_MULTIPART;
+      if (multipart && !unwrapAck(pkt)) break;
+      if (!_tables->checkAndMark(pkt)) {
+        deliverAck(pkt);
+        if (!multipart) action = routeRecvPacket(pkt);
       }
       break;
     }
@@ -132,15 +144,14 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
     case PAYLOAD_TYPE_RESPONSE:
     case PAYLOAD_TYPE_TXT_MSG: {
       constexpr size_t i = 2;
-      if (pkt->payload_len <= i + CIPHER_MAC_SIZE) {
-        MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): incomplete data packet", getLogDateTime());
-        break;
-      }
       uint8_t dest_hash = pkt->payload[0];
       uint8_t src_hash = pkt->payload[1];
 
       uint8_t* macAndData = &pkt->payload[i];   // MAC + encrypted data 
-      if (!_tables->checkAndMark(pkt)) {
+      const bool duplicate = _tables->checkAndMark(pkt);
+      if (duplicate && (pkt->getPayloadType() != PAYLOAD_TYPE_TXT_MSG ||
+                        !retryDuplicatePeerText() || !self_id.isHashMatch(&dest_hash))) break;
+      {
         // NOTE: this is a 'first packet wins' impl. When receiving from multiple paths, the first to arrive wins.
         //       For flood mode, the path may not be the 'best' in terms of hops.
 
@@ -175,6 +186,8 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
                     if (rpath) sendDirect(rpath, path, path_len, 500);
                   }
                 }
+              } else if (duplicate) {
+                onPeerTextRetry(pkt, j, secret, data, len);
               } else {
                 onPeerDataRecv(pkt, pkt->getPayloadType(), j, secret, data, len);
               }
@@ -184,19 +197,15 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
           }
           if (found) {
             pkt->markDoNotRetransmit();  // packet was for this node, so don't retransmit
-          } else {
+          } else if (!duplicate) {
             MESH_DEBUG_PRINTLN("%s recv matches no peers, src_hash=%02X", getLogDateTime(), (uint32_t)src_hash);
           }
         }
-        action = routeRecvPacket(pkt);
+        if (!duplicate) action = routeRecvPacket(pkt);
       }
       break;
     }
     case PAYLOAD_TYPE_ANON_REQ: {
-      if (pkt->payload_len <= 1 + PUB_KEY_SIZE + CIPHER_MAC_SIZE) {
-        MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): incomplete data packet", getLogDateTime());
-        break;
-      }
       int i = 0;
       uint8_t dest_hash = pkt->payload[i++];
       uint8_t* sender_pub_key = &pkt->payload[i]; i += PUB_KEY_SIZE;
@@ -223,10 +232,6 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
     }
     case PAYLOAD_TYPE_GRP_DATA: 
     case PAYLOAD_TYPE_GRP_TXT: {
-      if (pkt->payload_len <= 1 + CIPHER_MAC_SIZE) {
-        MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): incomplete data packet", getLogDateTime());
-        break;
-      }
       int i = 0;
       uint8_t channel_hash = pkt->payload[i++];
 
@@ -295,30 +300,6 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
       }
       break;
     }
-    case PAYLOAD_TYPE_MULTIPART:
-      if (pkt->payload_len > 2) {
-        uint8_t remaining = pkt->payload[0] >> 4;  // num of packets in this multipart sequence still to be sent
-        uint8_t type = pkt->payload[0] & 0x0F;
-
-        if (type == PAYLOAD_TYPE_ACK && pkt->payload_len >= 5) {    // a multipart ACK
-          Packet tmp;
-          tmp.header = pkt->header;
-          tmp.path_len = Packet::copyPath(tmp.path, pkt->path, pkt->path_len);
-          tmp.payload_len = pkt->payload_len - 1;
-          memcpy(tmp.payload, &pkt->payload[1], tmp.payload_len);
-
-          if (!_tables->checkAndMark(&tmp)) {
-            uint32_t ack_crc;
-            memcpy(&ack_crc, tmp.payload, 4);
-
-            onAckRecv(&tmp, ack_crc);
-          }
-        } else {
-
-        }
-      }
-      break;
-
     default:
       MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): unknown payload type, header: %d", getLogDateTime(), (int) pkt->header);
       // Unknown packet types are not forwarded.
@@ -352,49 +333,64 @@ DispatcherAction Mesh::routeRecvPacket(Packet* packet) {
   return ACTION_RELEASE;
 }
 
-DispatcherAction Mesh::forwardMultipartDirect(Packet* pkt, uint32_t delay_millis) {
-  if (pkt->payload_len < 5) return ACTION_RELEASE;
-  uint8_t remaining = pkt->payload[0] >> 4;  // num of packets in this multipart sequence still to be sent
-  uint8_t type = pkt->payload[0] & 0x0F;
+bool Mesh::handleDuplicateAck(Packet* packet) {
+  if (!packet->isRouteDirect()) return false;
+  const uint8_t type = packet->getPayloadType();
+  const bool multipart = type == PAYLOAD_TYPE_MULTIPART;
+  if (!multipart && type != PAYLOAD_TYPE_ACK) return false;
+  uint32_t extra = 0;
+  if (multipart && !unwrapAck(packet, &extra)) return false;
+  if (!_tables->wasSeen(packet)) return false;
+  if (!packet->getPathHashCount()) return true;
 
-  if (type == PAYLOAD_TYPE_ACK) {
-    Packet tmp;
-    tmp.header = pkt->header;
-    tmp.path_len = Packet::copyPath(tmp.path, pkt->path, pkt->path_len);
-    tmp.payload_len = pkt->payload_len - 1;
-    memcpy(tmp.payload, &pkt->payload[1], tmp.payload_len);
-
-    if (!_tables->checkAndMark(&tmp)) {   // don't retransmit!
-      removeSelfFromPath(&tmp);
-      routeDirectRecvAcks(&tmp, delay_millis + ((uint32_t)remaining + 1) * 300);  // expect multipart ACKs 300ms apart (x2)
-    }
+  if (!multipart) deliverAck(packet);
+  if (!packet->isMarkedDoNotRetransmit() && _radio->txAllowed() &&
+      self_id.isHashMatch(packet->path, packet->getPathHashSize()) && allowPacketForward(packet)) {
+    advanceRelayAck(packet, type, getDirectRetransmitDelay(packet) + extra);
   }
-  return ACTION_RELEASE;
+  return true;
 }
 
-void Mesh::routeDirectRecvAcks(Packet* packet, uint32_t delay_millis) {
-  if (!packet->isMarkedDoNotRetransmit()) {
-    uint8_t extra = getExtraAckTransmitCount();
-    while (extra > 0) {
-      auto a1 = createMultiAck(packet->payload, packet->payload_len, extra);
-      if (a1) {
-        a1->path_len = Packet::copyPath(a1->path, packet->path, packet->path_len);
-        a1->header &= ~PH_ROUTE_MASK;
-        a1->header |= ROUTE_TYPE_DIRECT;
-        sendPacket(a1, 0, delay_millis);
-        delay_millis += 300;
-      }
-      extra--;
-    }
-
-    auto a2 = createAck(packet->payload, packet->payload_len);
-    if (a2) {
-      a2->path_len = Packet::copyPath(a2->path, packet->path, packet->path_len);
-      a2->header &= ~PH_ROUTE_MASK;
-      a2->header |= ROUTE_TYPE_DIRECT;
-      sendPacket(a2, 0, delay_millis);
+void Mesh::advanceRelayAck(const Packet* packet, uint8_t type, uint32_t delay_millis) {
+  // Only the other encoding can offer an earlier forwarding opportunity.
+  const uint32_t now = _ms->getMillis();
+  for (int i = 0; i < _mgr->getOutboundTotal(); ++i) {
+    Packet* queued = _mgr->getOutboundByIdx(i);
+    if (!queued->_ackSource || queued->_ackSource == type) continue;
+    const int prefix = queued->getPayloadType() == PAYLOAD_TYPE_MULTIPART;
+    if (queued->payload_len == packet->payload_len + prefix &&
+        memcmp(queued->payload + prefix, packet->payload, packet->payload_len) == 0) {
+      _mgr->advanceOutbound(i, now, delay_millis + queued->_ackSlot * 300U);
+      queued->_ackSource = 0;  // Both forms have now been seen.
     }
   }
+}
+
+DispatcherAction Mesh::routeDirectRecvAcks(Packet* packet, uint32_t delay_millis) {
+  const uint8_t type = packet->getPayloadType();
+  if (type == PAYLOAD_TYPE_MULTIPART && !unwrapAck(packet, &delay_millis)) return ACTION_RELEASE;
+
+  if (_tables->checkAndMark(packet)) {
+    advanceRelayAck(packet, type, delay_millis);
+    return ACTION_RELEASE;
+  }
+
+  removeSelfFromPath(packet);
+  packet->_ackSource = type;
+  packet->_ackSlot = 0;
+  // The received packet already owns the slot needed for the ordinary ACK.
+  for (uint8_t extra = getExtraAckTransmitCount(); extra; --extra) {
+    auto copy = createMultiAck(packet->payload, packet->payload_len, extra);
+    if (!copy) break;
+    copy->path_len = Packet::copyPath(copy->path, packet->path, packet->path_len);
+    copy->_ackSource = type;
+    copy->_ackSlot = packet->_ackSlot++;
+    copy->header |= ROUTE_TYPE_DIRECT;
+    sendPacket(copy, 0, delay_millis);
+    delay_millis += 300;
+  }
+  packet->header = (PAYLOAD_TYPE_ACK << PH_TYPE_SHIFT) | ROUTE_TYPE_DIRECT;
+  return ACTION_RETRANSMIT_DELAYED(0, delay_millis);
 }
 
 Packet* Mesh::createAdvert(const LocalIdentity& id, const uint8_t* app_data, size_t app_data_len) {

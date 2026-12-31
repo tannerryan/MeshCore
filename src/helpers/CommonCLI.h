@@ -31,6 +31,7 @@ public:
   char node_name[32];
   double node_lat = 0, node_lon = 0;
   char password[16];
+  bool meshLogin = true;
   char ethernet_password[sizeof(password)]{};
   uint8_t disable_fwd = 0;
   uint8_t advert_interval = 0;       // minutes / 2
@@ -61,6 +62,7 @@ public:
   uint8_t loop_detect = 0;
 
 private:
+  const bool _loginInPrefs;
   CommonRadioPrefs radio;
 
   /// Serial bridge settings view backed by the parent.
@@ -87,10 +89,10 @@ private:
     /// Bind gps fields to their serialized keys.
     void structure() override {
       def("en", _parent->gps_enabled); // boolean
-      def("int", _parent->gps_interval);   // interval in seconds
+      defOrDefault("int", _parent->gps_interval, 86400, 0);
       def("period", _parent->gps_period);  // periodic acquisition interval in seconds
       def("adv_loc", _parent->advert_loc_policy);
-      def("ffix", _parent->gps_first_fix);
+      defOrDefault("ffix", _parent->gps_first_fix, 86400, -1);
 #ifdef GPS_GUARD
       def("fence", _parent->gps_fence);
       def("guard", _parent->gps_guard);
@@ -183,12 +185,14 @@ protected:
   /// Bind top-level settings and nested views to serialized keys.
   void structure() override {
     def("name", node_name, sizeof(node_name));
-    def("pass", password, sizeof(password));
-    def("eth_pass", ethernet_password, sizeof(ethernet_password));
-    def("guest", guest_password, sizeof(guest_password));
-    def("ro_pass", ro_password, sizeof(ro_password));
+    if (_context->op() == READ || _context->storePasswords) {
+      if (_loginInPrefs) def("pass", password, sizeof(password));
+      def("eth_pass", ethernet_password, sizeof(ethernet_password));
+      def("guest", guest_password, sizeof(guest_password));
+      def("ro_pass", ro_password, sizeof(ro_password));
+    }
     def("owner", owner_info, sizeof(owner_info));
-    def("adv_int", advert_interval);
+    defOrDefault("adv_int", advert_interval, 120, 0, 30);
     defZeroOrRange("f_adv_int", flood_advert_interval, 3, 168);
     defRange("lat", node_lat, -90, 90);
     defRange("lon", node_lon, -180, 180);
@@ -201,9 +205,9 @@ protected:
   }
 
 public:
-  /// Initialize settings views and empty text fields.
-  NodePrefs()
-    : ConfigSerializer(), radio(this), bridge(this), gps(this), power(this), repeat(this), room(this) {
+  /// Room and sensor logins live in preferences. Repeaters use the identity admin record.
+  explicit NodePrefs(bool loginInPrefs = true)
+    : ConfigSerializer(), _loginInPrefs(loginInPrefs), radio(this), bridge(this), gps(this), power(this), repeat(this), room(this) {
     node_name[0] = 0;
     password[0] = 0;
     guest_password[0] = 0;
@@ -227,6 +231,8 @@ class CommonCLICallbacks {
 public:
   /// Persist role settings and report durable success.
   virtual bool savePrefs() = 0;
+  /// Flush pending access changes with the role's normal save filter.
+  virtual bool savePendingACL() = 0;
   /// Return compiled firmware identifier.
   virtual const char* getFirmwareVer() = 0;
   /// Return compiled build date.

@@ -30,7 +30,8 @@ SerialBLEInterface::Session SerialBLEInterface::getSession() const {
 
 void SerialBLEInterface::handleSecured(uint16_t connection_handle) {
   taskENTER_CRITICAL();
-  const bool newly_secured = session.enabled && session.handle == connection_handle && !session.secured;
+  const bool newly_secured = session.enabled && session.handle == connection_handle &&
+                             !session.secured && !session.disconnecting;
   if (newly_secured) session.secured = true;
   taskEXIT_CRITICAL();
 
@@ -62,6 +63,7 @@ void SerialBLEInterface::handlePairingComplete(uint16_t connection_handle, uint8
   const bool current = session.handle == connection_handle;
   if (current) {
     session.secured = false;
+    session.disconnecting = true;
     ++session.generation;
     resetReceiveQueue();
   }
@@ -87,6 +89,7 @@ void SerialBLEInterface::handleBLEEvent(const ble_evt_t& evt) {
       taskENTER_CRITICAL();
       session.handle = handle;
       session.secured = false;
+      session.disconnecting = !session.enabled;
       ++session.generation;
       resetReceiveQueue();
       const bool enabled = session.enabled;
@@ -214,7 +217,9 @@ void SerialBLEInterface::resetSendQueue(uint32_t generation) {
   send_generation = generation;
   send_queue_head = 0;
   send_queue_len = 0;
+  roomFramesPending = -1;
   _last_retry_attempt = 0;
+  sendRetries = 0;
 }
 
 bool SerialBLEInterface::isAdvertising() const {
@@ -239,6 +244,7 @@ void SerialBLEInterface::disable() {
   const uint16_t handle = session.handle;
   session.enabled = false;
   session.secured = false;
+  session.disconnecting = handle != BLE_CONN_HANDLE_INVALID;
   ++session.generation;
   const uint32_t generation = session.generation;
   resetReceiveQueue();
@@ -273,32 +279,57 @@ size_t SerialBLEInterface::writeFrame(const uint8_t src[], size_t len) {
   return len;
 }
 
+RoomFrameWrite SerialBLEInterface::writeRoomFrame(const uint8_t src[], size_t len) {
+  if (roomFramesPending > 0 || !writeFrame(src, len)) return RoomFrameWrite::Refused;
+  roomFramesPending = send_queue_len;
+  return RoomFrameWrite::Pending;
+}
+
+bool SerialBLEInterface::roomFrameWritten() const {
+  const Session current = getSession();
+  return current.connected() && current.generation == send_generation && roomFramesPending == 0;
+}
+
 void SerialBLEInterface::sendQueuedFrame(const Session& current) {
   if (send_queue_len == 0 || !current.connected()) return;
 
   const unsigned long now = millis();
-  if (_last_retry_attempt && now - _last_retry_attempt < BLE_RETRY_THROTTLE_MS) return;
+  if (sendRetries && static_cast<uint32_t>(now - _last_retry_attempt) < BLE_RETRY_THROTTLE_MS) return;
 
   const Frame& frame = send_queue[send_queue_head];
   const Session before_send = getSession();
   if (before_send.generation != current.generation || !before_send.connected()) return;
 
-  const size_t written = bleuart.write(current.handle, frame.buf, frame.len);
+  auto* connection = Bluefruit.Connection(current.handle);
+  const bool fits = connection && connection->getMtu() >= frame.len + 3;
+  const size_t written = fits ? bleuart.write(current.handle, frame.buf, frame.len) : 0;
   if (getSession().generation != current.generation) return;
 
-  if (written == 0) {
+  if (fits && written == 0 && ++sendRetries < 8) {
     _last_retry_attempt = now;
     return;
   }
 
-  if (written == frame.len) {
-    BLE_DEBUG_PRINTLN("writeBytes: sz=%u, hdr=%u", (unsigned)frame.len, (unsigned)frame.buf[0]);
-  } else {
-    BLE_DEBUG_PRINTLN("writeBytes: partial write, sent=%u of %u, dropping frame", (unsigned)written, (unsigned)frame.len);
+  if (written != frame.len) {
+    // Neither a suffix nor another prefix repairs a partial notification.
+    taskENTER_CRITICAL();
+    const bool failed = session.generation == current.generation && session.connected();
+    if (failed) {
+      session.secured = false;
+      session.disconnecting = true;
+      ++session.generation;
+      resetReceiveQueue();
+    }
+    taskEXIT_CRITICAL();
+    if (failed) sd_ble_gap_disconnect(current.handle, BLE_HCI_REMOTE_USER_TERMINATED_CONNECTION);
+    return;
   }
+  BLE_DEBUG_PRINTLN("writeBytes: sz=%u, hdr=%u", (unsigned)frame.len, (unsigned)frame.buf[0]);
+  sendRetries = 0;
   _last_retry_attempt = 0;
   send_queue_head = (send_queue_head + 1) % SEND_QUEUE_SIZE;
   --send_queue_len;
+  if (roomFramesPending > 0) --roomFramesPending;
 }
 
 size_t SerialBLEInterface::checkRecvFrame(uint8_t dest[]) {

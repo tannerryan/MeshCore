@@ -29,7 +29,7 @@ void radio_init();
 /// Mount LittleFS or enter serial recovery. Auto-format only an unmarked, erased partition.
 void mountM7Filesystem();
 /// @fn bool m7::eraseServerStorage()
-/// Clear LittleFS and reset provisioning while preserving unrelated NVS data.
+/// Clear LittleFS and saved MQTT settings, preserving unrelated NVS data.
 namespace m7 { bool eraseServerStorage(); }
 /// Generate a local identity before Wi-Fi, BLE and ADC users start.
 mesh::LocalIdentity radio_new_identity();

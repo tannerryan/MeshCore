@@ -3,7 +3,7 @@
 #include <helpers/ui/BaseUITask.h>
 #include <helpers/CommonCLI.h>
 
-/// Companion or server UI task for the selected role.
+/// Display server status and handle button input.
 class UITask : public BaseUITask {
   unsigned long _next_read;
   int _prevBtnState;
@@ -19,9 +19,9 @@ protected:
   long renderCurrScreen() override;
 
 public:
-  /// Bind the board and optional display before beginning this UI role.
+  /// Borrow the board and display for the lifetime of the task.
   UITask(mesh::MainBoard* board, DisplayDriver* display) : BaseUITask(board, display) { _next_read = 0; }
-  /// Initialize this UI task or peripheral before regular loop calls.
+  /// Set the displayed role and firmware details before the first refresh.
   void begin(NodePrefs* node_prefs, const char* build_date, const char* firmware_version, const char* role_lbl);
 
   /// Advance UI timers, input handling and scheduled display work.

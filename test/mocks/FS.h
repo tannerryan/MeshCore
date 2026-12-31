@@ -63,6 +63,7 @@ public:
   std::map<std::string, std::vector<uint8_t>> files;
   std::string limit_write_to;
   std::string fail_rename_to;
+  std::string fail_remove;
   size_t write_limit = 0;
   std::string corrupt_read_from;
   size_t corrupt_offset = 0;
@@ -75,7 +76,7 @@ public:
   /// Accept a directory creation request in the flat filesystem stub.
   bool mkdir(const char*) { return true; }
   /// Delete a simulated file.
-  bool remove(const char* path) { return files.erase(path) != 0; }
+  bool remove(const char* path) { return fail_remove != path && files.erase(path) != 0; }
 
   /// Open a simulated file with the requested mode.
   File open(const char* path, const char* mode = "r", bool = false) {

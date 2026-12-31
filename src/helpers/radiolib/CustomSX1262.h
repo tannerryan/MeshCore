@@ -153,10 +153,11 @@ class CustomSX1262 : public SX1262 {
       MESH_DEBUG_PRINTLN("Set _maxPayloadMillis=%u", _maxPayloadMillis);
     }
 
-    /// Read the gain register and check for boosted reception.
-    bool getRxBoostedGainMode() {
-      uint8_t rxGain = 0;
-      readRegister(RADIOLIB_SX126X_REG_RX_GAIN, &rxGain, 1);
-      return (rxGain == RADIOLIB_SX126X_RX_GAIN_BOOSTED);
+    /// Return false if the current gain cannot be read.
+    bool readRxBoostedGain(bool& boosted) {
+      uint8_t rxGain;
+      if (readRegister(RADIOLIB_SX126X_REG_RX_GAIN, &rxGain, 1) != RADIOLIB_ERR_NONE) return false;
+      boosted = rxGain == RADIOLIB_SX126X_RX_GAIN_BOOSTED;
+      return true;
     }
 };

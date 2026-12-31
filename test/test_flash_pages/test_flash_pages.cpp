@@ -59,14 +59,14 @@ bool save(uint8_t value, int fault = -1) {
   return pages.begin(device) && pages.access(Base + 128, &value, 1, true) && pages.flush();
 }
 
-/// Verify simulated flash content matches the expected value.
-void check(uint8_t value) {
+/// Remount and verify the marker and saved byte without writing.
+void check(uint8_t value, uint8_t marker = 17) {
   Pages boot;
   step = 0;
   ASSERT_TRUE(boot.begin(device));
   uint8_t bytes[129];
   ASSERT_TRUE(boot.access(Base, bytes, sizeof(bytes), false));
-  EXPECT_EQ(17, bytes[0]);
+  EXPECT_EQ(marker, bytes[0]);
   EXPECT_EQ(value, bytes[128]);
   ASSERT_TRUE(boot.flush());
   EXPECT_EQ(0, step);
@@ -83,16 +83,24 @@ void initialize() {
   ASSERT_TRUE(init.flush());
 }
 
-/// Verify flash pages interrupted first directory can be retried on blank data.
+/// Retry every interrupted first save and verify an identical save costs no writes.
 TEST(FlashPages, InterruptedFirstDirectoryCanBeRetriedOnBlankData) {
-  for (int i = 0; i < 3; ++i) {
+  flash.fill(0xff);
+  ASSERT_TRUE(save(7));
+  const int operations = step;
+  ASSERT_GT(operations, 0);
+  for (int i = 0; i < operations; ++i) {
+    SCOPED_TRACE(i);
     flash.fill(0xff);
     ASSERT_FALSE(save(7, i));
+    check(0xff, 0xff);
     ASSERT_TRUE(save(7));
+    check(7, 0xff);
+    ASSERT_TRUE(save(7));
+    EXPECT_EQ(step, 0);
   }
 }
 
-/// Verify flash pages interrupted save preserves unrelated blocks and can retry.
 TEST(FlashPages, InterruptedSavePreservesUnrelatedBlocksAndCanRetry) {
   initialize();
   ASSERT_TRUE(save(42));
@@ -109,7 +117,6 @@ TEST(FlashPages, InterruptedSavePreservesUnrelatedBlocksAndCanRetry) {
   }
 }
 
-/// Verify flash pages second failure during directory reuse keeps the committed page.
 TEST(FlashPages, SecondFailureDuringDirectoryReuseKeepsTheCommittedPage) {
   initialize();
   ASSERT_TRUE(save(1));
@@ -125,7 +132,6 @@ TEST(FlashPages, SecondFailureDuringDirectoryReuseKeepsTheCommittedPage) {
   check(123);
 }
 
-/// Verify flash pages unrecognized storage and bad committed data stop mounting.
 TEST(FlashPages, UnrecognizedStorageAndBadCommittedDataStopMounting) {
   flash.fill(0xff);
   *at(Pages::First + Pages::Page) = 0;
@@ -142,7 +148,6 @@ TEST(FlashPages, UnrecognizedStorageAndBadCommittedDataStopMounting) {
   EXPECT_FALSE(damaged.begin(device));
   EXPECT_FALSE(damaged.flush());
 }
-/// Verify flash recovery requires exact map and verifies every page.
 TEST(FlashRecovery, RequiresExactMapAndVerifiesEveryPage) {
   Pages recovery;
   step = 0;

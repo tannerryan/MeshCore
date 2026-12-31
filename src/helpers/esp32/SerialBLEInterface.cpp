@@ -103,8 +103,8 @@ void SerialBLEInterface::onConnect(BLEServer* pServer, ble_gap_conn_desc *desc) 
   portEXIT_CRITICAL(&replyMux);
   pTxCharacteristic->setValue("");
   xQueueReset(recv_queue);
-  pServer->getAdvertising()->stop();
   adv_restart_time = 0;
+  pServer->getAdvertising()->stop();
 }
 
 void SerialBLEInterface::onMtuChanged(BLEServer* pServer, ble_gap_conn_desc* desc, uint16_t mtu) {
@@ -123,7 +123,8 @@ void SerialBLEInterface::onDisconnect(BLEServer* pServer, ble_gap_conn_desc* des
   portEXIT_CRITICAL(&replyMux);
   pTxCharacteristic->setValue("");
   if (_isEnabled) {
-    adv_restart_time = millis() + ADVERT_RESTART_DELAY;
+    const uint32_t deadline = millis() + ADVERT_RESTART_DELAY;
+    adv_restart_time = deadline ? deadline : 1;  // Zero disarms advertising.
   }
 }
 
@@ -174,6 +175,7 @@ void SerialBLEInterface::clearBuffers() {
   pTxCharacteristic->setValue("");
   xQueueReset(recv_queue);
   send_queue_len = 0;
+  roomFrameDistance = -1;
 }
 
 void SerialBLEInterface::enable() { 
@@ -182,8 +184,8 @@ void SerialBLEInterface::enable() {
   _isEnabled = true;
   clearBuffers();
 
-  pServer->getAdvertising()->start();
   adv_restart_time = 0;
+  pServer->getAdvertising()->start();
 }
 
 void SerialBLEInterface::disable() {
@@ -199,20 +201,26 @@ void SerialBLEInterface::disable() {
   lastReply.len = 0;
   portEXIT_CRITICAL(&replyMux);
   pTxCharacteristic->setValue("");
-  oldDeviceConnected = deviceConnected = false;
+  deviceConnected = false;
   ++generation;
   adv_restart_time = 0;
 }
 
 size_t SerialBLEInterface::writeFrame(const uint8_t src[], size_t len) {
-  const uint32_t writeGeneration = generation.load();
+  return enqueueFrame(src, len, generation.load());
+}
+
+size_t SerialBLEInterface::enqueueFrame(const uint8_t src[], size_t len, uint32_t writeGeneration) {
   if (len > MAX_FRAME_SIZE) {
     BLE_DEBUG_PRINTLN("writeFrame(), frame too big, len=%d", len);
     return 0;
   }
 
-  if (deviceConnected && _isEnabled && len > 0) {
-    if (send_queue_len && send_queue[0].generation != writeGeneration) send_queue_len = 0;
+  if (deviceConnected && _isEnabled && len > 0 && generation.load() == writeGeneration) {
+    if (send_queue_len && send_queue[0].generation != writeGeneration) {
+      send_queue_len = 0;
+      sendRetries = 0;
+    }
     if (send_queue_len >= FRAME_QUEUE_SIZE) {
       BLE_DEBUG_PRINTLN("writeFrame(), send_queue is full!");
       return 0;
@@ -228,6 +236,24 @@ size_t SerialBLEInterface::writeFrame(const uint8_t src[], size_t len) {
   return 0;
 }
 
+RoomFrameWrite SerialBLEInterface::writeRoomFrame(const uint8_t src[], size_t len) {
+  if (roomFrameDistance > 0) return RoomFrameWrite::Refused;
+  const bool notify = ownerSubscribed.load();
+  if (!enqueueFrame(src, len, polledGeneration)) return RoomFrameWrite::Refused;
+  // Preserve the legacy poll-only contract. It has no complete-output signal.
+  if (!notify) {
+    roomFrameDistance = -1;
+    return RoomFrameWrite::HandedOff;
+  }
+  roomFrameDistance = send_queue_len;
+  return RoomFrameWrite::Pending;
+}
+
+bool SerialBLEInterface::roomFrameWritten() const {
+  return roomFrameDistance == 0 && _isEnabled && deviceConnected &&
+         owner.load() != BLE_HS_CONN_HANDLE_NONE && generation.load() == polledGeneration;
+}
+
 #define  BLE_WRITE_MIN_INTERVAL   60
 
 bool SerialBLEInterface::isWriteBusy() const {
@@ -236,6 +262,10 @@ bool SerialBLEInterface::isWriteBusy() const {
 
 size_t SerialBLEInterface::checkRecvFrame(uint8_t dest[]) {
   const uint32_t currentGeneration = generation.load();
+  if (polledGeneration != currentGeneration) {
+    polledGeneration = currentGeneration;
+    roomFrameDistance = -1;
+  }
   const uint16_t current = owner.load();
   const bool ownerReady = deviceConnected && _isEnabled && current != BLE_HS_CONN_HANDLE_NONE;
   const bool singleConnection = pServer->getConnectedCount() == 1;
@@ -243,21 +273,41 @@ size_t SerialBLEInterface::checkRecvFrame(uint8_t dest[]) {
     && (!ownerReady || send_queue[0].generation != currentGeneration ||
         (singleConnection && !isWriteBusy()))
   ) {
-    if (ownerReady && singleConnection && send_queue[0].generation == generation.load()) {
+    if (ownerReady && singleConnection && send_queue[0].generation == currentGeneration &&
+        owner.load() == current && generation.load() == currentGeneration) {
       _last_write = millis();
-      portENTER_CRITICAL(&replyMux);
-      lastReply = send_queue[0];
-      portEXIT_CRITICAL(&replyMux);
       ble_gap_conn_desc desc;
-      if (ownerSubscribed && pServer->getPeerMTU(current) > 3 &&
-          ble_gap_conn_find(current, &desc) == 0 &&
-          desc.sec_state.encrypted && desc.sec_state.authenticated) {
-        if (os_mbuf* packet = ble_hs_mbuf_from_flat(send_queue[0].buf, send_queue[0].len)) {
-          ble_gatts_notify_custom(current, pTxCharacteristic->getHandle(), packet);
+      const bool subscribed = ownerSubscribed.load();
+      if (subscribed || roomFrameDistance == 1) {
+        bool sent = false;
+        if (subscribed && pServer->getPeerMTU(current) >= 3 + send_queue[0].len &&
+            ble_gap_conn_find(current, &desc) == 0 &&
+            desc.sec_state.encrypted && desc.sec_state.authenticated) {
+          if (os_mbuf* packet = ble_hs_mbuf_from_flat(send_queue[0].buf, send_queue[0].len)) {
+            sent = ble_gatts_notify_custom(current, pTxCharacteristic->getHandle(), packet) == 0;
+          }
+        }
+        if (!sent) {
+          if (++sendRetries >= 8 && generation.load() == currentGeneration && owner.load() == current) {
+            deviceConnected = false;
+            pServer->disconnect(current);
+          }
+          return 0;
         }
       }
+      if (_isEnabled && deviceConnected && owner.load() == current && generation.load() == currentGeneration) {
+        portENTER_CRITICAL(&replyMux);
+        lastReply = send_queue[0];
+        portEXIT_CRITICAL(&replyMux);
+        if (roomFrameDistance > 0) --roomFrameDistance;
+      } else {
+        roomFrameDistance = -1;
+      }
+    } else if (roomFrameDistance > 0) {
+      roomFrameDistance = -1;
     }
 
+    sendRetries = 0;
     send_queue_len--;
     for (int i = 0; i < send_queue_len; i++) {   // delete top item from queue
       send_queue[i] = send_queue[i + 1];
@@ -272,26 +322,10 @@ size_t SerialBLEInterface::checkRecvFrame(uint8_t dest[]) {
     return frame.len;
   }
 
-  if (deviceConnected != oldDeviceConnected) {
-    if (!deviceConnected) {    // disconnecting
-      clearBuffers();
-
-      BLE_DEBUG_PRINTLN("SerialBLEInterface -> disconnecting...");
-
-
-      adv_restart_time = millis() + ADVERT_RESTART_DELAY;
-    } else {
-      BLE_DEBUG_PRINTLN("SerialBLEInterface -> stopping advertising");
-      BLE_DEBUG_PRINTLN("SerialBLEInterface -> connecting...");
-      pServer->getAdvertising()->stop();
-      adv_restart_time = 0;
-    }
-    oldDeviceConnected = deviceConnected;
-  }
-
-  const unsigned long restart = adv_restart_time.load();
-  if (restart && static_cast<long>(millis() - restart) >= 0 && pServer->getConnectedCount() == 0) {
-    adv_restart_time = 0;
+  unsigned long restart = adv_restart_time.load();
+  if (_isEnabled && restart && static_cast<int32_t>(millis() - restart) >= 0 &&
+      owner.load() == BLE_HS_CONN_HANDLE_NONE && pServer->getConnectedCount() == 0 &&
+      adv_restart_time.compare_exchange_strong(restart, 0)) {
     clearBuffers();
     BLE_DEBUG_PRINTLN("SerialBLEInterface -> re-starting advertising");
     pServer->getAdvertising()->start();

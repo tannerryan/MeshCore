@@ -3,14 +3,12 @@
 #include <helpers/UTF8Helpers.h>
 #include "../../examples/simple_room_server/RoomPost.h"
 
-/// Verify UTF-8 helpers keeps complete name within limit.
 TEST(UTF8Helpers, KeepsCompleteNameWithinLimit) {
   const char* name = "Example RPT 🔋🇵🇱";
 
   EXPECT_EQ(24u, mesh::validUtf8PrefixLength(name, 24));
 }
 
-/// Verify UTF-8 helpers stops before code point crossing limit.
 TEST(UTF8Helpers, StopsBeforeCodePointCrossingLimit) {
   const char* name = "Example RPT 🔋🇵🇱";
 
@@ -31,13 +29,21 @@ TEST(UTF8Helpers, RejectsMalformedAndTruncatedSequences) {
   const char out_of_range[] = {'A', static_cast<char>(0xF4), static_cast<char>(0x90), static_cast<char>(0x80), static_cast<char>(0x80), 0};
   const char truncated[] = {'A', static_cast<char>(0xF0), static_cast<char>(0x9F), 0};
 
+  for (const char* s : {overlong, surrogate, out_of_range, truncated}) {
+    EXPECT_FALSE(mesh::isValidUtf8TextAndPadding(reinterpret_cast<const uint8_t*>(s), strlen(s)));
+  }
+  uint8_t data[] = {'a', '\t', '\r', '\n', 0, 254, 0};
+  EXPECT_TRUE(mesh::isValidUtf8TextAndPadding(data, sizeof(data)));
+  for (int attempt : {3, 4, 255}) {
+    data[5] = attempt;
+    EXPECT_EQ(mesh::isValidUtf8TextAndPadding(data, sizeof(data)), attempt == 4);
+  }
   EXPECT_EQ(1u, mesh::validUtf8PrefixLength(overlong, sizeof(overlong)));
   EXPECT_EQ(1u, mesh::validUtf8PrefixLength(surrogate, sizeof(surrogate)));
   EXPECT_EQ(1u, mesh::validUtf8PrefixLength(out_of_range, sizeof(out_of_range)));
   EXPECT_EQ(1u, mesh::validUtf8PrefixLength(truncated, sizeof(truncated)));
 }
 
-/// Verify UTF-8 helpers rejects unexpected continuation byte.
 TEST(UTF8Helpers, RejectsUnexpectedContinuationByte) {
   const char invalid[] = {'A', static_cast<char>(0x80), 'B', 0};
 

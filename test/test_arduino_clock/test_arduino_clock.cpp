@@ -33,7 +33,6 @@ long random(long, long) { return 0; }
 #include "helpers/ui/UITiming.h"
 #undef NRF52_PLATFORM
 
-/// Verify arduino clock uptime does not depend on polling or wall time.
 TEST(ArduinoClock, UptimeDoesNotDependOnPollingOrWallTime) {
   VolatileRTCClock rtc;
   for (uint32_t day : {0U, 50U, 150U, 365U, 0U}) {
@@ -43,7 +42,6 @@ TEST(ArduinoClock, UptimeDoesNotDependOnPollingOrWallTime) {
   }
 }
 
-/// Verify arduino clock extends native tick rollover at the real sdk boundary.
 TEST(ArduinoClock, ExtendsNativeTickRolloverAtTheRealSdkBoundary) {
   VolatileRTCClock rtc;
   ArduinoMillis clock;
@@ -57,17 +55,19 @@ TEST(ArduinoClock, ExtendsNativeTickRolloverAtTheRealSdkBoundary) {
   EXPECT_EQ(rtc.getCurrentTime(), 1800000001U);
 }
 
-/// Verify arduino clock accumulates across repeated millisecond and tick rollovers.
 TEST(ArduinoClock, AccumulatesAcrossRepeatedMillisecondAndTickRollovers) {
   VolatileRTCClock rtc;
   sdkTicks = 0;
   rtc.setCurrentTime(1800000000);
 
-  for (uint32_t day = 1; day <= 1500; ++day) {
+  for (uint32_t day = 1; day <= 7300; ++day) {
     sdkTicks += UINT64_C(86400) * configTICK_RATE_HZ;
     rtc.tick();
     ASSERT_EQ(rtc.getCurrentTime(), 1800000000U + day * 86400U);
   }
+  sdkTicks += UINT64_C(50) * 86400 * configTICK_RATE_HZ;
+  rtc.tick();
+  ASSERT_EQ(rtc.getCurrentTime(), 1800000000U + 7350U * 86400U);
 }
 
 /// Preserve display refresh and screen-off boundaries across a millisecond wrap.

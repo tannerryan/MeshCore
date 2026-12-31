@@ -13,11 +13,11 @@
 
 #if defined(ARDUINO_ARCH_ESP32)
 namespace m7 {
-/// Return true only after a verified blank setup or completed reset.
-bool canProvision();
+/// Require a fresh volume, empty except for any pending first setup.
+bool canProvision(bool pending);
 /// Bind the loaded key to this boot and commit the used-storage stage.
 bool identityReady(const uint8_t* key);
-/// Borrow the verified public key until the next reset, or return nullptr.
+/// Borrow the verified public key until erase or reset, or return nullptr.
 const uint8_t* verifiedKey();
 /// Clear LittleFS and NVS. A partial failure requires local recovery.
 bool eraseStorage(bool rebuild = false);
@@ -31,24 +31,31 @@ class IdentityStore {
   FILESYSTEM* _fs;
   const char* _dir;
 
-  /// Leave id unchanged unless a complete, valid keypair was read.
-  bool readIdentity(const char* path, mesh::LocalIdentity& id);
+  /// Leave id unchanged on failure. Only report a short file if every byte was readable.
+  bool readIdentity(const char* path, mesh::LocalIdentity& id, bool* partial = nullptr);
   /// Require definite absence of both committed main identity copies.
   bool mainMissing() const;
+  /// Keep the verified first key staged until any required enrollment record is durable.
+  bool provision(mesh::LocalIdentity& id, mesh::LocalIdentity (*generate)(), bool (*initialize)(FILESYSTEM*));
 
 public:
+  /// Clear sensitive bytes before releasing the buffer.
+  static void clearBytes(void* bytes, size_t size);
+
   /// Borrow fs and dir for the lifetime of this store.
   IdentityStore(FILESYSTEM& fs, const char* dir): _fs(&fs), _dir(dir) { }
 
   /// Request creation of the identity directory if the filesystem supports it.
   void begin() {
      if (_dir && _dir[0] == '/') { _fs->mkdir(_dir); } }
-  /** Load a valid main key or generate one only on proven blank storage.
-   * Return false on uncertain media without replacing recoverable data.
+  /** Load the main key or finish first setup on proven fresh storage.
+   * Only roles supporting enrollment supply initialize. An existing main
+   * key never invokes it, even after a role change or loss of settings.
    */
-  bool loadOrCreateMain(mesh::LocalIdentity& id, mesh::LocalIdentity (*generate)());
-  /// Read a verified keypair from primary or backup. Leave id unchanged on failure.
+  bool loadOrCreateMain(mesh::LocalIdentity& id, mesh::LocalIdentity (*generate)(),
+                        bool (*initialize)(FILESYSTEM*) = nullptr);
+  /// An existing backup owns the identity until its removal commits a replacement.
   bool load(const char *name, mesh::LocalIdentity& id);
-  /// Verify a pending keypair before promotion. A true result requires primary readback.
-  bool save(const char *name, const mesh::LocalIdentity& id);
+  /// When replacing a live identity, require its exact backup until primary readback succeeds.
+  bool save(const char *name, const mesh::LocalIdentity& id, const mesh::LocalIdentity* current = nullptr);
 };

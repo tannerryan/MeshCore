@@ -55,6 +55,9 @@ protected:
   uint32_t _last_rx_failure_ms;
   bool _rx_start_failed;
   uint8_t _preamble_sf;
+#ifndef NRF52_PLATFORM
+  uint8_t _floor_probes;
+#endif
 
   /// Start a fresh sample block using the supplied floor for filtering.
   void beginNoiseFloorCalibration(int floor);
@@ -70,8 +73,8 @@ protected:
   virtual bool isReceivingPacket() =0;
   /// Report whether the last header indicated a payload CRC. The base assumes one.
   virtual bool lastRxHadCRC() { return true; }
-  /// Reset receiver gain through the chip-specific sleep or calibration sequence.
-  virtual void doResetAGC();
+  /// Return false if recalibration was skipped and RX is still active.
+  virtual bool doResetAGC();
   /// Apply the modulation settings and report whether all required changes succeeded.
   virtual bool applyParams(float freq, float bw, uint8_t sf, uint8_t cr) = 0;
 
@@ -119,6 +122,7 @@ public:
 
   /// Treat transmission, a pending interrupt, packet reception or channel activity as busy.
   bool isReceiving() override;
+  bool isReceivingFrame() override;
   /// Report an unread receive completion without probing the radio again.
   bool hasPendingReceive() const override;
 
@@ -132,6 +136,10 @@ public:
 #endif
   /// Check whether a retune or power change is waiting for a safe transition.
   bool applyPending() const { return paramsPending || powerPending; }
+  /// Report whether the requested output power is waiting for TX completion.
+  bool powerApplyPending() const { return powerPending; }
+  /// Report whether this power is already active and verified.
+  bool powerApplied(int8_t dbm) const { return powerValid && !powerPending && applied.power == dbm; }
   /// Require a valid matching profile, successful settings and no deferred changes.
   bool ready(const LoRaProfile& p) const {
     return paramsValid && powerValid && !paramsPending && !powerPending && applied == p && p.valid();
@@ -146,12 +154,12 @@ public:
   bool authorize(const LoRaProfile& p);
   /// Disable transmission, configure a valid profile and optionally restore permission when ready.
   void configure(const LoRaProfile& p, bool restore);
-  /// Apply MHz, kHz, spreading factor and coding rate now or defer until the packet completes.
-  void setParams(float freq, float bw, uint8_t sf, uint8_t cr);
+  /// Return whether the requested modulation applied or was deferred.
+  bool setParams(float freq, float bw, uint8_t sf, uint8_t cr);
   /// Obtain a seed from the radio for the mesh scheduling generator.
   uint32_t getRngSeed();
-  /// Set output power in dBm or defer the hardware change until transmission ends.
-  void setTxPower(int8_t dbm);
+  /// Return whether the requested output power applied or was deferred.
+  bool setTxPower(int8_t dbm);
 
   /// Read instantaneous received power in dBm.
   virtual float getCurrentRSSI() =0;

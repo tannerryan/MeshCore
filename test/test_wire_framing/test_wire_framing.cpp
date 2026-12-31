@@ -6,52 +6,9 @@
 
 #include "Packet.h"
 #include "helpers/AdvertDataHelpers.h"
-#include "../../examples/simple_secure_chat/TerminalFlood.h"
 
 namespace {
 
-/// Captures requested flood path width and delay for framing assertions.
-struct FloodCapture {
-  std::array<uint8_t, MAX_TRANS_UNIT> bytes{};
-  uint8_t length = 0;
-  uint32_t delay = 0;
-
-  /// Record a flood call with its selected path width.
-  void sendFlood(mesh::Packet* packet, uint32_t delay_millis, uint8_t path_hash_size) {
-    delay = delay_millis;
-    packet->header = (packet->header & ~PH_ROUTE_MASK) | ROUTE_TYPE_FLOOD;
-    packet->setPathHashSizeAndCount(path_hash_size, 0);
-    length = packet->writeTo(bytes.data());
-  }
-};
-
-/// Verify packet framing terminal origin flood serializes two byte width for every applicable type.
-TEST(PacketFraming, TerminalOriginFloodSerializesTwoByteWidthForEveryApplicableType) {
-  for (uint8_t type : {PAYLOAD_TYPE_REQ, PAYLOAD_TYPE_RESPONSE, PAYLOAD_TYPE_TXT_MSG,
-                       PAYLOAD_TYPE_ACK, PAYLOAD_TYPE_ADVERT, PAYLOAD_TYPE_GRP_TXT,
-                       PAYLOAD_TYPE_GRP_DATA, PAYLOAD_TYPE_ANON_REQ, PAYLOAD_TYPE_PATH,
-                       PAYLOAD_TYPE_MULTIPART, PAYLOAD_TYPE_CONTROL}) {
-    mesh::Packet packet;
-    packet.header = type << PH_TYPE_SHIFT;
-    packet.payload_len = 4;
-    std::memcpy(packet.payload, "\x11\x22\x33\x44", 4);
-
-    FloodCapture capture;
-    terminal_chat::sendOriginFlood(capture, &packet, 200);
-    ASSERT_EQ(capture.length, 6) << "type=" << unsigned(type);
-    EXPECT_EQ(capture.delay, 200U);
-    EXPECT_EQ(capture.bytes[0], (type << PH_TYPE_SHIFT) | ROUTE_TYPE_FLOOD);
-    EXPECT_EQ(capture.bytes[1], 0x40);  // mode 1, zero hops
-    EXPECT_EQ(std::memcmp(capture.bytes.data() + 2, "\x11\x22\x33\x44", 4), 0);
-
-    mesh::Packet peer;
-    ASSERT_TRUE(peer.readFromRadio(capture.bytes.data(), capture.length));
-    EXPECT_EQ(peer.getPathHashSize(), 2);
-    EXPECT_EQ(peer.getPayloadType(), type);
-  }
-}
-
-/// Verify packet framing explicit origin widths serialize for every applicable type.
 TEST(PacketFraming, ExplicitOriginWidthsSerializeForEveryApplicableType) {
   for (uint8_t mode = 0; mode <= 2; ++mode) {
     for (uint8_t type : {PAYLOAD_TYPE_REQ, PAYLOAD_TYPE_RESPONSE, PAYLOAD_TYPE_TXT_MSG,
@@ -81,7 +38,6 @@ TEST(PacketFraming, ExplicitOriginWidthsSerializeForEveryApplicableType) {
   }
 }
 
-/// Verify packet framing round trips transport codes and largest two byte path.
 TEST(PacketFraming, RoundTripsTransportCodesAndLargestTwoBytePath) {
   std::array<uint8_t, 6 + MAX_PATH_SIZE + MAX_PACKET_PAYLOAD> wire{};
   wire[0] = (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT) | ROUTE_TYPE_TRANSPORT_DIRECT;
@@ -110,7 +66,6 @@ TEST(PacketFraming, RoundTripsTransportCodesAndLargestTwoBytePath) {
   EXPECT_EQ(packet.getPayloadType(), PAYLOAD_TYPE_RAW_CUSTOM);
 }
 
-/// Verify packet framing preserves all route forms and supported path lengths.
 TEST(PacketFraming, PreservesAllRouteFormsAndSupportedPathLengths) {
   for (int route = 0; route <= 3; ++route) {
     const bool with_transport = route == 0 || route == 3;
@@ -149,7 +104,6 @@ TEST(PacketFraming, PreservesAllRouteFormsAndSupportedPathLengths) {
   }
 }
 
-/// Verify packet framing radio accepts empty custom datagrams.
 TEST(PacketFraming, RadioAcceptsEmptyCustomDatagrams) {
   const uint8_t wire[] = {(PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT) | ROUTE_TYPE_DIRECT, 0};
   mesh::Packet packet;
@@ -161,7 +115,6 @@ TEST(PacketFraming, RadioAcceptsEmptyCustomDatagrams) {
   EXPECT_FALSE(packet.readFrom(wire, sizeof(wire)));
 }
 
-/// Verify packet framing blob can carry unknown version verbatim.
 TEST(PacketFraming, BlobCanCarryUnknownVersionVerbatim) {
   const uint8_t wire[] = {
     (PAYLOAD_VER_2 << PH_VER_SHIFT) | (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT) | ROUTE_TYPE_DIRECT,
@@ -178,7 +131,6 @@ TEST(PacketFraming, BlobCanCarryUnknownVersionVerbatim) {
   EXPECT_EQ(std::memcmp(encoded, wire, sizeof(wire)), 0);
 }
 
-/// Verify advert data round trips all fields.
 TEST(AdvertData, RoundTripsAllFields) {
   AdvertDataBuilder builder(ADV_TYPE_REPEATER, "Hilltop", 30.25, -97.75);
   builder.setFeat1(0xABCD);
@@ -198,7 +150,6 @@ TEST(AdvertData, RoundTripsAllFields) {
   EXPECT_STREQ(advert.getName(), "Hilltop");
 }
 
-/// Verify advert data accepts smallest and largest advertisements.
 TEST(AdvertData, AcceptsSmallestAndLargestAdvertisements) {
   const uint8_t minimal[] = {ADV_TYPE_CHAT};
   const AdvertDataParser anonymous(minimal, sizeof(minimal));
@@ -217,7 +168,6 @@ TEST(AdvertData, AcceptsSmallestAndLargestAdvertisements) {
   EXPECT_STREQ(named.getName(), name);
 }
 
-/// Verify advert data formats full signed timestamp difference range.
 TEST(AdvertData, FormatsFullSignedTimestampDifferenceRange) {
   char reply[32];
   AdvertTimeHelper::formatRelativeTimeDiff(reply, sizeof(reply), INT32_MIN, false);

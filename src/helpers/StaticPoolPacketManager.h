@@ -11,6 +11,13 @@ class PacketQueue {
     uint32_t scheduled_for;
     uint8_t priority;
     bool airtime;
+    bool ready;
+
+    /// Keep observed deadlines due through prolonged radio holds and wraps.
+    bool due(uint32_t now) {
+      if (static_cast<int32_t>(now - scheduled_for) >= 0) ready = true;
+      return ready;
+    }
   };
 
   std::unique_ptr<Entry[]> _entries;
@@ -26,6 +33,13 @@ public:
   bool add(mesh::Packet* packet, uint8_t priority, uint32_t scheduled_for, bool airtime = false);
   /// Preserve protocol and radio deadlines when the duty cycle changes.
   void retryAirtimeWaits(uint32_t now);
+  /// Shorten a future protocol delay without disturbing an observed deadline.
+  void advance(int i, uint32_t now, uint32_t delay) {
+    if (i < 0 || i >= _num) return;
+    auto& entry = _entries[i];
+    if (!entry.airtime && !entry.due(now) && entry.scheduled_for - now > delay)
+      entry.scheduled_for = now + delay;
+  }
   /// Count all queued packets, including future deliveries.
   int count() const { return _num; }
   /// Return the number of entries allocated for this queue.
@@ -39,6 +53,8 @@ public:
   }
   /// Remove and return a packet by index, preserving the order of the rest.
   mesh::Packet* removeByIdx(int i);
+  /// Displace the newest lowest-priority packet waiting solely for airtime.
+  mesh::Packet* removeAirtimeWait(uint32_t now, bool reserveWait);
 };
 
 /// Share a fixed packet pool between the outbound and delayed receive queues.
@@ -64,6 +80,7 @@ public:
   void free(mesh::Packet* packet) override;
   /// Schedule an outbound packet and release it if the queue is full.
   void queueOutbound(mesh::Packet* packet, uint8_t priority, uint32_t scheduled_for, bool airtime = false) override;
+  void advanceOutbound(int i, uint32_t now, uint32_t delay) override { send_queue.advance(i, now, delay); }
   void retryAirtimeWaits(uint32_t now) override { send_queue.retryAirtimeWaits(now); }
   /// Take the highest-priority due packet, optionally returning its priority.
   mesh::Packet* getNextOutbound(uint32_t now, uint8_t* priority = nullptr) override;
@@ -73,6 +90,9 @@ public:
   int getOutboundTotal() const override;
   /// Return the number of packets available for allocation.
   int getFreeCount() const override;
+  mesh::Packet* removeAirtimeWait(uint32_t now, bool reserveWait) override {
+    return send_queue.removeAirtimeWait(now, reserveWait);
+  }
   /// Borrow a pending transmission by index without removing it.
   mesh::Packet* getOutboundByIdx(int i) override;
   /// Remove an outbound packet by index and transfer responsibility for releasing it.

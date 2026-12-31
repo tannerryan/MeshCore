@@ -56,7 +56,7 @@ constexpr Preset Presets[] = {
   {"idahomesh", "wss://mqtt.idahomesh.org:443/mqtt", "mqtt.idahomesh.org", 86400, true, false},
   {"ntxmesh", "wss://ntxmesh.dhovin.me:8883", "ntxmesh.dhovin.me", 86400, true, false},
   {"bsmesh", "wss://mqtt.bsmesh.de:8885", "mqtt.bsmesh.de", 86400, true, false},
-  {"marwoj", "mqtts://mqtt.marwoj.net:8883", "", 86400, true, false},
+  {"marwoj", "mqtts://mqtt.marwoj.net:8883", "mqtt.marwoj.net", 86400, true, false},
   {"sacmesh", "wss://mqtt.sacmesh.org:443/", "mqtt.sacmesh.org", 86400, true, false},
   {"upstatemesh", "wss://mqtt.upst8me.sh:443/mqtt", "mqtt.upst8me.sh", 86400, true, false},
   {"comchan", "wss://obs.comchan.net:443/", "obs.comchan.net", 86400, true, false},
@@ -132,7 +132,13 @@ bool brokerUri(const char* uri) {
   } else {
     return false;
   }
-  if (!*host || *host == '/' || *host == '?' || *host == '#') return false;
+  const char* end = host + strcspn(host, "/?");
+  if (host == end || *host == ':') return false;
+  if (*host == '[') {
+    const char* close = strchr(host, ']');
+    if (!close || close == host + 1 || close >= end ||
+        (close + 1 != end && close[1] != ':')) return false;
+  }
   for (; *host; ++host) {
     if (*host <= 0x20 || *host == '@' || *host == '#' || *host == 92) return false;
   }
@@ -257,7 +263,7 @@ bool endpoint(const BrokerConfig& config, BrokerEndpoint& result) {
     return true;
   }
   if (const Preset* preset = findPreset(config.preset)) {
-    const bool passwordAuth = strcmp(preset->name, "inwmesh") == 0 || strcmp(preset->name, "marwoj") == 0;
+    const bool passwordAuth = strcmp(preset->name, "inwmesh") == 0;
     result = {preset->uri, preset->audience, preset->lifetime, preset->retain, preset->meshRank,
               passwordAuth, false, false, static_cast<uint16_t>(preset->meshRank ? 45 : 55)};
     return true;
@@ -474,8 +480,9 @@ bool configure(Config& config, const char* setting, const char* value) {
     return true;
   }
   if (strcmp(field, "server") == 0) {
+    if (!brokerUri(value)) return false;
     if (strcmp(broker.uri, value) == 0) return true;
-    if (!brokerUri(value) || !assign(broker.uri, value)) return false;
+    if (!assign(broker.uri, value)) return false;
     assign(broker.audience, "");
     assign(broker.username, "");
     assign(broker.password, "");

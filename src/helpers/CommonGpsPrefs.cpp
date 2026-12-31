@@ -138,17 +138,19 @@ bool CommonGpsPrefs::handleCommand(const char* command, SensorManager& sensors, 
       const long longitude = location->getLongitude();
       char pos[40];
       snprintf(pos, sizeof(pos), "%.6f, %.6f", latitude / 1e6, longitude / 1e6);
-      if (location->isValid()) {
+      const uint32_t seconds = location->getLastFixAge();
+      if (location->isValid() && seconds == 0) {
         snprintf(reply, 160, "> Fix (%ld sat): %s", location->satellitesCount(), pos);
       } else {
         char age[12];
-        formatDuration(age, sizeof(age), location->getLastFixAge());
+        formatDuration(age, sizeof(age), seconds);
         snprintf(reply, 160, "> Fix %s ago (%ld sat)%s%s: %s", age, location->satellitesCount(),acq[0] ? ", " : "", acq, pos);
       }
     }
     return true;
   }
-  if (memcmp(command, "gps once", 8) == 0) {    // before "gps on"
+  const bool syncOnce = strcmp(command, "gps once -s") == 0;
+  if (syncOnce || strcmp(command, "gps once") == 0) {
     LocationProvider* location = sensors.getLocationProvider();
 
     if (location == nullptr) {
@@ -161,13 +163,12 @@ bool CommonGpsPrefs::handleCommand(const char* command, SensorManager& sensors, 
       return true;
     }
 
-    if (strstr(command, " -s") != nullptr) location->syncTime();
-
     const char* state = !location->isGpsOn() ? "turning on and acquiring"
         : (location->getGpsPeriod() > 0 && !location->isActive()) ? "waking gps"
         : "gps already on";
 
     if (location->startOnce()) {
+      if (syncOnce) location->syncTime();
       snprintf(reply, 160, "OK - %s", state);
     } else { 
       strcpy(reply, "Error, gps once not supported");
@@ -175,7 +176,7 @@ bool CommonGpsPrefs::handleCommand(const char* command, SensorManager& sensors, 
 
     return true;
   }
-  if (memcmp(command, "gps on", 6) == 0) {
+  if (strcmp(command, "gps on") == 0) {
     if (!setGpsEnabled(sensors, true)) {
       strcpy(reply, "Error, gps toggle not found");
     } else {
@@ -183,7 +184,7 @@ bool CommonGpsPrefs::handleCommand(const char* command, SensorManager& sensors, 
     }
     return true;
   }
-  if (memcmp(command, "gps off", 7) == 0) {
+  if (strcmp(command, "gps off") == 0) {
     if (!setGpsEnabled(sensors, false)) {
       strcpy(reply, "Error, gps toggle not found");
     } else {
@@ -199,7 +200,7 @@ bool CommonGpsPrefs::handleCommand(const char* command, SensorManager& sensors, 
     }
     return true;
   }
-  if (memcmp(command, "gps period ", 11) == 0) {
+  if (strncmp(command, "gps period ", 11) == 0) {
     uint32_t period;
     if (!parseDuration(command + 11, period)) {
       strcpy(reply, "Error, invalid gps period");
@@ -222,7 +223,7 @@ bool CommonGpsPrefs::handleCommand(const char* command, SensorManager& sensors, 
     }
     return true;
   }
-  if (memcmp(command, "gps firstfix ", 13) == 0) {
+  if (strncmp(command, "gps firstfix ", 13) == 0) {
     LocationProvider* location = sensors.getLocationProvider();
     uint32_t seconds;
     if (location == nullptr) {
@@ -236,7 +237,7 @@ bool CommonGpsPrefs::handleCommand(const char* command, SensorManager& sensors, 
     }
     return true;
   }
-  if (memcmp(command, "gps sync", 8) == 0) {
+  if (strcmp(command, "gps sync") == 0) {
     LocationProvider* location = sensors.getLocationProvider();
     if (location == nullptr) {
       strcpy(reply, "Error, gps provider not found");
@@ -263,7 +264,7 @@ bool CommonGpsPrefs::handleCommand(const char* command, SensorManager& sensors, 
     return true;
   }
 #ifdef GPS_GUARD
-  if (memcmp(command, "gps guard", 9) == 0 || memcmp(command, "gps fence", 9) == 0 ||
+  if (strncmp(command, "gps guard", 9) == 0 || strncmp(command, "gps fence", 9) == 0 ||
       strcmp(command, "gps ref") == 0) {
     LocationProvider* location = sensors.getLocationProvider();
     GpsGuard* guard = location != nullptr ? location->getGuard() : nullptr;
@@ -291,7 +292,7 @@ bool CommonGpsPrefs::handleCommand(const char* command, SensorManager& sensors, 
       }
     } else if (strcmp(command, "gps fence") == 0) {
       sprintf(reply, "> %lu", (unsigned long)guard->getFence());
-    } else if (memcmp(command, "gps fence ", 10) == 0) {
+    } else if (strncmp(command, "gps fence ", 10) == 0) {
       char* end;
       unsigned long metres = strtoul(command + 10, &end, 10);
       if (command[10] == '\0' || *end != '\0' || metres > 20000000UL) {  // at most half the Earth

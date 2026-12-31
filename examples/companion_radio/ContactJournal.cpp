@@ -5,6 +5,7 @@
 
 namespace {
 constexpr char Checkpoint[] = "/contacts3";
+constexpr char Backup[] = "/contacts3.bak";
 constexpr uint16_t JournalLimit = 8192;
 constexpr uint16_t Deleted = UINT16_MAX;
 
@@ -115,7 +116,7 @@ bool verify(File& file, size_t bytes, uint32_t& crc) {
 
 #ifdef NRF52_PLATFORM
 /// Validate every M1 checkpoint record before any contact is restored.
-bool checkpointContents(File& file) {
+bool checkpointContents(File& file, uint8_t* generation = nullptr) {
   const size_t end = file.size() - 4;
   uint8_t epoch = 0;
   bool seen = false;
@@ -127,6 +128,7 @@ bool checkpointContents(File& file) {
     epoch = record.epoch;
     seen = true;
   }
+  if (seen && generation) *generation = epoch;
   return file.position() == end && healthy();
 }
 #endif
@@ -148,53 +150,110 @@ void ContactJournal::mark(const uint8_t* key) {
 
 bool ContactJournal::load(FILESYSTEM* fs, DataStoreHost* host) {
   reset();
+  blocked = !loadVerified(fs, host);
+  return !blocked;
+}
+
+bool ContactJournal::loadVerified(FILESYSTEM* fs, DataStoreHost* host) {
 #ifdef NRF52_PLATFORM
-  File base = contact_snapshot::open(fs, Checkpoint, checkpointContents);
+  File base = contact_snapshot::open(fs, Checkpoint, [](File& file) { return checkpointContents(file); });
 #else
-  File base = contact_snapshot::open(fs, Checkpoint);
+  File base = fs->open(Checkpoint);
+  if (!base && file_snapshot::missing(fs, Checkpoint)) base = fs->open(Backup);
 #endif
-  if (!base) return file_snapshot::missing(fs, Checkpoint) && file_snapshot::missing(fs, "/contacts3.bak");
-  uint16_t slot = 0;
-  size_t limit = base.size() - base.position(); // M1 has matching header and trailer sizes.
+  if (!base) return file_snapshot::missing(fs, Checkpoint) && file_snapshot::missing(fs, Backup);
+  const size_t start = base.position();
+  const size_t limit = base.size() - base.position(); // M1 has matching header and trailer sizes.
+  if (limit == start) {
+#ifndef NRF52_PLATFORM
+    checkpointSize = 0;
+#endif
+    return healthy();
+  }
+
+  Record first;
+  if (limit < start || (limit - start) % sizeof(Record) ||
+      (limit - start) / sizeof(Record) > MAX_CONTACTS ||
+      !readItem(base, first) || first.epoch > 1 || !base.seek(start) || !healthy()) return false;
+  epoch = first.epoch;
+  File file = fs->open(journal(epoch));
+  if (!file && (!healthy() || !file_snapshot::missing(fs, journal(epoch)))) return false;
+  if (file && file.size() > JournalLimit) return false;
+#ifndef NRF52_PLATFORM
+  // Do not expose a partial generation to the host if either file is unreadable.
   while (base.position() < limit) {
     Record rec;
-    if (!readItem(base, rec) || rec.epoch > 1 || (slot && rec.epoch != epoch) || !rec.restore(host, slot++)) return false;
-    epoch = rec.epoch;
+    if (!readItem(base, rec) || !rec.valid() || rec.epoch != epoch) return false;
   }
-  base.close();
-  if (!slot) return healthy();
-  if (!healthy()) return false;
-  compact = false;
-  File file = fs->open(journal(epoch));
-  if (!file) return healthy() && file_snapshot::missing(fs, journal(epoch));
-  if (file.size() > JournalLimit) return false;
-  while (file.size() - end >= 2) {
-    uint8_t header[2];
-    if (!readItem(file, header) || !header[0] || header[0] > MaxChanges || header[1] != epoch) return false;
-    const size_t length = batchSize(header[0]);
-    if (file.size() - end < length) break;
-    uint32_t crc = lora::checksum(~0U, header, sizeof(header)), stored;
-    if (!verify(file, header[0] * sizeof(Entry), crc) || !readItem(file, stored) || crc != stored) return false;
+  if (!base.seek(0)) return false;
+  checkpointSize = base.size();
+#endif
 
-    // Free every touched slot first, then insert in final order, even at capacity.
-    for (int pass = 0; pass < 2; ++pass) {
-      if (!file.seek(end + sizeof(header))) return false;
+  auto replay = [&](bool apply) {
+    end = 0;
+    while (file.size() - end >= 2) {
+      uint8_t header[2];
+      if (!file.seek(end) || !readItem(file, header) || !header[0] ||
+          header[0] > MaxChanges || header[1] != epoch) return false;
+      const size_t length = batchSize(header[0]);
+      if (file.size() - end < length) break;
+      uint32_t crc = lora::checksum(~0U, header, sizeof(header)), stored;
       for (uint8_t i = 0; i < header[0]; ++i) {
         Entry entry;
-        if (!readItem(file, entry) || entry.record.epoch != epoch) return false;
-        if (!pass) host->onContactRemoved(entry.record.key);
-        else if (entry.slot != Deleted && !entry.record.restore(host, entry.slot)) return false;
+        if (!readItem(file, entry) || entry.record.epoch != epoch ||
+            (entry.slot != Deleted && (entry.slot >= MAX_CONTACTS || !entry.record.valid()))) return false;
+        crc = lora::checksum(crc, &entry, sizeof(entry));
       }
+      if (!readItem(file, stored) || crc != stored || !healthy()) return false;
+
+      // Free touched slots first, then insert in final order, even at capacity.
+      if (apply) {
+        for (int pass = 0; pass < 2; ++pass) {
+          if (!file.seek(end + sizeof(header))) return false;
+          for (uint8_t i = 0; i < header[0]; ++i) {
+            Entry entry;
+            if (!readItem(file, entry)) return false;
+            if (!pass) host->onContactRemoved(entry.record.key);
+            else if (entry.slot != Deleted && !entry.record.restore(host, entry.slot)) return false;
+          }
+        }
+      }
+      end += length;
     }
-    end += length;
-    if (!file.seek(end)) return false;
+    return healthy();
+  };
+#ifndef NRF52_PLATFORM
+  if (file && !replay(false)) return false;
+#endif
+  uint16_t slot = 0;
+  while (base.position() < limit) {
+    Record rec;
+    if (!readItem(base, rec) || rec.epoch != epoch || !rec.restore(host, slot++)) return false;
   }
-  compact = end != file.size();
-  file.close();
-  return healthy();
+  base.close();
+  if (!healthy()) return false;
+  if (file && !replay(true)) return false;
+  compact = file && end != file.size();
+  return true;
 }
 
 bool ContactJournal::save(FILESYSTEM* fs, DataStoreHost* host, bool (*filter)(const ContactInfo&)) {
+  if (blocked) return false;
+#ifndef NRF52_PLATFORM
+  File base = fs->open(Checkpoint);
+  const bool primary = static_cast<bool>(base);
+  if (!base) {
+    if (!file_snapshot::missing(fs, Checkpoint)) return false;
+    base = fs->open(Backup);
+    if (!base && (checkpointSize >= 0 || !file_snapshot::missing(fs, Backup))) return false;
+  }
+  if (base) {
+    Record first;
+    if (checkpointSize < 0 || base.size() != static_cast<size_t>(checkpointSize) ||
+        (base.size() && (!readItem(base, first) || first.epoch != epoch))) return false;
+    base.close();
+  }
+#endif
   const uint32_t start = revision;
   const uint8_t pending = count;
   const size_t length = batchSize(pending);
@@ -203,13 +262,16 @@ bool ContactJournal::save(FILESYSTEM* fs, DataStoreHost* host, bool (*filter)(co
   if (compact || !pending || end + length > JournalLimit) {
     compact = true;
     const uint8_t next = epoch ^ 1;
+    // Only clear a journal after its previous backup has been retired.
+    auto clearInactive = [&] {
+      return file_snapshot::missing(fs, journal(next)) || fs->remove(journal(next));
+    };
 #ifndef NRF52_PLATFORM
     // A cut after promotion can leave a stale backup. Only the current
     // checkpoint and its journal can back the next replacement.
-    if (fs->exists(Checkpoint) && !file_snapshot::removeIfPresent(fs, "/contacts3.bak")) return false;
+    if (primary && !file_snapshot::removeIfPresent(fs, Backup)) return false;
+    if (!clearInactive()) return false;
 #endif
-    // Clear only the inactive generation before switching the checkpoint.
-    if (!file_snapshot::missing(fs, journal(next)) && !fs->remove(journal(next))) return false;
     auto write = [&](File& file) {
       ContactInfo c;
       Record record;
@@ -225,14 +287,22 @@ bool ContactJournal::save(FILESYSTEM* fs, DataStoreHost* host, bool (*filter)(co
       uint32_t actual = ~0U;
       return verify(file, slot * sizeof(Record), actual) && actual == crc;
     };
+    bool promoted;
 #ifdef NRF52_PLATFORM
-    if (!contact_snapshot::save(fs, Checkpoint, write, valid, checkpointContents) || !healthy()) return false;
+    uint8_t selected = epoch;
+    const bool cleaned = contact_snapshot::save(fs, Checkpoint, write, valid,
+        [&](File& file) { return checkpointContents(file, &selected); }, &promoted,
+        [&] { return selected == epoch && clearInactive(); });
 #else
-    if (!contact_snapshot::save(fs, Checkpoint, write, valid) || !healthy()) return false;
+    const bool cleaned = contact_snapshot::save(fs, Checkpoint, write, valid, &promoted);
+#endif
+    if (!promoted) return false;
+#ifndef NRF52_PLATFORM
+    checkpointSize = slot * sizeof(Record);
 #endif
     epoch = next;
     end = 0;
-    file_snapshot::removeIfPresent(fs, journal(epoch ^ 1));
+    if (cleaned) file_snapshot::removeIfPresent(fs, journal(epoch ^ 1));
     compact = !slot || start != revision;
   } else {
     const char* path = journal(epoch);

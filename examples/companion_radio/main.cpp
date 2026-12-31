@@ -7,16 +7,6 @@
 #include <ESPmDNS.h>
 #endif
 
-/// Parse unsigned decimal input without relying on target C library conversion.
-static uint32_t _atoi(const char* sp) {
-  uint32_t n = 0;
-  while (*sp && *sp >= '0' && *sp <= '9') {
-    n *= 10;
-    n += (*sp++ - '0');
-  }
-  return n;
-}
-
 // interface manager
 #include <helpers/MultiSerialInterface.h>
 MultiSerialInterface interface_manager;

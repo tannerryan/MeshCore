@@ -7,32 +7,25 @@
 /// Maintain a volatile mesh clock by accumulating elapsed milliseconds.
 class VolatileRTCClock : public mesh::RTCClock {
   uint32_t base_time;
-  uint32_t fractional_ms;
-  uint32_t prev_millis;
+  uint64_t prev_millis;
 public:
   /// Start at a fixed fallback timestamp until another source sets the clock.
-  VolatileRTCClock() : base_time(1715770351), fractional_ms(0), prev_millis(millis()) {}
+  VolatileRTCClock() : base_time(1715770351), prev_millis(arduinoUptimeMillis()) {}
   /// Return Unix seconds as of the last tick or explicit update.
   uint32_t getCurrentTime() override { return base_time; }
   /// Set Unix seconds and reset the fractional time accumulator.
   void setCurrentTime(uint32_t time) override {
     base_time = time;
-    fractional_ms = 0;
-    prev_millis = arduinoMonotonicMillis();
+    prev_millis = arduinoUptimeMillis();
   }
 
-  /// Advance by elapsed whole seconds and carry unused milliseconds into the next tick.
+  /// Advance by whole seconds, retaining the fractional remainder.
   void tick() override {
-    const uint32_t now = arduinoMonotonicMillis();
-    const uint32_t elapsed = now - prev_millis;
-    prev_millis = now;
-    const uint32_t toNextSecond = 1000 - fractional_ms;
-    if (elapsed < toNextSecond) {
-      fractional_ms += elapsed;
-    } else {
-      const uint32_t remaining = elapsed - toNextSecond;
-      base_time += 1 + remaining / 1000;
-      fractional_ms = remaining % 1000;
+    const uint64_t elapsed = arduinoUptimeMillis() - prev_millis;
+    if (elapsed >= 1000) {
+      const uint64_t seconds = elapsed / 1000;
+      base_time += seconds;
+      prev_millis += seconds * 1000;
     }
   }
 };

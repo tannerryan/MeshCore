@@ -105,8 +105,16 @@ public:
   void handleReturnPathRetry(const ContactInfo& contact, const uint8_t*, uint8_t) override {
     repaired = lookupContactByPubKey(contact.id.pub_key, PUB_KEY_SIZE);
   }
-  /// Ignore path events in this contact lookup fixture.
-  void onContactPathUpdated(const ContactInfo&) override {}
+  int paths = 0, edits = 0;
+  /// Count all returned paths and those that require a save.
+  void onContactPathUpdated(const ContactInfo&, bool changed) override {
+    ++paths;
+    if (changed) ++edits;
+  }
+  using BaseChatMesh::onContactPathRecv;
+  uint8_t extras = 0;
+  /// Select the number of optional ACKs.
+  uint8_t getExtraAckTransmitCount() const override { return extras; }
   bool acceptMessages = true;
   /// Simulate a companion accepting or rejecting a direct message.
   bool onMessageRecv(const ContactInfo&, mesh::Packet*, uint32_t, const char*) override { return acceptMessages; }
@@ -216,6 +224,44 @@ TEST(ContactSync, ClockRecoveryOnlyAdvances) {
   EXPECT_EQ(1700000011U, fx.rtc.getCurrentTime());
 }
 
+/// A repeated route can still carry an ACK and request a reciprocal reply.
+TEST(ContactSync, RepeatedPathOnlyNotifies) {
+  MeshFixture fx;
+  fx.chat.begin();
+  ContactInfo peer{};
+  uint8_t path[] = {7, 9};
+  uint8_t ack[4] = {};
+  auto receive = [&](uint8_t len) {
+    return fx.chat.onContactPathRecv(peer, nullptr, 0, path, len, PAYLOAD_TYPE_ACK, ack, sizeof(ack));
+  };
+  ASSERT_TRUE(receive(0x41));
+  fx.chat.pending = {1, 0, {}, true};
+  fx.rtc.setCurrentTime(peer.lastmod + 1);
+  EXPECT_TRUE(receive(0x41));
+  EXPECT_FALSE(fx.chat.pending.occupied);
+  EXPECT_NE(peer.lastmod, fx.rtc.getCurrentTime());
+  ++path[1];
+  EXPECT_TRUE(receive(0x41));
+  EXPECT_TRUE(receive(2));
+  EXPECT_EQ(fx.chat.paths, 4);
+  EXPECT_EQ(fx.chat.edits, 3);
+}
+
+/// Extended attempts must fit the receiver's padding rules.
+TEST(ContactSync, PlainTextAttemptRange) {
+  MeshFixture fx;
+  fx.chat.begin();
+  fx.radio.setTxAllowed(true);
+  ContactInfo peer{};
+  peer.shared_secret_valid = true;
+  uint32_t ack, timeout;
+  for (int attempt : {3, 4, 254, 255}) {
+    const int result = fx.chat.sendMessage(peer, 1, attempt, "hello", ack, timeout);
+    EXPECT_EQ(result == MSG_SEND_FAILED, attempt == 255);
+  }
+  EXPECT_EQ(fx.mgr.getOutboundTotal(), 3);
+}
+
 /// A full inbox must leave the same packet eligible for a later delivery.
 TEST(ContactSync, RejectedMessagesCanBeRetriedWithoutAnEarlyAck) {
   for (bool signedPost : {false, true}) {
@@ -242,6 +288,10 @@ TEST(ContactSync, RejectedMessagesCanBeRetriedWithoutAnEarlyAck) {
     EXPECT_EQ(stored->sync_since, 0U);
 
     fx.chat.acceptMessages = true;
+    if (!signedPost) {
+      fx.chat.extras = 1;
+      while (fx.mgr.getFreeCount() > 1) ASSERT_NE(fx.mgr.allocNew(), nullptr);
+    }
     ASSERT_FALSE(fx.tables.checkAndMark(&packet));
     fx.chat.onPeerDataRecv(&packet, PAYLOAD_TYPE_TXT_MSG, 0, secret, data, 10);
     EXPECT_TRUE(fx.tables.wasSeen(&packet));
@@ -251,7 +301,6 @@ TEST(ContactSync, RejectedMessagesCanBeRetriedWithoutAnEarlyAck) {
   }
 }
 
-/// Verify contact sync only new room posts advance the cursor.
 TEST(ContactSync, OnlyNewRoomPostsAdvanceTheCursor) {
   MeshFixture fx;
   ContactInfo room{};
@@ -278,7 +327,6 @@ TEST(ContactSync, OnlyNewRoomPostsAdvanceTheCursor) {
   }
 }
 
-/// Verify empty contact slots unconfigured slots do not match lookups.
 TEST(EmptyContactSlots, UnconfiguredSlotsDoNotMatchLookups) {
   MeshFixture fx;
   uint8_t unconfigured_key[PUB_KEY_SIZE] = {};
@@ -290,7 +338,6 @@ TEST(EmptyContactSlots, UnconfiguredSlotsDoNotMatchLookups) {
   EXPECT_FALSE(ContactInfo::isEmptyKey(unconfigured_key));
 }
 
-/// Verify empty contact slots search peers by hash skips empty anon slots and finds real zero prefix peer.
 TEST(EmptyContactSlots, SearchPeersByHashSkipsEmptyAnonSlotsAndFindsRealZeroPrefixPeer) {
   MeshFixture fx;
   const uint8_t zero_hash = 0x00;
@@ -325,7 +372,6 @@ TEST(EmptyContactSlots, SearchPeersByHashSkipsEmptyAnonSlotsAndFindsRealZeroPref
   EXPECT_STREQ("Alice", by_name->name);
 }
 
-/// Verify empty contact slots populated transient anon slot still matches even when lastmod is zero.
 TEST(EmptyContactSlots, PopulatedTransientAnonSlotStillMatchesEvenWhenLastmodIsZero) {
   MeshFixture fx;
   const uint8_t zero_hash = 0x00;
@@ -342,7 +388,6 @@ TEST(EmptyContactSlots, PopulatedTransientAnonSlotStillMatchesEvenWhenLastmodIsZ
   EXPECT_NE(nullptr, fx.chat.lookupContactByPubKey(anon.id.pub_key, PUB_KEY_SIZE));
 }
 
-/// Verify empty contact slots reset removes populated transient and permanent contacts.
 TEST(EmptyContactSlots, ResetRemovesPopulatedTransientAndPermanentContacts) {
   MeshFixture fx;
   ContactInfo transient{};
@@ -364,13 +409,31 @@ TEST(EmptyContactSlots, ResetRemovesPopulatedTransientAndPermanentContacts) {
   EXPECT_EQ(nullptr, fx.chat.searchContactsByPrefix("Ali"));
 }
 
+/// Match the longest stored name without reading past its terminating byte.
+TEST(EmptyContactSlots, ContactPrefixRejectsOverlongInput) {
+  MeshFixture fx;
+  ContactInfo peer{};
+  peer.type = ADV_TYPE_CHAT;
+  peer.id.pub_key[0] = 42;
+  memset(peer.name, 'N', sizeof(peer.name) - 1);
+  peer.name[sizeof(peer.name) - 1] = 0;
+  ASSERT_TRUE(fx.chat.addContact(peer));
+
+  char prefix[sizeof(peer.name) + 1];
+  memset(prefix, 'N', sizeof(prefix) - 1);
+  prefix[sizeof(peer.name) - 1] = 0;
+  ASSERT_NE(nullptr, fx.chat.searchContactsByPrefix(prefix));
+  prefix[sizeof(peer.name) - 1] = 'N';
+  prefix[sizeof(peer.name)] = 0;
+  EXPECT_EQ(nullptr, fx.chat.searchContactsByPrefix(prefix));
+}
+
 /// Run empty-slot lookup and contact state checks.
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
 
-/// Verify empty contact slots deletion preserves next unsent contact.
 TEST(EmptyContactSlots, DeletionPreservesNextUnsentContact) {
   MeshFixture fx;
   for (uint8_t id = 1; id <= 5; ++id) {
@@ -435,6 +498,23 @@ TEST(ContactSync, TemporaryDeletionAndPromotionPreserveSavedCapacity) {
   while (iter.hasNext(&fx.chat, peer)) ++count;
   EXPECT_EQ(MAX_CONTACTS, count);
   EXPECT_TRUE(peer.id.matches(temp.id));
+}
+
+/// A second encoding of one ACK cannot consume a newly armed matching record.
+TEST(DirectAck, MixedFormsConsumeOnlyOnce) {
+  for (bool multipartFirst : {false, true}) {
+    MeshFixture fx;
+    fx.chat.begin();
+    for (bool multipart : {multipartFirst, !multipartFirst}) {
+      fx.chat.pending = {1, 123, {}, true};
+      auto* packet = multipart ? fx.chat.createMultiAck(123, 1) : fx.chat.createAck(123);
+      ASSERT_NE(packet, nullptr);
+      packet->header |= ROUTE_TYPE_DIRECT;
+      fx.mgr.queueInbound(packet, fx.ms.getMillis());
+      fx.chat.loop();
+      EXPECT_EQ(fx.chat.pending.occupied, multipart != multipartFirst);
+    }
+  }
 }
 
 /// Follow the original peer across slot changes and skip route repair after removal.

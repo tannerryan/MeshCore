@@ -48,7 +48,7 @@ struct DiscoveredNode {
 };
 #endif
 
-/// Companion or server UI task for the selected role.
+/// Handle companion screens, input and mesh notifications.
 class UITask : public AbstractUITask {
   DisplayDriver* _display;
   SensorManager* _sensors;
@@ -116,7 +116,7 @@ public:
     ui_started_at = 0;
     curr = NULL;
   }
-  /// Initialize this UI task or peripheral before regular loop calls.
+  /// Bind companion services before processing input or mesh events.
   void begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* node_prefs, MultiSerialInterface* serial,
              BaseChatMesh* mesh, uint32_t ble_pin, const char* ver, const char* build_date);
 

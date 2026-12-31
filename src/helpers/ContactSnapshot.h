@@ -19,7 +19,8 @@ inline bool complete(File& file, bool terminal) {
          file.seek(n - 4) && file.read((uint8_t*)&length, 4) == 4 && length == n && file.seek(4);
 }
 
-/// Open the first validated commit without treating I/O errors as absence.
+/// A companion backup is authoritative only between renames. Terminal lists
+/// have no journal and can still recover from a damaged primary.
 template <typename ValidateContents>
 File open(FILESYSTEM* fs, const char* path, ValidateContents contents, bool* usedBackup = nullptr) {
   const bool terminal = !strcmp(path, "/contacts");
@@ -40,6 +41,7 @@ File open(FILESYSTEM* fs, const char* path, ValidateContents contents, bool* use
       return file;
     }
     file.close();
+    if (!terminal) break;  // A previous generation can resurrect deleted contacts.
   }
   if (found || m1::hasList(terminal) || !m1::healthy()) m1::storageError();
   return File(*fs);
@@ -50,11 +52,13 @@ inline File open(FILESYSTEM* fs, const char* path, bool* usedBackup = nullptr) {
 }
 
 template <typename Writer, typename Validator = bool (*)(File&),
-          typename ValidateContents = bool (*)(File&)>
+          typename ValidateContents = bool (*)(File&), typename Prepare = bool (*)()>
 /// Saves a verified contact snapshot and updates its committed list marker.
 bool save(FILESYSTEM* fs, const char* path, Writer write,
           Validator validate = file_snapshot::acceptContents,
-          ValidateContents contents = file_snapshot::acceptContents) {
+          ValidateContents contents = file_snapshot::acceptContents, bool* committed = nullptr,
+          Prepare prepare = [] { return true; }) {
+  if (committed) *committed = false;
   const bool terminal = !strcmp(path, "/contacts");
   bool usedBackup = false;
   File old = open(fs, path, contents, &usedBackup);
@@ -66,14 +70,18 @@ bool save(FILESYSTEM* fs, const char* path, Writer write,
         (usedBackup && fs->exists(path) && !fs->remove(path)) ||
         (!usedBackup && fs->exists(path) && !file_snapshot::removeIfPresent(fs, backup))) return false;
   }
-  if (!file_snapshot::save(fs, path, [&](File& file) {
+  if (!prepare()) return false;
+  bool promoted;
+  const bool cleaned = file_snapshot::save(fs, path, [&](File& file) {
     if (file.write((const uint8_t*)&Magic, 4) != 4 || !write(file)) return false;
     uint32_t length = file.position() + 4;
     return file.write((const uint8_t*)&length, 4) == 4;
   }, [&](File& file) {
     return complete(file, terminal) && contents(file) && file.seek(4) && validate(file);
-  }) || !m1::markList(terminal)) return false;
-  return m1::healthy();
+  }, &promoted);
+  if (!promoted || !m1::healthy() || !m1::markList(terminal) || !m1::healthy()) return false;
+  if (committed) *committed = true;
+  return cleaned;
 }
 } // namespace contact_snapshot
 #else

@@ -46,7 +46,7 @@ protected:
     def("f_txdelay", _parent->tx_delay_factor);
     def("d_txdelay", _parent->direct_tx_delay_factor);
     def("agc_int", _parent->agc_reset_interval);
-    def("hash_mode", _parent->path_hash_mode);
+    defOrDefault("hash_mode", _parent->path_hash_mode, 2, 1);
     defRange("multi_ack", _parent->multi_acks, 1);
   }
 

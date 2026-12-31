@@ -15,9 +15,11 @@ CayenneLPP.
 3. Treat each notification as one frame. A 176-byte frame needs a negotiated
    ATT MTU of at least 179 to fit in one notification.
 
-On M1, a smaller negotiated MTU can split a reply across notifications that
-clients may read as separate frames. On M7, a refused notification can consume
-a queued reply even when the frame fits the negotiated MTU.
+Notification refusal retries within the current connection. Persistent
+failure closes that connection. On M1, a partial notification also closes the
+connection. Reconnect and start a new session. Frame queues belong to their
+connection. On M7, clients without notifications enabled can read the latest
+reply from the TX characteristic.
 
 | Attribute | UUID |
 | --- | --- |
@@ -65,7 +67,7 @@ Serialize ambiguous requests. Restart the session after disconnect.
 
 | Offset | Field |
 | --- | --- |
-| 1 to 3 | Advert type, signed TX power, maximum TX power |
+| 1 to 3 | Advert type, requested TX power (signed dBm), maximum TX power |
 | 4 | Public key (32) |
 | 36, 40 | Signed latitude and longitude in millionths of a degree (4 each) |
 | 44, 45 | Multiple ACKs and location policy |
@@ -79,7 +81,7 @@ Serialize ambiguous requests. Restart the session after disconnect.
 
 | Opcode | Bytes after opcode | Reply |
 | --- | --- | --- |
-| `0x04` | Optional last modification time (4) | `0x02` and total count (4), contact records `0x03`, then `0x04` |
+| `0x04` | Optional last modification time (4) | `0x02` and unfiltered count (4), `0x03` records with all `0x09` fields, then `0x04` and the next cursor (4) |
 | `0x05` | None | `0x09` and device time (4) |
 | `0x06` | Current or later time (4) | OK |
 | `0x07` | Omit the argument or send 0 for a local advert. Send 1 for a flood using the saved default scope. | OK |
@@ -90,7 +92,7 @@ Serialize ambiguous requests. Restart the session after disconnect.
 | `0x0D`, `0x0F` | Contact public key (32) | OK. The radio resets the path or removes the contact, respectively. |
 | `0x0E` | Signed latitude and longitude in millionths of a degree (4 each). An optional four-byte altitude field is ignored. | OK |
 | `0x11` | Empty for self, or a contact public key (32) | `0x0B` and up to 175 advert bytes, or error 2 if unavailable or too large |
-| `0x14` | None | `0x0C`, battery in mV (2), used and total storage in KiB (4 each) |
+| `0x14` | None | `0x0C`, battery in mV (2), used and total KiB (4 each) for the M1 contacts volume or M7 shared storage |
 | `0x15` | Unsigned RX delay base (4) and airtime factor (4) in thousandths. Encoded ranges are 0 to 20000 and 0 to 999000, initially 0 and 1000. | OK |
 | `0x1F` | Channel index (1) | `0x12`, index (1), name (32), secret (16) |
 | `0x20` | Index (1), name (32), secret (16) | OK |
@@ -113,14 +115,19 @@ override affects contact and channel floods until changed or restarted.
 It starts clear, with no default scope. For `0x15`, divide the encoded
 airtime factor by 1000. The refill percentage is `100 / (1 + factor)`.
 
-Profile changes revoke [TX permission](radio_presets.md#enable-transmission). OK
-means the settings were saved. The radio can finish applying them after a
-pending packet. Check `get storage` for `radio applied`. Immediate driver
-rejection returns error 4 and leaves TX off. The binary power command
-accepts −9 through 22 dBm on both boards. Repeat defaults off and requires
+Profile or power changes revoke [TX permission][tx]. For `0x0B` and `0x0C`,
+OK means the request was saved. Application can still be pending. Check
+`get storage` for `radio pending`, `radio applied` or `radio unapplied`.
+An immediate driver rejection returns error 4 and leaves TX off with the
+previous configured values if saving succeeds. A save failure returns error
+5. The [radio reference][profile] lists the accepted values. Repeat defaults
+off and requires
 433000, 869495 or 918000 kHz when enabling it with `0x0B`. Use zero for off
 and a nonzero byte for on. Omitting the flag clears the repeat preference.
 A text `set radio` command leaves the preference unchanged.
+
+[tx]: radio_presets.md#enable-transmission
+[profile]: radio_presets.md#choose-a-profile
 
 Coordinates start at zero. Latitude is limited to ±90000000 and longitude
 to ±180000000. A GPS fix can replace coordinates set with `0x0E`. Saving
@@ -151,6 +158,9 @@ response. Sending another request replaces the pending one.
 
 M1 caches adverts up to 166 bytes. M7 can cache larger adverts, but `0x11`
 returns error 2 if the advert exceeds 175 bytes.
+
+Private key export (`0x17`) and import (`0x18` with 64 key bytes) return
+`0x0F` (disabled). Use [identity commands over USB](installation.md#identity-backup).
 
 Temporary peers used for anonymous requests do not appear in contact sync.
 Use a nonzero contact type with `0x09` to save a peer in an ordinary slot.
@@ -242,6 +252,24 @@ the opcode. Divide SNR by four for dB. Then read the fields below.
 
 Path length `0xFF` means direct. Other values describe floods. No path bytes
 follow. Notifications include adverts (`0x80`) and RF logs (`0x88`).
+
+A radio ACK for a room push confirms inbox acceptance. After a successful
+login, the companion can repeat one ACK for a matching retained post that
+reaches it again. Relays still suppress duplicate frames.
+
+For BLE notifications, the companion waits for the stack to accept the
+whole reply on the same connection. USB counts bytes written, including
+retries of the unwritten suffix. TCP requires the full header and payload
+on the original connection. A failed reply stays at the inbox head.
+
+On M7, polling advances the room cursor when the reply is queued. Read the
+whole reply before fetching the next message. A later reply can replace an
+unread or partial one. Use notifications for confirmed stack handoff.
+
+None of these signals proves app receipt. The cursor saves with contact
+changes. Use `get storage` to check the save status. After a restart,
+a password login with cursor zero can replay posts the room still holds.
+A passwordless zero preserves the room's existing cursor.
 
 ## Command results
 

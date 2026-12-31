@@ -2,6 +2,7 @@
 #include <string>
 
 #define ESP32
+#define MAX_CONTACTS 350
 #include "helpers/FileSnapshot.h"
 
 // Use the in-memory filesystem above and the board's TX binding path below.
@@ -28,7 +29,6 @@ void write(fs::FS& fs, const char* path, const std::string& contents) {
 }
 }
 
-/// Verify file snapshot committed deletion wins even when backup cannot open.
 TEST(FileSnapshot, CommittedDeletionWinsEvenWhenBackupCannotOpen) {
   fs::FS fs;
   write(fs, Path, "");
@@ -54,8 +54,17 @@ TEST(FileSnapshot, CommittedDeletionWinsEvenWhenBackupCannotOpen) {
   EXPECT_FALSE(load());
 }
 
-/// Verify file snapshot retains the previous file after short write.
 TEST(FileSnapshot, RetainsThePreviousFileAfterShortWrite) {
+  std::vector<uint8_t> bytes;
+  File file(bytes, 1);
+  lora::Writer writer(file, 0);
+  const uint8_t pair[] = {1, 2};
+  ASSERT_EQ(writer.write(pair, 2), 1U);
+  file = File(bytes, 3);
+  EXPECT_EQ(writer.write(3), 0U);
+  EXPECT_EQ(writer.write(pair, 2), 0U);
+  EXPECT_EQ(bytes.size(), 1U);
+
   fs::FS fs;
   lora::State state;
   NodePrefs previous;
@@ -72,9 +81,13 @@ TEST(FileSnapshot, RetainsThePreviousFileAfterShortWrite) {
   NodePrefs loaded;
   ASSERT_TRUE(lora::loadConfig(&fs, "companion", loaded, state));
   EXPECT_STREQ(previous.node_name, loaded.node_name);
+
+  fs.limit_write_to.clear();
+  ASSERT_TRUE(lora::saveConfig(&fs, "companion", replacement, false));
+  ASSERT_TRUE(lora::loadConfig(&fs, "companion", loaded, state));
+  EXPECT_STREQ(replacement.node_name, loaded.node_name);
 }
 
-/// Verify file snapshot reads the backup after an interrupted promotion.
 TEST(FileSnapshot, ReadsTheBackupAfterAnInterruptedPromotion) {
   fs::FS fs;
   lora::State state;
@@ -99,7 +112,36 @@ TEST(FileSnapshot, ReadsTheBackupAfterAnInterruptedPromotion) {
   EXPECT_FALSE(fs.exists("/prefs.json.bak"));
 }
 
-/// Verify file snapshot interrupted repair retains verified backup.
+/// Retry a verified stage or cleanup without rewriting the payload.
+TEST(FileSnapshot, ResumesOnlyByteIdenticalStagesAndVerifiesCommittedBytes) {
+  fs::FS fs;
+  write(fs, Path, "old");
+  auto save = [&] {
+    return file_snapshot::saveIfChanged(&fs, Path,
+        [](File& file) { return file.write(reinterpret_cast<const uint8_t*>("new"), 3) == 3; },
+        [](File& file) { return file.size() == 3; },
+        [](File& file) {
+          uint8_t bytes[3];
+          return file.read(bytes, sizeof(bytes)) == sizeof(bytes) && !memcmp(bytes, "new", sizeof(bytes));
+        });
+  };
+  fs.fail_rename_to = Path;
+  ASSERT_FALSE(save());
+  ASSERT_EQ(fs.writeOpens, 1U);
+  fs.fail_rename_to.clear();
+  fs.fail_remove = "/prefs.json.bak";
+  EXPECT_FALSE(save());
+  EXPECT_EQ(fs.writeOpens, 1U);
+  EXPECT_FALSE(save());
+  EXPECT_EQ(fs.writeOpens, 1U);
+  fs.fail_remove.clear();
+  EXPECT_TRUE(save());
+  EXPECT_EQ(fs.writeOpens, 1U);
+  fs.files[Path][0] = 'x';
+  EXPECT_TRUE(save());
+  EXPECT_EQ(fs.writeOpens, 2U);
+}
+
 TEST(FileSnapshot, InterruptedRepairRetainsVerifiedBackup) {
   fs::FS fs;
   NodePrefs prefs, loaded;
@@ -117,7 +159,6 @@ TEST(FileSnapshot, InterruptedRepairRetainsVerifiedBackup) {
   EXPECT_STREQ(loaded.node_name, "Original");
 }
 
-/// Verify file snapshot permission requires an intact primary for the same role and profile.
 TEST(FileSnapshot, PermissionRequiresAnIntactPrimaryForTheSameRoleAndProfile) {
   fs::FS fs;
   NodePrefs p, loaded;
@@ -129,6 +170,7 @@ TEST(FileSnapshot, PermissionRequiresAnIntactPrimaryForTheSameRoleAndProfile) {
   p.tx_power_dbm = 3;
   p.path_hash_mode = 2;
   p.advert_loc_policy = ADVERT_LOC_SHARE;
+  p.getRadioPrefs()->setAirtimeFactor(3);
   EXPECT_FALSE(lora::loadConfig(&fs, "companion", loaded, state));
   ASSERT_TRUE(lora::saveConfig(&fs, "companion", p, true));
   ASSERT_TRUE(lora::loadConfig(&fs, "companion", loaded, state));
@@ -140,6 +182,10 @@ TEST(FileSnapshot, PermissionRequiresAnIntactPrimaryForTheSameRoleAndProfile) {
   EXPECT_EQ(loaded.tx_power_dbm, p.tx_power_dbm);
   EXPECT_EQ(loaded.path_hash_mode, 2);
   EXPECT_EQ(loaded.advert_loc_policy, ADVERT_LOC_SHARE);
+  const auto writes = fs.writeOpens;
+  p.getRadioPrefs()->setAirtimeFactor(3);
+  ASSERT_TRUE(lora::saveConfig(&fs, "companion", p, true));
+  EXPECT_EQ(fs.writeOpens, writes);
   m7::key[PUB_KEY_SIZE - 1] ^= 1;
   EXPECT_TRUE(lora::loadConfig(&fs, "companion", loaded, state));
   EXPECT_EQ(state, lora::State::Unbound);
@@ -159,7 +205,6 @@ TEST(FileSnapshot, PermissionRequiresAnIntactPrimaryForTheSameRoleAndProfile) {
   EXPECT_EQ(state, lora::State::Unknown);
 }
 
-/// Verify file snapshot companion retains explicit zero and selective contact settings.
 TEST(FileSnapshot, CompanionRetainsExplicitZeroAndSelectiveContactSettings) {
   fs::FS fs;
   NodePrefs prefs;
@@ -186,7 +231,6 @@ TEST(FileSnapshot, CompanionRetainsExplicitZeroAndSelectiveContactSettings) {
   }
 }
 
-/// Verify file snapshot missing grant or corrupt data cannot apply preferences.
 TEST(FileSnapshot, MissingGrantOrCorruptDataCannotApplyPreferences) {
   fs::FS fs;
   NodePrefs prefs, loaded;
@@ -204,7 +248,6 @@ TEST(FileSnapshot, MissingGrantOrCorruptDataCannotApplyPreferences) {
   EXPECT_EQ(loaded.manual_add_contacts, 1);
 }
 
-/// Verify file snapshot revocation survives restart without repeated writes.
 TEST(FileSnapshot, RevocationSurvivesRestartWithoutRepeatedWrites) {
   fs::FS fs;
   NodePrefs prefs, loaded;
@@ -237,7 +280,6 @@ TEST(FileSnapshot, RevocationSurvivesRestartWithoutRepeatedWrites) {
   EXPECT_EQ(state, lora::State::Unknown);
 }
 
-/// Verify file snapshot failed settings save can persist revocation without restoring old grant.
 TEST(FileSnapshot, FailedSettingsSaveCanPersistRevocationWithoutRestoringOldGrant) {
   fs::FS fs;
   NodePrefs prefs, loaded;
@@ -277,7 +319,6 @@ TEST(FileSnapshot, FailedSettingsSaveCanPersistRevocationWithoutRestoringOldGran
   EXPECT_EQ(state, lora::State::Off);
 }
 
-/// Verify file snapshot local off command reports fallback storage failure.
 TEST(FileSnapshot, LocalOffCommandReportsFallbackStorageFailure) {
   /// Synthetic driver used by the file snapshot test.
   struct Driver {
@@ -314,7 +355,6 @@ TEST(FileSnapshot, LocalOffCommandReportsFallbackStorageFailure) {
   EXPECT_EQ(state, lora::State::Off);
 }
 
-/// Verify file snapshot complete write failure leaves TX off locally but old grant may return.
 TEST(FileSnapshot, CompleteWriteFailureLeavesTxOffLocallyButOldGrantMayReturn) {
   fs::FS fs;
   NodePrefs prefs, loaded;
@@ -437,7 +477,6 @@ TEST(FileSnapshot, PermissionBindingRequiresTheVerifiedIdentity) {
   EXPECT_FALSE(lora::matchesBinding(file, key));
 }
 
-/// Verify file snapshot local off command distinguishes persistent and temporary revocation.
 TEST(FileSnapshot, LocalOffCommandDistinguishesPersistentAndTemporaryRevocation) {
   /// Synthetic driver used by the file snapshot test.
   struct Driver {
@@ -540,7 +579,6 @@ struct Contacts : DataStoreHost {
 };
 }
 
-/// Verify contact journal coalesces full keys and restores order after delete and re add.
 TEST(ContactJournal, CoalescesFullKeysAndRestoresOrderAfterDeleteAndReAdd) {
   fs::FS fs;
   ContactJournal journal;
@@ -569,7 +607,6 @@ TEST(ContactJournal, CoalescesFullKeysAndRestoresOrderAfterDeleteAndReAdd) {
   EXPECT_EQ(restored.list[1].id.pub_key[PUB_KEY_SIZE - 1], 2);
 }
 
-/// Verify contact journal recovers committed prefix and retries an interrupted checkpoint.
 TEST(ContactJournal, RecoversCommittedPrefixAndRetriesAnInterruptedCheckpoint) {
   fs::FS fs;
   ContactJournal journal;
@@ -605,7 +642,6 @@ TEST(ContactJournal, RecoversCommittedPrefixAndRetriesAnInterruptedCheckpoint) {
   EXPECT_EQ(restored.list[0].sync_since, 9U);
 }
 
-/// Verify contact journal a second interrupted promotion retains the latest checkpoint.
 TEST(ContactJournal, ASecondInterruptedPromotionRetainsTheLatestCheckpoint) {
   fs::FS fs;
   ContactJournal journal;
@@ -624,7 +660,52 @@ TEST(ContactJournal, ASecondInterruptedPromotionRetainsTheLatestCheckpoint) {
   EXPECT_EQ(restored.list[0].sync_since, 11U);
 }
 
-/// Verify contact journal preserves a newer edit during save.
+/// An unreadable primary cannot authorize recovery from a stale generation.
+TEST(ContactJournal, UnreadablePrimaryCannotDiscardVerifiedCursor) {
+  fs::FS fs;
+  ContactJournal journal;
+  Contacts host;
+  host.add(1);
+  ASSERT_TRUE(journal.save(&fs, &host, nullptr));
+  host.list[0].sync_since = 1;
+  fs.fail_remove = "/contacts3.bak";
+  ASSERT_TRUE(journal.save(&fs, &host, nullptr));
+  ASSERT_TRUE(fs.exists("/contacts3.bak"));
+  host.list[0].sync_since = 2;
+  journal.mark(host.list[0].id.pub_key);
+  ASSERT_TRUE(journal.save(&fs, &host, nullptr));
+
+  const auto committed = fs.files;
+  const auto writes = fs.writeOpens;
+  fs.unreadable = "/contacts3";
+  ContactJournal refused;
+  Contacts after;
+  ASSERT_FALSE(refused.load(&fs, &after));
+  EXPECT_TRUE(after.list.empty());
+  EXPECT_FALSE(journal.save(&fs, &host, nullptr));
+  fs.unreadable.clear();
+  EXPECT_FALSE(refused.save(&fs, &host, nullptr));
+  EXPECT_EQ(fs.writeOpens, writes);
+  EXPECT_EQ(fs.files, committed);
+  ASSERT_TRUE(refused.load(&fs, &after));
+  ASSERT_EQ(after.list.size(), 1U);
+  EXPECT_EQ(after.list[0].sync_since, 2U);
+
+  fs.fail_remove.clear();
+  fs.fail_rename_to = "/contacts3";
+  ASSERT_FALSE(refused.save(&fs, &after, nullptr));
+  Contacts rebooted;
+  ASSERT_TRUE(ContactJournal().load(&fs, &rebooted));
+  ASSERT_EQ(rebooted.list.size(), 1U);
+  EXPECT_EQ(rebooted.list[0].sync_since, 2U);
+  fs.fail_rename_to.clear();
+  ASSERT_TRUE(refused.save(&fs, &after, nullptr));
+  rebooted.list.clear();
+  ASSERT_TRUE(ContactJournal().load(&fs, &rebooted));
+  ASSERT_EQ(rebooted.list.size(), 1U);
+  EXPECT_EQ(rebooted.list[0].sync_since, 2U);
+}
+
 TEST(ContactJournal, PreservesANewerEditDuringSave) {
   fs::FS fs;
   ContactJournal journal;

@@ -29,10 +29,14 @@ Contacts**, select the node and tap **Add Contact**. See the
 
 ## Choose the interface
 
+For [identity backup and restore](installation.md#identity-backup), use the
+USB admin password. Bluetooth pairing and TCP access cannot authorize either command.
+
 - On a Bluetooth, Ethernet or Wi-Fi companion, the
   [flasher](https://flasher.meshcore.io/) USB **Console** accepts
-  `get storage`, `get radio.health`, `reboot` and the
-  [radio and TX commands](radio_presets.md#enable-transmission).
+  `get public.key`, `get storage`, `get radio.health`, `reboot`,
+  [identity commands](installation.md#identity-backup), `get radio`,
+  `set radio`, `get tx`, `set tx` and [TX controls](radio_presets.md#enable-transmission).
   The Wi-Fi-only M7 also accepts Wi-Fi commands.
 - On USB companion firmware, send
   [binary CLI frames](companion_protocol.md#console-commands). Follow the
@@ -43,9 +47,10 @@ Contacts**, select the node and tap **Add Contact**. See the
 
 **TCP port 5000 has no login or encryption.** Use it only on a trusted
 isolated network. Over local USB, use `set tcp on` to allow connections or
-`set tcp off` to close sessions and disable the listener. The choice saves
-immediately. `get tcp` shows the current state. If saving fails, TCP stays
-off locally but may resume at restart.
+`set tcp off` to close sessions and disable the listener. One saved choice
+applies to the companion build that enabled it. Switching back to that
+build can restore access. Check `get tcp` after a change. If saving fails,
+TCP stays off locally but may resume at restart.
 
 On the M7 Bluetooth build, Ethernet and Wi-Fi share a TCP listener. The
 first transport to deliver a complete frame owns the session until it
@@ -86,9 +91,11 @@ valid. If pairing fails, forget the device on the phone and pair again.
 
 All M7 companions and the M1 Bluetooth build queue 256 incoming messages.
 M1 USB and Ethernet companions queue 16. A full queue replaces the oldest
-channel message if one exists. Otherwise it drops the new message without
-acknowledging it. A dropped room post leaves the sync position unchanged.
-Restarting clears the queue.
+channel message if one exists. Otherwise it drops the new message. If a
+new direct message cannot enter the inbox, the radio withholds its ACK.
+Restarting clears the queue. See [room delivery and cursor saves][receive].
+
+[receive]: companion_protocol.md#receive-messages
 
 M1 uses a 28 KiB settings volume and a 148 KiB contact and channel volume.
 Its cache retains up to 100 received adverts of at most 166 bytes each.
@@ -106,26 +113,34 @@ takes 2,720 bytes. During a save, the previous and pending copies may both
 occupy space. Capacity depends on filesystem metadata and available space for
 these writes.
 
+On M1, an interrupted rename can leave the backup as the only contact
+checkpoint. If the primary exists but cannot be validated, startup enters
+[storage recovery](installation.md#m1-storage-recovery) with TX off. Back up
+flash before erasing.
+
 See [contact export limits](companion_protocol.md#common-commands) for large
 adverts. Stored contact times can advance the clock at startup.
 
 ## Radio and GPS
 
 Use `get <field>` or `set <field> <value>` in a companion client. The
-[server radio table](cli_commands.md#radio-and-routing) gives the ranges and
-defaults for `radio`, `tx`, `dutycycle`, `cad`, `radio.rxgain`, `int.thresh`,
-`rxdelay`, `agc.reset.interval`, `path.hash.mode`, `multi.acks` and `txdelay`.
-`direct.txdelay` accepts 0 to 2 and defaults to 0.2. `get freq` reads the
-frequency. Change it as part of `set radio` and reboot. Binary profile and
-power changes apply in the running session. Use the
-[binary commands](companion_protocol.md#common-commands) for forwarding,
-telemetry, scope and advert location.
+[radio reference][radio] covers the profile, power, duty cycle and path
+width. The [server radio table][server] gives the same ranges and defaults
+for `cad`, `radio.rxgain`, `int.thresh`, `rxdelay`, `agc.reset.interval`,
+`multi.acks` and `txdelay`. `direct.txdelay` uses the room default. `get freq`
+reads the configured frequency. Change it as part of `set radio` and reboot.
+Use the [binary commands][binary] to apply radio settings without restarting
+or to set forwarding, telemetry, scope and advert location.
+
+[radio]: radio_presets.md
+[server]: cli_commands.md#radio-and-routing
+[binary]: companion_protocol.md#common-commands
 
 On M1, use the client CLI for [GPS acquisition](cli_commands.md#sensors-and-gps)
 or send the custom variable `gps:1` or `gps:0` to enable or disable a detected
-receiver. GPS starts off. `gps_interval` sets the coordinate update interval
-from 0 to 86400 seconds. The default of 0 uses one second. Both variables
-save and apply immediately.
+receiver. For the coordinate update interval, use the custom variable
+`gps_interval` with the same value as `sensor set gps_interval`. Both
+variables save and apply immediately.
 
 ## Provision M7 companion Wi-Fi
 

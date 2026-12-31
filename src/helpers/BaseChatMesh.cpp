@@ -48,14 +48,14 @@ void BaseChatMesh::sendAckTo(const ContactInfo& dest, const uint8_t* ack_hash, u
     if (ack) sendFloodScoped(dest, ack, TXT_ACK_DELAY);
   } else {
     uint32_t d = TXT_ACK_DELAY;
-    if (getExtraAckTransmitCount() > 0) {
-      mesh::Packet* a1 = createMultiAck(ack_hash, ack_len, 1);
-      if (a1) sendDirect(a1, dest.out_path, dest.out_path_len, d);
-      d += 300;
+    auto* ack = createAck(ack_hash, ack_len);
+    if (ack && getExtraAckTransmitCount() > 0) {
+      if (auto* extra = createMultiAck(ack_hash, ack_len, 1)) {
+        sendDirect(extra, dest.out_path, dest.out_path_len, d);
+        d += 300;
+      }
     }
-
-    mesh::Packet* a2 = createAck(ack_hash, ack_len);
-    if (a2) sendDirect(a2, dest.out_path, dest.out_path_len, d);
+    if (ack) sendDirect(ack, dest.out_path, dest.out_path_len, d);
   }
 }
 
@@ -81,7 +81,7 @@ ContactInfo* BaseChatMesh::allocateContactSlot(bool transient_only) {
       }
     }
     if (oldest_idx >= 0) {
-      // NOTE: do NOT call onContactOverwrite()
+      onTransientContactReuse(contacts[oldest_idx]);
       return &contacts[oldest_idx];
     }
   } else {
@@ -149,16 +149,6 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
     }
   }
 
-  // save a copy of raw advert packet (to support "Share..." function)
-  int plen;
-  {
-    uint8_t save = packet->header;
-    packet->header &= ~PH_ROUTE_MASK;
-    packet->header |= ROUTE_TYPE_FLOOD;   // make sure transport codes are NOT saved
-    plen = packet->writeTo(temp_buf);
-    packet->header = save;
-  }
-
   if (!from || from->type == ADV_TYPE_NONE) {
     if (!shouldAutoAddContactType(parser.getType())) {
       ContactInfo ci;
@@ -191,7 +181,11 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
     from->shared_secret_valid = false;
   }
 
-  // update
+  // Save the shareable advert without transport codes.
+  const uint8_t header = packet->header;
+  packet->header = (header & ~PH_ROUTE_MASK) | ROUTE_TYPE_FLOOD;
+  const int plen = packet->writeTo(temp_buf);
+  packet->header = header;
   putBlobByKey(id.pub_key, PUB_KEY_SIZE, temp_buf, plen);
   StrHelper::strncpy(from->name, parser.getName(), sizeof(from->name));
   from->type = parser.getType();
@@ -226,6 +220,37 @@ void BaseChatMesh::getPeerSharedSecret(uint8_t* dest_secret, int peer_idx) {
     memcpy(dest_secret, contacts[i].getSharedSecret(self_id), PUB_KEY_SIZE);
   } else {
     MESH_DEBUG_PRINTLN("getPeerSharedSecret: Invalid peer idx: %d", i);
+  }
+}
+
+void BaseChatMesh::ackSignedPost(const ContactInfo& from, mesh::Packet* packet,
+                                 const uint8_t* secret, uint8_t* data) {
+  uint32_t ack_hash;    // calc truncated hash of the message timestamp + text + OUR pub_key, to prove to sender that we got it
+  mesh::Utils::sha256((uint8_t *) &ack_hash, 4, data, 9 + strlen((char *)&data[9]), self_id.pub_key, PUB_KEY_SIZE);
+
+  if (packet->isRouteFlood()) {
+    // let this sender know path TO here, so they can use sendDirect(), and ALSO encode the ACK
+    mesh::Packet* path = createPathReturn(from.id, secret, packet->path, packet->path_len,
+                                            PAYLOAD_TYPE_ACK, (uint8_t *) &ack_hash, 4);
+    if (path) sendFloodScoped(from, path, TXT_ACK_DELAY);
+  } else {
+    sendAckTo(from, (uint8_t *) &ack_hash);
+  }
+}
+
+void BaseChatMesh::onPeerTextRetry(mesh::Packet* packet, int sender_idx, const uint8_t* secret,
+                                   uint8_t* data, size_t len) {
+  const int i = matching_peer_indexes[sender_idx];
+  if (i < 0 || i >= num_contacts || len < 9 || (data[4] >> 2) != TXT_TYPE_SIGNED_PLAIN ||
+      !mesh::isValidUtf8TextAndPadding(data + 9, len - 9)) return;
+  const auto& from = contacts[i];
+  if (from.type != ADV_TYPE_ROOM) return;
+
+  uint32_t timestamp;
+  memcpy(&timestamp, data, sizeof(timestamp));
+  data[len] = 0;
+  if (claimSignedPostRetry(from, packet, timestamp, data + 5, reinterpret_cast<const char*>(data + 9))) {
+    ackSignedPost(from, packet, secret, data);
   }
 }
 
@@ -311,22 +336,13 @@ void BaseChatMesh::onPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender
         getTables()->clear(packet);
         return;
       }
-      const bool syncChanged = sender_timestamp > from.sync_since;
+      const bool syncChanged = sender_timestamp > from.sync_since &&
+                               !(from.type == ADV_TYPE_ROOM && deferRoomCursor());
       if (syncChanged) from.sync_since = sender_timestamp;
       from.lastmod = getRTCClock()->getCurrentTime();
       onContactHeard(from, syncChanged);
 
-      uint32_t ack_hash;    // calc truncated hash of the message timestamp + text + OUR pub_key, to prove to sender that we got it
-      mesh::Utils::sha256((uint8_t *) &ack_hash, 4, data, 9 + strlen((char *)&data[9]), self_id.pub_key, PUB_KEY_SIZE);
-
-      if (packet->isRouteFlood()) {
-        // let this sender know path TO here, so they can use sendDirect(), and ALSO encode the ACK
-        mesh::Packet* path = createPathReturn(from.id, secret, packet->path, packet->path_len,
-                                                PAYLOAD_TYPE_ACK, (uint8_t *) &ack_hash, 4);
-        if (path) sendFloodScoped(from, path, TXT_ACK_DELAY);
-      } else {
-        sendAckTo(from, (uint8_t *) &ack_hash);
-      }
+      ackSignedPost(from, packet, secret, data);
     } else {
       MESH_DEBUG_PRINTLN("onPeerDataRecv: unsupported message type: %u", (uint32_t) flags);
     }
@@ -373,12 +389,14 @@ bool BaseChatMesh::onPeerPathRecv(mesh::Packet* packet, int sender_idx, const ui
 }
 
 bool BaseChatMesh::onContactPathRecv(ContactInfo& from, uint8_t* in_path, uint8_t in_path_len, uint8_t* out_path, uint8_t out_path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len) {
-  // NOTE: default impl, we just replace the current 'out_path' regardless, whenever sender sends us a new out_path.
-
-  from.out_path_len = mesh::Packet::copyPath(from.out_path, out_path, out_path_len);  // store a copy of path, for sendDirect()
-  from.lastmod = getRTCClock()->getCurrentTime();
-
-  onContactPathUpdated(from);
+  const size_t bytes = mesh::Packet::getPathByteLen(out_path_len);
+  const bool changed = from.out_path_len != out_path_len ||
+                       (bytes && memcmp(from.out_path, out_path, bytes) != 0);
+  if (changed) {
+    from.out_path_len = mesh::Packet::copyPath(from.out_path, out_path, out_path_len);
+    from.lastmod = getRTCClock()->getCurrentTime();
+  }
+  onContactPathUpdated(from, changed);
 
   if (extra_type == PAYLOAD_TYPE_ACK && extra_len >= 4) {
     // also got an encoded ACK!
@@ -480,7 +498,7 @@ void BaseChatMesh::onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mes
 
 mesh::Packet* BaseChatMesh::composeMsgPacket(const ContactInfo& recipient, uint32_t timestamp, uint8_t attempt, const char *text, uint32_t& expected_ack) {
   int text_len = strlen(text);
-  if (text_len > MAX_TEXT_LEN) return NULL;
+  if (attempt == UINT8_MAX || text_len > MAX_TEXT_LEN) return NULL;
   if (attempt > 3 && text_len > MAX_TEXT_LEN-2) return NULL;
 
   uint8_t temp[5+MAX_TEXT_LEN+1];
@@ -509,13 +527,15 @@ int  BaseChatMesh::sendMessage(const ContactInfo& recipient, uint32_t timestamp,
   int rc;
   if (recipient.out_path_len == OUT_PATH_UNKNOWN) {
     sendFloodScoped(recipient, pkt);
-    txt_send_timeout = futureMillis(est_timeout = calcFloodTimeoutMillisFor(t));
+    est_timeout = calcFloodTimeoutMillisFor(t);
     rc = MSG_SEND_SENT_FLOOD;
   } else {
     sendDirect(pkt, recipient.out_path, recipient.out_path_len);
-    txt_send_timeout = futureMillis(est_timeout = calcDirectTimeoutMillisFor(t, recipient.out_path_len));
+    est_timeout = calcDirectTimeoutMillisFor(t, recipient.out_path_len);
     rc = MSG_SEND_SENT_DIRECT;
   }
+  txt_send_timeout = futureMillis(est_timeout);
+  if (!txt_send_timeout) txt_send_timeout = 1;
   return rc;
 }
 
@@ -535,13 +555,15 @@ int  BaseChatMesh::sendCommandData(const ContactInfo& recipient, uint32_t timest
   int rc;
   if (recipient.out_path_len == OUT_PATH_UNKNOWN) {
     sendFloodScoped(recipient, pkt);
-    txt_send_timeout = futureMillis(est_timeout = calcFloodTimeoutMillisFor(t));
+    est_timeout = calcFloodTimeoutMillisFor(t);
     rc = MSG_SEND_SENT_FLOOD;
   } else {
     sendDirect(pkt, recipient.out_path, recipient.out_path_len);
-    txt_send_timeout = futureMillis(est_timeout = calcDirectTimeoutMillisFor(t, recipient.out_path_len));
+    est_timeout = calcDirectTimeoutMillisFor(t, recipient.out_path_len);
     rc = MSG_SEND_SENT_DIRECT;
   }
+  txt_send_timeout = futureMillis(est_timeout);
+  if (!txt_send_timeout) txt_send_timeout = 1;
   return rc;
 }
 
@@ -758,10 +780,10 @@ int  BaseChatMesh::sendRequest(const ContactInfo& recipient, uint8_t req_type, u
   return MSG_SEND_FAILED;
 }
 
-bool BaseChatMesh::startConnection(const ContactInfo& contact, uint16_t keep_alive_secs) {
+bool BaseChatMesh::startConnection(const ContactInfo& contact) {
   int use_idx = -1;
   for (int i = 0; i < MAX_CONNECTIONS; i++) {
-    if (connections[i].keep_alive_millis == 0) {  // free slot?
+    if (!connections[i].active) {  // free slot?
       use_idx = i;
     } else if (connections[i].server_id.matches(contact.id)) {  // already in table?
       use_idx = i;
@@ -772,20 +794,14 @@ bool BaseChatMesh::startConnection(const ContactInfo& contact, uint16_t keep_ali
     return false;   // table is full
   }
   connections[use_idx].server_id = contact.id;
-  uint32_t interval = connections[use_idx].keep_alive_millis = ((uint32_t)keep_alive_secs)*1000;
-  connections[use_idx].next_ping = futureMillis(interval);
-  connections[use_idx].expected_ack = 0;
-  connections[use_idx].last_activity = getRTCClock()->getCurrentTime();
+  connections[use_idx].active = true;
   return true;  // success
 }
 
 void BaseChatMesh::stopConnection(const uint8_t* pub_key) {
   for (int i = 0; i < MAX_CONNECTIONS; i++) {
     if (connections[i].server_id.matches(pub_key)) {
-      connections[i].keep_alive_millis = 0;  // mark slot as now free
-      connections[i].next_ping = 0;
-      connections[i].expected_ack = 0;
-      connections[i].last_activity = 0;
+      connections[i].active = false;
       break;
     }
   }
@@ -793,86 +809,9 @@ void BaseChatMesh::stopConnection(const uint8_t* pub_key) {
 
 bool BaseChatMesh::hasConnectionTo(const uint8_t* pub_key) {
   for (int i = 0; i < MAX_CONNECTIONS; i++) {
-    if (connections[i].keep_alive_millis > 0 && connections[i].server_id.matches(pub_key)) return true;
+    if (connections[i].active && connections[i].server_id.matches(pub_key)) return true;
   }
   return false;
-}
-
-void BaseChatMesh::markConnectionActive(const ContactInfo& contact) {
-  for (int i = 0; i < MAX_CONNECTIONS; i++) {
-    if (connections[i].keep_alive_millis > 0 && connections[i].server_id.matches(contact.id)) {
-      connections[i].last_activity = getRTCClock()->getCurrentTime();
-
-      // re-schedule next KEEP_ALIVE, now that we have heard from server
-      connections[i].next_ping = futureMillis(connections[i].keep_alive_millis);
-      break;
-    }
-  }
-}
-
-ContactInfo* BaseChatMesh::checkConnectionsAck(const uint8_t* data) {
-  for (int i = 0; i < MAX_CONNECTIONS; i++) {
-    if (connections[i].keep_alive_millis && connections[i].expected_ack && memcmp(&connections[i].expected_ack, data, 4) == 0) {
-      // yes, got an ack for our keep_alive request!
-      connections[i].expected_ack = 0;
-      connections[i].last_activity = getRTCClock()->getCurrentTime();
-
-      // re-schedule next KEEP_ALIVE, now that we have heard from server
-      connections[i].next_ping = futureMillis(connections[i].keep_alive_millis);
-
-      auto id = &connections[i].server_id;
-      return lookupContactByPubKey(id->pub_key, PUB_KEY_SIZE);  // yes, a match
-    }
-  }
-  return NULL;
-}
-
-void BaseChatMesh::checkConnections() {
-  // scan connections[] table, send KEEP_ALIVE requests
-  for (int i = 0; i < MAX_CONNECTIONS; i++) {
-    if (connections[i].keep_alive_millis == 0) continue;  // unused slot
-
-    uint32_t now = getRTCClock()->getCurrentTime();
-    uint32_t expire_secs = (connections[i].keep_alive_millis / 1000) * 5 / 2;   // 2.5 x keep_alive interval
-    if (now >= connections[i].last_activity + expire_secs) {
-      // connection now lost
-      connections[i].keep_alive_millis = 0;
-      connections[i].next_ping = 0;
-      connections[i].expected_ack = 0;
-      connections[i].last_activity = 0;
-      continue;
-    }
-
-    if (millisHasNowPassed(connections[i].next_ping)) {
-      auto contact = lookupContactByPubKey(connections[i].server_id.pub_key, PUB_KEY_SIZE);
-      if (contact == NULL) {
-        MESH_DEBUG_PRINTLN("checkConnections(): Keep_alive contact not found!");
-        continue;
-      }
-      if (contact->out_path_len == OUT_PATH_UNKNOWN) {
-        MESH_DEBUG_PRINTLN("checkConnections(): Keep_alive contact, no out_path!");
-        continue;
-      }
-
-      // send KEEP_ALIVE request
-      uint8_t data[9];
-      uint32_t now = getRTCClock()->getCurrentTimeUnique();
-      memcpy(data, &now, 4);
-      data[4] = REQ_TYPE_KEEP_ALIVE;
-      memcpy(&data[5], &contact->sync_since, 4);
-    
-      // calc expected ACK reply
-      mesh::Utils::sha256((uint8_t *)&connections[i].expected_ack, 4, data, 9, self_id.pub_key, PUB_KEY_SIZE);
-
-      auto pkt = createDatagram(PAYLOAD_TYPE_REQ, contact->id, contact->getSharedSecret(self_id), data, 9);
-      if (pkt) {
-        sendDirect(pkt, contact->out_path, contact->out_path_len);
-      }
-    
-      // schedule next KEEP_ALIVE
-      connections[i].next_ping = futureMillis(connections[i].keep_alive_millis);
-    }
-  }
 }
 
 void BaseChatMesh::resetPathTo(ContactInfo& recipient) {
@@ -892,13 +831,34 @@ void BaseChatMesh::scanRecentContacts(int last_n, ContactVisitor* visitor) {
 }
 
 ContactInfo* BaseChatMesh::searchContactsByPrefix(const char* name_prefix) {
-  int len = strlen(name_prefix);
+  const size_t len = strnlen(name_prefix, sizeof(ContactInfo::name));
+  if (len == sizeof(ContactInfo::name)) return NULL;
   for (int i = 0; i < num_contacts; i++) {
     auto c = &contacts[i];
     if (c->isEmptySlot() || c->name[0] == 0) continue;
     if (memcmp(c->name, name_prefix, len) == 0) return c;
   }
   return NULL;  // not found
+}
+
+ContactInfo* BaseChatMesh::uniqueInboxRoom(const uint8_t* key, bool includeTransient) {
+  ContactInfo* room = nullptr;
+  for (int i = 0; i < num_contacts; ++i) {
+    auto& contact = contacts[i];
+    if ((contact.type == ADV_TYPE_NONE && !includeTransient) ||
+        contact.isEmptySlot() || memcmp(contact.id.pub_key, key, 6)) continue;
+    if (room || contact.type != ADV_TYPE_ROOM) return nullptr;
+    room = &contact;
+  }
+  return room;
+}
+
+void BaseChatMesh::commitRoomHandoff(const uint8_t* key, uint32_t timestamp) {
+  auto* room = uniqueInboxRoom(key);
+  if (room && timestamp > room->sync_since) {
+    room->sync_since = timestamp;
+    onContactHeard(*room, true);
+  }
 }
 
 ContactInfo* BaseChatMesh::lookupContactByPubKey(const uint8_t* pub_key, int prefix_len) {

@@ -80,5 +80,8 @@ public:
   }
 
   /// Recalibrate at the current frequency and restore the cached receive gain.
-  void doResetAGC() override { lr11x0ResetAGC((LR11x0 *)_radio, ((CustomLR1110 *)_radio)->getFreqMHz(), getRxBoostedGainMode()); }
+  bool doResetAGC() override {
+    lr11x0ResetAGC((LR11x0 *)_radio, ((CustomLR1110 *)_radio)->getFreqMHz(), getRxBoostedGainMode());
+    return true;
+  }
 };

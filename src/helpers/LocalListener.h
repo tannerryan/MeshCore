@@ -1,7 +1,7 @@
 #pragma once
 #include "FileSnapshot.h"
 
-/// Persist a target-bound local opt-in marker for an unauthenticated listener.
+/// Store one target's listener opt-in per path. Enabling another target replaces it.
 class LocalListener {
   const char* path;
   const char* target;

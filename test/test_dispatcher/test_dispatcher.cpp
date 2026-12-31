@@ -8,7 +8,7 @@ namespace {
 /// Deterministic millisecond clock for timing tests.
 class Clock : public mesh::MillisecondClock {
 public:
-  uint32_t now = 100;
+  unsigned long now = 100;
   /// Return the fixture monotonic clock in milliseconds.
   unsigned long getMillis() override { return now; }
 };
@@ -27,8 +27,16 @@ public:
   bool sendComplete = true;
   uint32_t maxAirtime = 10;
   uint32_t frameAirtime = 10;
-  /// Report no inbound frame in the dispatcher timing fixture.
-  int recvRaw(uint8_t*, int) override { return 0; }
+  bool incoming = false;
+  /// Return a valid frame when the fixture signals a receive.
+  int recvRaw(uint8_t* bytes, int) override {
+    if (!incoming) return 0;
+    incoming = false;
+    bytes[0] = ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT);
+    bytes[1] = 0;
+    bytes[2] = 0xab;
+    return 3;
+  }
   /// Return estimated airtime for the requested length.
   uint32_t getEstAirtimeFor(int length) override { ++estimates; return length == MAX_TRANS_UNIT ? maxAirtime : frameAirtime; }
   /// Compute the fixture packet score.
@@ -64,6 +72,9 @@ public:
       : mesh::Dispatcher(radio, clock, manager) {}
 
   unsigned received = 0;
+  uint8_t failedMarker = 0;
+  /// Record the identity of a failed queued transmission.
+  void logTxFail(mesh::Packet* packet, int) override { failedMarker = packet->payload[0]; }
   /// Report whether the receive watchdog flagged a stall.
   bool missedReceiveDeadline() const { return _err_flags & ERR_EVENT_STARTRX_TIMEOUT; }
   /// Record the dispatch decision for a received packet.
@@ -79,13 +90,13 @@ public:
   int getAGCResetInterval() const override { return agcInterval; }
 
   /// Queue a packet for dispatcher timing checks.
-  void queuePacket() {
+  void queuePacket(uint8_t marker = 42, uint8_t priority = 0, uint32_t delay = 0) {
     auto* packet = obtainNewPacket();
     ASSERT_NE(nullptr, packet);
     packet->header = ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT);
     packet->payload_len = 1;
-    packet->payload[0] = 42;
-    sendPacket(packet, 0);
+    packet->payload[0] = marker;
+    sendPacket(packet, priority, delay);
   }
 };
 }
@@ -160,7 +171,6 @@ TEST(Dispatcher, SleepStopsAtAgcDeadlineAcrossWrap) {
   EXPECT_EQ(dispatcher.maxSleepMillis(30000), 4000U);
 }
 
-/// Verify dispatcher permission changes keep local delivery and cancel relay across wrap.
 TEST(Dispatcher, PermissionChangesKeepLocalDeliveryAndCancelRelayAcrossWrap) {
   Clock clock;
   Radio radio;
@@ -186,7 +196,6 @@ TEST(Dispatcher, PermissionChangesKeepLocalDeliveryAndCancelRelayAcrossWrap) {
   EXPECT_EQ(radio.sends, 1U);
 }
 
-/// Verify dispatcher airtime failure defers without draining budget.
 TEST(Dispatcher, AirtimeFailureDefersWithoutDrainingBudget) {
   Clock clock;
   Radio radio;
@@ -196,18 +205,52 @@ TEST(Dispatcher, AirtimeFailureDefersWithoutDrainingBudget) {
   radio.setTxAllowed(true);
   dispatcher.queuePacket();
   const auto budget = dispatcher.getRemainingTxBudget();
-  radio.maxAirtime = 0;
+  radio.maxAirtime = radio.frameAirtime = 0;
   for (int i = 0; i < 100; ++i) {
     ++clock.now;
     dispatcher.loop();
   }
   EXPECT_EQ(radio.sends, 0U);
-  EXPECT_EQ(radio.estimates, 1U);
+  EXPECT_EQ(radio.estimates, 2U);
   EXPECT_EQ(dispatcher.getRemainingTxBudget(), budget);
   radio.maxAirtime = 10;
   clock.now += 2;
   dispatcher.loop();
   EXPECT_EQ(radio.sends, 1U);
+}
+
+/// An invalid maximum cannot block a usable exact estimate.
+TEST(Dispatcher, UsesExactEstimateWithoutMaximum) {
+  Clock clock;
+  Radio radio;
+  StaticPoolPacketManager manager(2);
+  Dispatcher dispatcher(radio, clock, manager);
+  dispatcher.begin();
+  radio.setTxAllowed(true);
+  radio.maxAirtime = 0;
+  dispatcher.queuePacket();
+  ++clock.now;
+  dispatcher.loop();
+  EXPECT_EQ(radio.sends, 1U);
+}
+
+/// A late first poll starts the receive deadline, including across a wrap.
+TEST(Dispatcher, TimesReceiverFromFirstService) {
+  Clock clock;
+  Radio radio;
+  radio.armed = false;
+  StaticPoolPacketManager manager(2);
+  Dispatcher dispatcher(radio, clock, manager);
+  dispatcher.begin();
+  clock.now = UINT32_MAX - 100;
+  dispatcher.loop();
+  EXPECT_FALSE(dispatcher.missedReceiveDeadline());
+  clock.now += 8000;
+  dispatcher.loop();
+  EXPECT_FALSE(dispatcher.missedReceiveDeadline());
+  ++clock.now;
+  dispatcher.loop();
+  EXPECT_TRUE(dispatcher.missedReceiveDeadline());
 }
 
 /// Refill at the same rate even when each poll earns a fraction of a millisecond.
@@ -342,6 +385,38 @@ TEST(Dispatcher, DutyChangeUpdatesReserveAndCapacity) {
   EXPECT_EQ(radio.sends, 2U);
 }
 
+/// Make room for a receive during an airtime reserve without evicting a future protocol send.
+TEST(Dispatcher, ReceiveKeepsTheFutureProtocolSendAcrossWrap) {
+  Clock clock;
+  clock.now = UINT32_MAX - 4000;
+  Radio radio;
+  radio.maxAirtime = radio.frameAirtime = 3600;
+  StaticPoolPacketManager manager(2);
+  Dispatcher dispatcher(radio, clock, manager);
+  dispatcher.airtimeFactor = 999;
+  dispatcher.begin();
+  radio.setTxAllowed(true);
+  dispatcher.queuePacket();
+  ++clock.now;
+  dispatcher.loop();
+  ASSERT_EQ(radio.sends, 1U);
+  clock.now += 3600;
+  dispatcher.loop();
+  ASSERT_EQ(dispatcher.getRemainingTxBudget(), 0U);
+
+  dispatcher.queuePacket(1);
+  dispatcher.queuePacket(2, 10, 5000);
+  auto* scheduled = manager.getOutboundByIdx(1);
+  ASSERT_NE(scheduled, nullptr);
+  radio.incoming = true;
+  ++clock.now;
+  dispatcher.loop();
+  EXPECT_EQ(dispatcher.received, 1U);
+  EXPECT_EQ(dispatcher.failedMarker, 1U);
+  EXPECT_EQ(manager.getOutboundByIdx(0), scheduled);
+  EXPECT_EQ(scheduled->payload[0], 2U);
+}
+
 /// Reject a frame that cannot fit a full budget while allowing smaller frames through.
 TEST(Dispatcher, AirtimeRejectsPacketsLargerThanTheBudget) {
   Clock clock;
@@ -398,7 +473,6 @@ TEST(Dispatcher, LongTransmitDoesNotTriggerTheReceiveWatchdog) {
   EXPECT_TRUE(dispatcher.missedReceiveDeadline());
 }
 
-/// Verify dispatcher sends after idle beyond half the clock range.
 TEST(Dispatcher, SendsAfterIdleBeyondHalfTheClockRange) {
   Clock clock;
   Radio radio;
@@ -419,6 +493,36 @@ TEST(Dispatcher, SendsAfterIdleBeyondHalfTheClockRange) {
   dispatcher.queuePacket();
   dispatcher.loop();
   EXPECT_EQ(2u, radio.sends);
+}
+
+/// Idle polling must retain all earned credit across two counter wraps.
+TEST(Dispatcher, RefillsAcrossTwoIdleClockWraps) {
+  Clock clock;
+  Radio radio;
+  radio.frameAirtime = radio.maxAirtime = 3085;
+  StaticPoolPacketManager manager(2);
+  Dispatcher dispatcher(radio, clock, manager);
+  dispatcher.airtimeFactor = 999;
+  dispatcher.begin();
+  radio.setTxAllowed(true);
+  ++clock.now;
+  dispatcher.queuePacket();
+  dispatcher.loop();
+  ASSERT_EQ(radio.sends, 1U);
+  clock.now += 3085;
+  dispatcher.loop();
+  ASSERT_LT(dispatcher.getRemainingTxBudget(), 3600U);
+  for (uint64_t remaining = UINT64_C(2) << 32; remaining;) {
+    const uint32_t elapsed = std::min<uint64_t>(remaining, 3600000);
+    clock.now += elapsed;
+    remaining -= elapsed;
+    dispatcher.loop();
+  }
+  EXPECT_GE(dispatcher.getRemainingTxBudget(), radio.frameAirtime);
+  dispatcher.queuePacket();
+  ++clock.now;
+  dispatcher.loop();
+  EXPECT_EQ(radio.sends, 2U);
 }
 
 /// Verify enabling AGC late schedules a reset across disabled periods and wrap.
@@ -444,9 +548,20 @@ TEST(Dispatcher, LateAgcEnableDoesNotWaitForClockWrap) {
   dispatcher.agcInterval = 1000;
   dispatcher.loop();
   EXPECT_EQ(radio.agcResets, 3U);
+
+  dispatcher.agcInterval = 0;
+  dispatcher.loop();
+  clock.now = 0UL - 1000;
+  dispatcher.agcInterval = 1000;
+  dispatcher.loop();
+  ++clock.now;
+  dispatcher.loop();
+  EXPECT_EQ(radio.agcResets, 4U);
+  clock.now = 2;
+  dispatcher.loop();
+  EXPECT_EQ(radio.agcResets, 5U);
 }
 
-/// Verify dispatcher transmit holdoff expires across clock rollover.
 TEST(Dispatcher, TransmitHoldoffExpiresAcrossClockRollover) {
   Clock clock;
   clock.now = UINT32_MAX - 2;

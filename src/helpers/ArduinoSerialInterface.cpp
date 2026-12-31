@@ -8,10 +8,12 @@
 void ArduinoSerialInterface::enable() { 
   _isEnabled = true;
   _state = RECV_STATE_IDLE;
+  roomFrameState = RoomFrameWrite::Refused;
 }
 void ArduinoSerialInterface::disable() {
   _isEnabled = false;
   pending = 0;
+  roomFrameState = RoomFrameWrite::Refused;
 }
 
 bool ArduinoSerialInterface::isConnected() const { 
@@ -37,13 +39,30 @@ size_t ArduinoSerialInterface::writeFrame(const uint8_t src[], size_t len) {
   return len;
 }
 
-size_t ArduinoSerialInterface::checkRecvFrame(uint8_t dest[]) {
+RoomFrameWrite ArduinoSerialInterface::writeRoomFrame(const uint8_t src[], size_t len) {
+  if (roomFrameState == RoomFrameWrite::Pending || !len || writeFrame(src, len) != len) {
+    return RoomFrameWrite::Refused;
+  }
+  roomFrameState = pending ? RoomFrameWrite::Pending : RoomFrameWrite::HandedOff;
+  return roomFrameState;
+}
+
+bool ArduinoSerialInterface::roomFrameWritten() const {
+  return _isEnabled && roomFrameState == RoomFrameWrite::HandedOff;
+}
+
+void ArduinoSerialInterface::loop() {
   if (pending) {
     const size_t written = _serial->write(tx_buf + sent, pending);
     sent += written;
     pending -= written;
-    if (pending) return 0;
+    if (!pending && roomFrameState == RoomFrameWrite::Pending) roomFrameState = RoomFrameWrite::HandedOff;
   }
+}
+
+size_t ArduinoSerialInterface::checkRecvFrame(uint8_t dest[]) {
+  loop();
+  if (pending) return 0;
   while (_serial->available()) {
     int c = _serial->read();
     if (c < 0) break;

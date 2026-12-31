@@ -1,9 +1,9 @@
 #include "ConfigSerializer.h"
 #include <stdlib.h>   // atoi/atol/atof (Arduino.h pulls this in on-device, native builds do not)
-#include "SettingsValidation.h"
 
-bool ConfigSerializer::saveSerial(Stream& s, bool closeObject) {
+bool ConfigSerializer::saveSerial(Stream& s, bool closeObject, bool storePasswords) {
   Context context(&s, OP::WRITE);
+  context.storePasswords = storePasswords;
   _context = &context;  // set the context for structure() call
   s.print("{");   // root object
   _first = true;
@@ -120,6 +120,12 @@ bool ConfigSerializer::loadSerial(Stream& s, bool apply) {
       structure();
     } else if (next_tok == TOK_START_OBJ) {
       if (sp < CONFIG_MAX_DEPTH - 1) {
+        if (sp && apply) {
+          context.objectDepth = sp;
+          _depth = 1;
+          structure();
+          context.objectDepth = 0;
+        }
         sp++;
       } else {
 
@@ -339,15 +345,11 @@ void ConfigSerializer::defRange(const char* key, uint8_t& value, long maximum) {
 }
 
 void ConfigSerializer::defZeroOrRange(const char* key, uint8_t& value, long minimum, long maximum) {
-  if (_context->op() == OP::WRITE) {
-    if (value == 0 || (value >= minimum && value <= maximum)) def(key, value);
-    else _context->success = false;
-  } else if (_context->keyMatch(_depth, key)) {
-    long parsed;
-    if (settings::parseUnsigned(_context->getToken(), maximum, parsed) &&
-        (parsed == 0 || parsed >= minimum)) value = static_cast<uint8_t>(parsed);
-    else _context->success = false;
+  if (_context->op() == OP::WRITE && value && (value < minimum || value > maximum)) {
+    _context->success = false;
+    return;
   }
+  defOrDefault(key, value, maximum, 0, minimum);
 }
 
 void ConfigSerializer::defRange(const char* key, float& value, double minimum, double maximum) {

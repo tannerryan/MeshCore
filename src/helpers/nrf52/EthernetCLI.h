@@ -27,6 +27,7 @@ constexpr size_t EthernetTextSize = 160;
 struct EthernetMessage {
   uint32_t session;
   char text[EthernetTextSize];
+  bool lineLost;
 };
 
 std::atomic<bool> ethernetEnabled{false};
@@ -103,6 +104,7 @@ void ethernet_task(void*) {
     EthernetClient client;
     SerialCommandReader reader;
     EthernetMessage command{};
+    static bool lineLost;  // Written only by the Ethernet task.
     bool authenticated = false;
     uint32_t acceptedPasswordGeneration = 0;
     uint32_t lastCheck = millis();
@@ -144,6 +146,7 @@ void ethernet_task(void*) {
           if (++session == 0) ++session;
           reader = SerialCommandReader{};
           command = EthernetMessage{};
+          lineLost = false;
           authenticated = false;
           acceptedAt = now;
           acceptedPasswordGeneration = passwordGeneration;
@@ -158,7 +161,7 @@ void ethernet_task(void*) {
         client.println(reply.text);
       }
 
-      if (client && reader.read(client, command.text, authenticated)) {
+      if (client && reader.read(client, command.text, authenticated, [] { lineLost = true; })) {
         if (!authenticated) {
           taskENTER_CRITICAL();
           authenticated = ethernetEnabled.load() && acceptedPasswordGeneration == ethernetPasswordGeneration &&
@@ -174,7 +177,9 @@ void ethernet_task(void*) {
           }
         } else {
           command.session = session;
-          if (xQueueSend(ethernetCommands, &command, 0) != pdTRUE) client.println("Busy");
+          command.lineLost = lineLost;
+          lineLost = xQueueSend(ethernetCommands, &command, 0) != pdTRUE;
+          if (lineLost) client.println("Busy");
         }
       }
 
@@ -219,12 +224,16 @@ bool ethernet_handle_command(const char* command, char* reply) {
 }
 
 /// Copy one command from the current session if it fits the destination, including the terminator.
-bool ethernet_read_line(char* text, size_t capacity) {
-  if (!ethernetEnabled.load() || !ethernetCommands) return false;
+template<class Mesh>
+bool ethernet_read_line(char* text, size_t capacity, Mesh& mesh) {
+  const uint32_t session = ethernetEnabled.load() ? ethernetSession.load() : 0;
+  mesh.checkRegionsSession(session);
+  if (!ethernetCommands) return false;
   EthernetMessage command;
   if (xQueueReceive(ethernetCommands, &command, 0) != pdTRUE) return false;
-  if (command.session != ethernetSession.load()) return false;
+  if (!session || command.session != session || session != ethernetSession.load()) return false;
   const size_t length = strlen(command.text);
+  if (command.lineLost || length >= capacity) mesh.invalidateRegionsLoad(session);
   if (length >= capacity) return false;
   memcpy(text, command.text, length + 1);
   ethernetReplySession = command.session;

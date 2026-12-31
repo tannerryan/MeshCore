@@ -8,7 +8,7 @@
 #include <nvs_flash.h>
 #include <nvs.h>
 #include <helpers/SerialCommandReader.h>
-#include <helpers/IdentityStore.h>
+#include <helpers/IdentityBackup.h>
 #ifdef WITH_MQTT_OBSERVER
 #include <esp_private/esp_clk.h>
 #include <esp_timer.h>
@@ -203,22 +203,38 @@ static const esp_partition_t* filesystemPartition() {
   return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
 }
 
-/// Check directory contents because a formatted LittleFS already uses metadata blocks.
-static bool filesystemEmpty() {
-  const char* root = LittleFS.mountpoint();
-  if (!root) return false;
-  DIR* directory = opendir(root);
+/// Require a complete directory scan. A failed read is not an empty directory.
+template<class Accept>
+static bool checkDirectory(const char* path, Accept accept) {
+  if (!path) return false;
+  DIR* directory = opendir(path);
   if (!directory) return false;
   errno = 0;
   dirent* entry;
-  do {
-    entry = readdir(directory);
-  } while (entry && (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")));
-  const bool empty = !entry && !errno;
-  return closedir(directory) == 0 && empty;
+  while ((entry = readdir(directory))) {
+    if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..") && !accept(*entry)) break;
+  }
+  const bool ok = !entry && !errno;
+  return closedir(directory) == 0 && ok;
 }
 
-bool canProvision() { return stage == Fresh && filesystemEmpty(); }
+/// A formatted LittleFS already uses metadata blocks. Check the root itself.
+static bool filesystemEmpty() {
+  return checkDirectory(LittleFS.mountpoint(), [](const dirent&) { return false; });
+}
+
+bool canProvision(bool pending) {
+  if (stage != Fresh) return false;
+  if (!pending) return filesystemEmpty();
+  // A first key can remain staged across a reset during either file save.
+  const char* root = LittleFS.mountpoint();
+  char path[64];
+  if (!root || !file_snapshot::suffixPath(path, root, "/identity")) return false;
+  return checkDirectory(root, [](const dirent& entry) {
+    return !strcmp(entry.d_name, "identity") || !strcmp(entry.d_name, identity_backup::AdminPath + 1) ||
+           !strcmp(entry.d_name, identity_backup::AdminPending + 1);
+  }) && checkDirectory(path, [](const dirent& entry) { return !strcmp(entry.d_name, "_main.id.tmp"); });
+}
 const uint8_t* verifiedKey() { return verified ? publicKey : nullptr; }
 
 bool identityReady(const uint8_t* key) {

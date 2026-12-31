@@ -1,7 +1,7 @@
 # MQTT reporting and configuration on ThinkNode M7
 
 M7 repeaters, room servers and receive-only observers can report mesh traffic
-to MQTT brokers. Reporting starts off. Follow the
+to MQTT brokers. Reporting starts off on a fresh device. Follow the
 [M7 repeater guide](thinknode_m7.md) or
 [choose another target](installation.md#choose-a-target). Configure MQTT
 through the USB **Console** in [MeshCore Flasher](https://flasher.meshcore.io/).
@@ -29,11 +29,10 @@ expose scope names. Check the
 
 ## Connect a broker
 
-Connect Ethernet with DHCP, DNS and network time, or configure
-[Wi-Fi fallback](#wi-fi-fallback). All brokers require network time, including
-plaintext brokers. Disconnect Repeater Setup before opening **Console**.
-
-Check the role, public key, presets and occupied slots.
+**Keep a reused M7 offline before power-up.** Disconnect Ethernet and
+prevent access to saved Wi-Fi networks. Saved slots can resume reporting
+across role changes, even with LoRa TX off. Disconnect Repeater Setup and
+check the following over USB in **Console**.
 
 ```text
 get role
@@ -42,9 +41,13 @@ get mqtt.presets
 get mqtt.status
 ```
 
+[Disable unwanted slots](#stop-reporting) before connecting Ethernet with
+DHCP, DNS and network time or configuring [Wi-Fi fallback](#wi-fi-fallback).
+All brokers require network time, including plaintext brokers.
+
 Choose a free slot from 1 through 6. Substitute its number for `1` below.
-Select a signed TLS preset and a three-character region code. The region
-selects topics without changing the radio profile. Available memory limits
+Select a signed TLS preset and a [region code][topics]. The region selects
+MQTT topics independently of the radio profile. Available memory limits
 how many TLS slots can connect at once.
 
 ```text
@@ -53,9 +56,12 @@ set mqtt1.iata <REGION>
 mqtt save
 ```
 
-Expect `Saved and applied`. Run `get mqtt.status` and `get mqtt1.diag`.
+Expect `Saved and applied` or a reply that the capture policy is applying.
+Run `get mqtt.status` and `get mqtt1.diag`.
 Look for `time=synced` and `state=connected`, then
 [check delivery](#check-the-connection).
+
+[topics]: #broker-settings
 
 ## Broker settings
 
@@ -66,8 +72,9 @@ changes. Status shows the active settings and marks pending edits `unsaved`.
 
 Settings belong to the radio identity and can carry over between M7 server
 roles. A new identity starts with reporting off. Changing a preset clears the
-endpoint, login, token and custom topic while keeping the report settings and
-region override. Omit the value to clear optional text fields.
+endpoint, audience, username, password, token and custom topic while keeping
+report settings and the region override. Omit the value to clear optional text
+fields where supported.
 
 | USB command | Accepted value and effect | Factory default |
 | --- | --- | --- |
@@ -142,7 +149,7 @@ when both neighbor settings are `auto`.
 | `idahomesh` | `wss://mqtt.idahomesh.org:443/mqtt` | Signed | On | 55 | Off |
 | `ntxmesh` | `wss://ntxmesh.dhovin.me:8883` | Signed | On | 55 | Off |
 | `bsmesh` | `wss://mqtt.bsmesh.de:8885` | Signed | On | 55 | Off |
-| `marwoj` | `mqtts://mqtt.marwoj.net:8883` | Username and password | On | 55 | Off |
+| `marwoj` | `mqtts://mqtt.marwoj.net:8883` | Signed | On | 55 | Off |
 | `sacmesh` | `wss://mqtt.sacmesh.org:443/` | Signed | On | 55 | Off |
 | `upstatemesh` | `wss://mqtt.upst8me.sh:443/mqtt` | Signed | On | 55 | Off |
 | `comchan` | `wss://obs.comchan.net:443/` | Signed | On | 55 | On |
@@ -177,7 +184,10 @@ when both neighbor settings are `auto`.
 RX, TX and payload filters apply to packet and raw reports. Status and
 passive neighbors have separate controls. A change to the destination,
 credentials, origin, owner, email or packet selection discards affected
-queued captures.
+queued captures and retires the affected broker's old outbox. Turning off
+neighbor reports alone keeps permitted captures queued. Each affected
+slot reconnects and loses all unsent reports in its outbox.
+Wait for `Capture policy applying` to clear in `get mqtt.status`.
 
 Network time tries the primary for 30 seconds before trying `time.google.com`
 for 30 seconds. If Google is the primary, Cloudflare is the fallback. Each
@@ -265,8 +275,10 @@ sending. Confirm receipt at the broker.
 ## Stop reporting
 
 Set the preset to `none` for each slot you want to stop, then run `mqtt save`.
-Check for `state=off` with `get mqtt.status`. For example, to stop slot 1
-and leave the other slots and Wi-Fi credentials intact, use these commands.
+Check `get mqtt.status` for `state=off` and wait until
+`Capture policy applying` clears. That message tracks retirement of the old
+outbox. Reports already sent can remain at the broker. To stop slot 1, use
+these commands. Other slots and shared Wi-Fi credentials keep their settings.
 
 ```text
 set mqtt1.preset none

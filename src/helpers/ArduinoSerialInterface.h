@@ -14,6 +14,7 @@ class ArduinoSerialInterface : public BaseSerialInterface {
   uint8_t tx_buf[MAX_FRAME_SIZE + 3];
   uint16_t sent = 0;
   uint16_t pending = 0;
+  RoomFrameWrite roomFrameState = RoomFrameWrite::Refused;
 
 public:
   /// Initialize disabled framing state.
@@ -39,8 +40,14 @@ public:
 
   /// Return whether an outgoing frame still has unsent bytes.
   bool isWriteBusy() const override;
+  /// Advance an incomplete write without reading another command.
+  void loop() override;
   /// Accept at most MAX_FRAME_SIZE bytes when enabled and idle.
   size_t writeFrame(const uint8_t src[], size_t len) override;
+  /// Track the whole framed room reply through Stream writes.
+  RoomFrameWrite writeRoomFrame(const uint8_t src[], size_t len) override;
+  /// Report completion only after the pending suffix is written.
+  bool roomFrameWritten() const override;
   /// Drain outgoing bytes and poll one incoming frame into dest.
   size_t checkRecvFrame(uint8_t dest[]) override;
 };

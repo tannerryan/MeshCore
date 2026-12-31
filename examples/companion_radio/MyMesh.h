@@ -104,7 +104,7 @@ public:
   /// Switch the local serial console into filesystem rescue mode.
   void enterCLIRescue() override;
   /// Persist active companion preferences through the checked save path.
-  void savePrefs() override { savePrefsChecked(); }
+  bool savePrefs() override { return savePrefsChecked(); }
 
 protected:
   /// Save a BLE PIN and restore the prior value if persistence fails.
@@ -176,8 +176,8 @@ protected:
   bool onContactPathRecv(ContactInfo& from, uint8_t* in_path, uint8_t in_path_len, uint8_t* out_path, uint8_t out_path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len) override;
   /// Notify listeners and schedule persistence for a discovered contact.
   void onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path_len, const uint8_t* path) override;
-  /// Schedule persistence and notify listeners when a path changes.
-  void onContactPathUpdated(const ContactInfo &contact) override;
+  /// Notify the app of returned paths and save changes.
+  void onContactPathUpdated(const ContactInfo &contact, bool changed) override;
   /// Match an ACK to an expected message and its contact.
   bool processAck(const uint8_t* data, ContactInfo*& peer) override;
   /// Clear pending ACKs when TX permission changes.
@@ -187,7 +187,7 @@ protected:
   }
   /// Accept a new or already queued contact message and notify the client.
   bool queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packet *pkt, uint32_t sender_timestamp,
-                    const uint8_t *extra, int extra_len, const char *text);
+                    const uint8_t *extra, int extra_len, const char *text, bool retained_only = false);
 
   /// Schedule persistence only when contact sync state changed.
   void onContactHeard(const ContactInfo& from, bool syncChanged) override;
@@ -200,9 +200,23 @@ protected:
   /// Handle a received remote CLI command within the reply buffer.
   void onCLICommandRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                          const char *text, char* reply) override;
+  /// Defer room cursor advancement beyond RF reception.
+  bool deferRoomCursor() const override { return true; }
   /// Return true when the companion queues the signed room post.
   bool onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                            const uint8_t *sender_prefix, const char *text) override;
+  /// Allow locally addressed duplicate text to reach the retained room lookup.
+  bool retryDuplicatePeerText() const override;
+  /// Permit an ACK for this exact retained room post within the duplicate ACK budget.
+  bool claimSignedPostRetry(const ContactInfo&, mesh::Packet*, uint32_t, const uint8_t*, const char*) override;
+  /// Arm a duplicate ACK only after a successful login to this room.
+  void armRoomRetry(const ContactInfo&);
+  /// Invalidate retry ownership while frames from an older contact set remain.
+  void invalidateRoomRetry(const uint8_t* key);
+  /// A replaced transient contact may have left a signed inbox frame.
+  void onTransientContactReuse(const ContactInfo& contact) override {
+    if (!contact.isEmptySlot()) invalidateRoomRetry(contact.id.pub_key);
+  }
   /// Deliver a received channel text message to the companion.
   void onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint32_t timestamp,
                             const char *text) override;
@@ -235,7 +249,9 @@ protected:
   bool onContactLoaded(const ContactInfo& contact, uint16_t slot) override { return restoreContactAt(contact, slot); }
   /// Remove a restored contact by full public key.
   void onContactRemoved(const uint8_t* key) override {
-    if (auto* contact = lookupContactByPubKey(key, PUB_KEY_SIZE)) removeContact(*contact);
+    if (auto* contact = lookupContactByPubKey(key, PUB_KEY_SIZE)) {
+      if (removeContact(*contact)) invalidateRoomRetry(key);
+    }
   }
   /// Read a contact by index and return false at the end of the list.
   bool getContactForSave(uint32_t idx, ContactInfo& contact) override { return getContactByIdx(idx, contact); }
@@ -246,6 +262,7 @@ protected:
 
   /// Clear session-bound owner, login and data requests.
   void clearPendingReqs() {
+    if (!room_retry_armed) room_retry_peer = {};
     pending_owner = false;
     pending_login = pending_status = pending_telemetry = pending_discovery = pending_req = 0;
   }
@@ -353,6 +370,7 @@ private:
   bool pending_owner = false;
   MultiSerialInterface* _serial;
   uint32_t _serialGeneration = 0;
+  bool roomReplyPending = false;
   MeshEventListener* _listener;
 
   ContactsIterator _iter;
@@ -363,7 +381,8 @@ private:
   bool _iter_started;
   bool _cli_rescue;
   bool send_unscoped;   // force un-scoped flood (instead of using send_scope)
-  char cli_command[80];
+  bool identityRestored = false;
+  char cli_command[MAX_FRAME_SIZE];
   char reply_buf[166];
   uint8_t app_target_ver;
   uint8_t *sign_data;
@@ -373,7 +392,7 @@ private:
   /// Schedule the next contact save after a real edit.
   void scheduleContacts(const uint8_t* key);
   /// Report whether requested radio settings took effect.
-  void reportRadioApply();
+  void reportRadioApply(bool accepted, bool wasGranted);
 
   TransportKey send_scope;
 
@@ -385,10 +404,17 @@ private:
   struct Frame {
     uint8_t len;
     uint8_t buf[MAX_FRAME_SIZE];
+    bool staleRoom;
 
     /// Identify whether this queued frame contains a channel message.
     bool isChannelMsg() const;
+    /// Identify signed text fetched from a room.
+    bool isSignedPost() const;
   };
+  mesh::Identity room_retry_peer{};
+  bool room_retry_armed = false;
+  /// Retire the inbox head and record its completed room handoff.
+  void finishInboxReply();
   int offline_queue_len;
   Frame offline_queue[OFFLINE_QUEUE_SIZE];
 

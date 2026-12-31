@@ -15,11 +15,11 @@ class SerialBLEInterface : public BaseSerialInterface, BLESecurityCallbacks, BLE
   BLECharacteristic * pTxCharacteristic;
   std::atomic<bool> deviceConnected{false};
   std::atomic<bool> ownerSubscribed{false};
-  bool oldDeviceConnected;
   std::atomic<bool> _isEnabled{false};
   std::atomic<uint16_t> owner{BLE_HS_CONN_HANDLE_NONE};
   uint32_t _pin_code;
   unsigned long _last_write;
+  uint8_t sendRetries = 0;
   std::atomic<unsigned long> adv_restart_time{0};
   std::atomic<uint32_t> generation{0};
 
@@ -37,7 +37,13 @@ class SerialBLEInterface : public BaseSerialInterface, BLESecurityCallbacks, BLE
   uint8_t recv_queue_storage[FRAME_QUEUE_SIZE * sizeof(Frame)];
   QueueHandle_t recv_queue;
   int send_queue_len;
+  uint32_t polledGeneration = 0;
+  // Positive while queued, zero on handoff and minus one when idle.
+  int8_t roomFrameDistance = -1;
   Frame send_queue[FRAME_QUEUE_SIZE];
+
+  /// Queue data tagged with the generation that owns it.
+  size_t enqueueFrame(const uint8_t src[], size_t len, uint32_t writeGeneration);
 
   /// Clear both frame queues and the readable GATT transmit value.
   void clearBuffers();
@@ -75,7 +81,6 @@ public:
     pServer = NULL;
     pService = NULL;
     deviceConnected = false;
-    oldDeviceConnected = false;
     adv_restart_time = 0;
     _isEnabled = false;
     _last_write = 0;
@@ -104,6 +109,10 @@ public:
   bool isWriteBusy() const override;
   /// Queue one frame for this connection, returning its length or zero on rejection.
   size_t writeFrame(const uint8_t src[], size_t len) override;
+  /// Queue a room reply, tracking output when notifications are enabled.
+  RoomFrameWrite writeRoomFrame(const uint8_t src[], size_t len) override;
+  /// Report a whole notification completed in the polled generation.
+  bool roomFrameWritten() const override;
   /// Service notifications and advertising and return one current input frame length or zero.
   size_t checkRecvFrame(uint8_t dest[]) override;
 };

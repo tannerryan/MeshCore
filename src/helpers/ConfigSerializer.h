@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include "SettingsValidation.h"
 
 #ifndef CONFIG_MAX_DEPTH
   #define CONFIG_MAX_DEPTH   8
@@ -38,6 +39,8 @@ protected:
 
   public:
     bool success = true;
+    bool storePasswords = false;
+    uint8_t objectDepth = 0;  // Nonzero while visiting an opening brace.
     /// Borrow f for the active loadSerial() or saveSerial() call.
     Context(Stream* f, OP op) : _f(f), _op(op) { rd_buf[rd_len = 0] = 0; rd_mode = 0; pending = 0; }
     /// Current traversal direction.
@@ -49,7 +52,9 @@ protected:
     /// Borrow the current token until the next readNext() call.
     const char* getToken() const { return rd_buf; }
     /// Compare a parsed key at the current depth.
-    bool keyMatch(int8_t depth, const char* key) { return strcmp(key, _keys[depth]) == 0; }
+    bool keyMatch(int8_t depth, const char* key) {
+      return (!objectDepth || depth < objectDepth) && strcmp(key, _keys[depth]) == 0;
+    }
     /// Copy a tokenizer-bounded key into the depth stack.
     void setKey(uint8_t depth, const char* key) { strcpy(_keys[depth], key);  }
     /// Borrow a key until this Context ends.
@@ -88,8 +93,23 @@ protected:
   void def(const char* key, float& value, int decimals = 4);
   /// Define a double serialized to six decimal places.
   void def(const char* key, double& value);
+  /// Restore zero or an in-range value. A bad field leaves the rest of the record intact.
+  template<typename T>
+  void defOrDefault(const char* key, T& value, long maximum, long fallback, long minimum = 0) {
+    if (_context->op() == OP::WRITE) {
+      def(key, value);
+    } else if (minimum && _context->objectDepth == _depth && !strcmp(key, _context->getKey(_depth))) {
+      value = fallback;
+      _context->setKey(_depth, "");  // Ignore children of a malformed interval.
+    } else if (_context->keyMatch(_depth, key)) {
+      long parsed;
+      value = settings::parseUnsigned(_context->getToken(), maximum, parsed) &&
+              (parsed == 0 || parsed >= minimum) ? parsed : fallback;
+    }
+  }
   /// Define a checked numeric field. Invalid input makes the record fail validation.
   void defRange(const char* key, uint8_t& value, long maximum);
+  /// Reject invalid intervals on save and restore invalid intervals as off.
   void defZeroOrRange(const char* key, uint8_t& value, long minimum, long maximum);
   void defRange(const char* key, float& value, double minimum, double maximum);
   void defRange(const char* key, double& value, double minimum, double maximum);
@@ -110,12 +130,23 @@ public:
    */
   bool loadSerial(Stream& s, bool apply = true);
   /** Write settings to s, optionally leaving the root open for a trailer.
+   * Only local persistence should request admin passwords.
    * The caller owns the Stream and verifies its final bytes before a commit.
    */
-  bool saveSerial(Stream& s, bool closeObject = true);
+  bool saveSerial(Stream& s, bool closeObject = true, bool storePasswords = false);
 
   /// Report in-memory edits awaiting a durable settings save.
   virtual bool isDirty() const { return _dirty; }
   /// Clear the pending-edit flag after an acknowledged save.
   virtual void clearDirty() { _dirty = false; }
+  /// Distinguish this command's edit from an earlier unsaved edit.
+  template <typename Command>
+  bool trackEdit(Command command, bool& edited) {
+    const bool previous = _dirty;
+    _dirty = false;
+    const bool handled = command();
+    edited = _dirty;
+    _dirty = _dirty || previous;
+    return handled;
+  }
 };

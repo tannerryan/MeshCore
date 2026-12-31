@@ -37,9 +37,10 @@ fields.
 ### Direct text
 
 Read the timestamp (4), flags (1) and text. The low two flag bits encode the
-attempt modulo four. For plain text with an attempt above 3, the sender
-appends a zero byte and the full attempt byte after the text. The high six
-flag bits select the text type.
+attempt modulo four. Plain text attempts 4 through 254 append a zero byte
+and the full attempt byte after the text. Room pushes use the same suffix
+after all four flag values have been sent. The signed post ACK excludes
+the suffix. The high six flag bits select the text type.
 
 | Type | Content |
 | --- | --- |
@@ -66,10 +67,16 @@ result.
 | `0x08` | Subscribe to telemetry | Send a push tag (4), timeout in seconds (2), reserved zero (1), length (1) and 3 to 14 bytes of change thresholds. |
 | `0x09` | Unsubscribe | Send no additional fields. |
 
+On GPS-equipped M1 repeaters, a read-only or higher `0x03` request includes
+the current sensor coordinates when GPS is on and mask bit 1 is clear.
+Guests receive only base telemetry. A fresh fix is not required.
+
 For `0x06`, use 0 for newest first, 1 for oldest, 2 for strongest or 3 for
 weakest. After the timestamp tag, read the total and returned counts (2 each).
 Each entry has the requested key prefix, seconds since reception (4) and
-signed SNR multiplied by four (1).
+signed SNR multiplied by four (1). The age uses uptime, independently of
+the mesh clock. A long return path can reduce the page size. Advance the
+offset by the returned count.
 
 #### Telemetry subscriptions
 
@@ -84,6 +91,9 @@ Use complete CayenneLPP records with channel, type and threshold. Scalar
 values use up to four bytes. Humidity thresholds use two bytes in tenths
 of a percent, while samples use one byte in half-percent steps. The node
 checks every 60 seconds and reports changes that exceed a threshold.
+Set zero to report any change in the encoded reading.
+Repeater updates send the full sample, including GPS when enabled, even
+for a read-only subscriber monitoring another reading.
 
 M1 sensors accept an 11-byte GPS record. After the channel and type, send
 an unsigned movement threshold in millimetres (4, big-endian) and five

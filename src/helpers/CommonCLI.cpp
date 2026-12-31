@@ -144,25 +144,28 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
       strcpy(reply, "Error: unsupported");
       return;
     }
-    if (_prefs->getRadioPrefs()->handleCommand(command, sender_timestamp, reply)) {   // is a radio CLI command?
-      if (_prefs->getRadioPrefs()->isDirty()) savePrefs(reply);
+    bool edited;
+    auto* radio = _prefs->getRadioPrefs();
+    if (radio->trackEdit([&] { return radio->handleCommand(command, sender_timestamp, reply); }, edited)) {
+      if (edited) savePrefs(reply);
       return;
     }
     // hook for variant-specific CLI processing
     if (_board->handleCommand(command, sender_timestamp, reply)) {
-      if (_prefs->isDirty()) savePrefs(reply);
       return;
     }
 
-    if (memcmp(command, "poweroff", 8) == 0 || memcmp(command, "shutdown", 8) == 0) {
-      _board->powerOff();  // doesn't return
-    } else if (memcmp(command, "reboot", 6) == 0) {
-      _board->reboot();  // doesn't return
-    } else if (memcmp(command, "clkreboot", 9) == 0) {
-      // Reset clock
-      getRTCClock()->setCurrentTime(1715770351);  // 15 May 2024, 8:50pm
-      _board->reboot();  // doesn't return
-     } else if (memcmp(command, "advert.zerohop", 14) == 0 && (command[14] == 0 || command[14] == ' ')) {
+    const bool shutdown = !memcmp(command, "poweroff", 8) || !memcmp(command, "shutdown", 8);
+    const bool resetClock = !memcmp(command, "clkreboot", 9);
+    if (shutdown || resetClock || !memcmp(command, "reboot", 6)) {
+      if (!_callbacks->savePendingACL()) {
+        strcpy(reply, "Error: could not save contacts");
+        return;
+      }
+      if (resetClock) getRTCClock()->setCurrentTime(1715770351);
+      if (shutdown) _board->powerOff();
+      else _board->reboot();
+    } else if (memcmp(command, "advert.zerohop", 14) == 0 && (command[14] == 0 || command[14] == ' ')) {
       strcpy(reply, _callbacks->sendSelfAdvertisement(1500, false) ? "OK - zerohop advert queued" : "Error: advert not queued");
     } else if (memcmp(command, "advert", 6) == 0) {
       strcpy(reply, _callbacks->sendSelfAdvertisement(1500, true) ? "OK - advert queued" : "Error: advert not queued");
@@ -373,8 +376,9 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
           *(dp-1) = 0; // remove last CR
         }
       }
-    } else if (_prefs->getGpsPrefs()->handleCommand(command, *_sensors, reply)) {
-      if (_prefs->getGpsPrefs()->isDirty()) savePrefs(reply);
+    } else if (_prefs->getGpsPrefs()->trackEdit(
+                   [&] { return _prefs->getGpsPrefs()->handleCommand(command, *_sensors, reply); }, edited)) {
+      if (edited) savePrefs(reply);
     } else if (memcmp(command, "region", 6) == 0) {
       handleRegionCmd(command, reply);
 #if ENV_INCLUDE_GPS == 1

@@ -109,7 +109,7 @@ uint16_t KissModem::encodeFrame(uint8_t type, const uint8_t* data, uint16_t len,
   return idx;
 }
 
-bool KissModem::tryFlushFrames() {
+void KissModem::tryFlushFrames() {
   while (_tx_frame_count > 0) {
     const uint8_t idx = _tx_frame_head;
     const uint16_t frame_len = _tx_frame_len[idx];
@@ -122,39 +122,40 @@ bool KissModem::tryFlushFrames() {
 
     const int available = _serial.availableForWrite();
     if (available <= 0) {
-      return false;
+      return;
     }
 
     const uint16_t remaining = frame_len - written_len;
     const uint16_t chunk_len = (available < (int)remaining) ? (uint16_t)available : remaining;
     if (chunk_len == 0) {
-      return false;
+      return;
     }
 
     size_t chunk_written = _serial.write(_tx_frame_buf[idx] + written_len, chunk_len);
     if (chunk_written == 0) {
-      return false;
+      return;
     }
 
     written_len += (uint16_t)chunk_written;
     _tx_frame_written[idx] = written_len;
 
     if (written_len < frame_len) {
-      return false;
+      return;
     }
 
     popTxFrame();
   }
-  return true;
+}
+
+bool KissModem::replyAvailable(bool markBusy) {
+  if (_tx_frame_count >= KISS_TX_FRAME_QUEUE_DEPTH) tryFlushFrames();
+  if (_tx_frame_count < KISS_TX_FRAME_QUEUE_DEPTH) return true;
+  if (markBusy) _tx_busy_error_pending = true;
+  return false;
 }
 
 bool KissModem::queueFrame(uint8_t type, const uint8_t* data, uint16_t len, bool mark_busy_error) {
-  if (_tx_frame_count >= KISS_TX_FRAME_QUEUE_DEPTH && !tryFlushFrames()) {
-    if (mark_busy_error) {
-      _tx_busy_error_pending = true;
-    }
-    return false;
-  }
+  if (!replyAvailable(mark_busy_error)) return false;
   const uint8_t idx = _tx_frame_tail;
   uint16_t frame_len = encodeFrame(type, data, len, _tx_frame_buf[idx], sizeof(_tx_frame_buf[idx]));
   if (frame_len == 0) {
@@ -364,10 +365,7 @@ void KissModem::handleHardwareCommand(uint8_t sub_cmd, const uint8_t* data, uint
       }
       if (enable) {
         // Only this loop enqueues replies. Reserve room before committing the grant.
-        if (_tx_frame_count == KISS_TX_FRAME_QUEUE_DEPTH && !tryFlushFrames()) {
-          _tx_busy_error_pending = true;
-          break;
-        }
+        if (!replyAvailable()) break;
         const uint8_t error = _permission ? _permission(_config, true) : HW_ERR_NO_CALLBACK;
         if (!error || error == HW_ERR_STORAGE) _grantMayPersist = true;
         if (error) {
@@ -707,19 +705,23 @@ void KissModem::handleSetRadio(const uint8_t* data, uint16_t len) {
   memcpy(&freq, data, 4);
   memcpy(&bw, data + 4, 4);
   float width;
-  if (!LoRaProfile::bandwidthFromHz(bw, width) ||
+  if (!RadioConfig::validFrequency(freq) || !LoRaProfile::bandwidthFromHz(bw, width) ||
       !LoRaProfile::validParams(freq / 1000000.0f, width, data[8], data[9])) {
     writeHardwareError(HW_ERR_INVALID_PARAM);
     return;
   }
+  if (!replyAvailable()) return;
   if ((_config.freq_hz != freq || _config.bw_hz != bw || _config.sf != data[8] ||
        _config.cr != data[9]) && !revokeForChange()) return;
-  memcpy(&_config.freq_hz, data, 4);
-  memcpy(&_config.bw_hz, data + 4, 4);
+  if (!_setRadioCallback(freq / 1000000.0f, width, data[8], data[9])) {
+    writeHardwareError(HW_ERR_INVALID_PARAM);
+    return;
+  }
+  _config.freq_hz = freq;
+  _config.bw_hz = bw;
   _config.sf = data[8];
   _config.cr = data[9];
 
-  _setRadioCallback(_config.freq_hz / 1000000.0f, width, _config.sf, _config.cr);
   writeHardwareFrame(HW_RESP_OK, nullptr, 0);
 }
 
@@ -737,9 +739,13 @@ void KissModem::handleSetTxPower(const uint8_t* data, uint16_t len) {
     writeHardwareError(HW_ERR_INVALID_PARAM);
     return;
   }
+  if (!replyAvailable()) return;
   if (_config.tx_power != data[0] && !revokeForChange()) return;
+  if (!_setTxPowerCallback(data[0])) {
+    writeHardwareError(HW_ERR_INVALID_PARAM);
+    return;
+  }
   _config.tx_power = data[0];
-  _setTxPowerCallback(data[0]);
   writeHardwareFrame(HW_RESP_OK, nullptr, 0);
 }
 
@@ -862,6 +868,7 @@ void KissModem::handleSetSignalReport(const uint8_t* data, uint16_t len) {
     writeHardwareError(HW_ERR_INVALID_LENGTH);
     return;
   }
+  if (!replyAvailable()) return;
   _signal_report_enabled = (data[0] != 0x00);
   uint8_t val = _signal_report_enabled ? 0x01 : 0x00;
   writeHardwareFrame(HW_RESP(HW_CMD_GET_SIGNAL_REPORT), &val, 1);
@@ -889,6 +896,7 @@ void KissModem::handleSetAgcResetInterval(const uint8_t* data, uint16_t len) {
     writeHardwareError(HW_ERR_INVALID_PARAM);
     return;
   }
+  if (!replyAvailable()) return;
   _agc_reset_interval_sec = secs - (secs % KISS_AGC_RESET_STEP_SEC);
   _next_agc_reset_ms = arduinoMonotonicMillis() + (uint32_t)_agc_reset_interval_sec * 1000;
   handleGetAgcResetInterval();

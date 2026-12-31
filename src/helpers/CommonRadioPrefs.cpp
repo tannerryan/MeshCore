@@ -111,9 +111,14 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
       strcpy(reply, "Error: invalid power");
       return true;
     }
-    setTxPower(power);
-    radio_driver.setTxPower(getTxPower());
-    strcpy(reply, "OK");
+    const bool wasGranted = radio_driver.txGranted();
+    if (radio_driver.powerApplied(power) || radio_driver.setTxPower(power)) {
+      setTxPower(power);
+      strcpy(reply, radio_driver.powerApplyPending() ? "OK - pending" : "OK - applied");
+    } else {
+      if (wasGranted) markDirty(); // Save the revoked grant with the previous power.
+      strcpy(reply, "Error: radio power rejected");
+    }
     return true;
   }
 

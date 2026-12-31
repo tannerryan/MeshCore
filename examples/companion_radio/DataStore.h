@@ -28,15 +28,28 @@ class ContactJournal {
   uint16_t end = 0;
   uint32_t revision = 0;
   bool compact = true;
+  bool blocked = false;
+#ifndef NRF52_PLATFORM
+  int32_t checkpointSize = -1;
+#endif
 
   /// Find a pending contact key, or return minus one.
   int find(const uint8_t* key) const;
+  /// Validate the active generation before restoring contacts.
+  bool loadVerified(FILESYSTEM* fs, DataStoreHost* host);
 
 public:
   /// Queue a changed full public key for the next contact save.
   void mark(const uint8_t* key);
   /// Discard in-memory journal tracking after an explicit storage reset.
-  void reset() { count = end = epoch = 0; compact = true; }
+  void reset() {
+    count = end = epoch = 0;
+    compact = true;
+    blocked = false;
+#ifndef NRF52_PLATFORM
+    checkpointSize = -1;
+#endif
+  }
   /// Restore a verified contact checkpoint and its complete journal batches.
   bool load(FILESYSTEM* fs, DataStoreHost* host);
   /// Write and verify pending contacts, compacting when the journal is full.
@@ -71,7 +84,7 @@ public:
   /// Load the durable identity, creating one only on proven blank setup.
   bool loadMainIdentity(mesh::LocalIdentity &identity);
   /// Persist and verify the main device identity.
-  bool saveMainIdentity(const mesh::LocalIdentity &identity);
+  bool saveMainIdentity(const mesh::LocalIdentity &identity, const mesh::LocalIdentity* current = nullptr);
   /// Load saved preferences and report whether a persisted TX grant is On.
   bool loadPrefs(NodePrefs& prefs);
   /// Persist companion preferences after checking the radio profile.

@@ -38,10 +38,14 @@ class Mesh : public Dispatcher {
 
   /// Removes this node's hop from a received return path.
   void removeSelfFromPath(Packet* packet);
+  /// Pass the leading four ACK bytes to the local recipient.
+  void deliverAck(Packet* packet);
+  /// Suppress a repeated direct ACK before displacing a deferred send.
+  bool handleDuplicateAck(Packet* packet) override;
+  /// Allow the other encoding to shorten a pending relay delay.
+  void advanceRelayAck(const Packet* packet, uint8_t type, uint32_t delay_millis);
   /// Routes direct receive acknowledgments after the configured delay.
-  void routeDirectRecvAcks(Packet* packet, uint32_t delay_millis);
-  /// Forwards an eligible multipart direct packet with a millisecond delay.
-  DispatcherAction forwardMultipartDirect(Packet* pkt, uint32_t delay_millis);
+  DispatcherAction routeDirectRecvAcks(Packet* packet, uint32_t delay_millis);
 
 protected:
   /// Dispatches one received packet to the mesh routing layer.
@@ -76,6 +80,12 @@ protected:
 
   /// Handles decrypted data from a known peer. Alternate routes can repeat a message.
   virtual void onPeerDataRecv(Packet* packet, uint8_t type, int sender_idx, const uint8_t* secret, uint8_t* data, size_t len) { }
+
+  /// Allow the endpoint to authenticate locally addressed duplicate text packets.
+  virtual bool retryDuplicatePeerText() const { return false; }
+
+  /// Handle authenticated duplicate text without forwarding or normal delivery.
+  virtual void onPeerTextRetry(Packet*, int, const uint8_t*, uint8_t*, size_t) { }
 
   /// Handles a completed trace. The path_snrs array stores each hop's SNR in quarter dB.
   virtual void onTraceRecv(Packet* packet, uint32_t tag, uint32_t auth_code, uint8_t flags, const uint8_t* path_snrs, const uint8_t* path_hashes, uint8_t path_len) { }
@@ -134,7 +144,7 @@ public:
   /// Allocates an encrypted peer packet with the selected response format.
   Packet* createDatagram(uint8_t type, const Identity& dest, const uint8_t* secret, const uint8_t* data,
                          size_t len, bool fullResponse = false);
-  /// Allocates an anonymous encrypted packet signed by sender.
+  /// Allocate an encrypted request with the sender's public key and a MAC.
   Packet* createAnonDatagram(uint8_t type, const LocalIdentity& sender, const Identity& dest, const uint8_t* secret, const uint8_t* data, size_t data_len);
   /// Allocates an encrypted packet for the given group channel.
   Packet* createGroupDatagram(uint8_t type, const GroupChannel& channel, const uint8_t* data, size_t data_len);

@@ -10,8 +10,7 @@
 #ifndef GPS_PERIODIC_ACQUISITION_TIMEOUT_MS
     #define GPS_PERIODIC_ACQUISITION_TIMEOUT_MS 300000UL
 #endif
-// The first periodic search has a separately configurable timeout.
-// Zero keeps searching until a fix. The `gps firstfix` command changes this value.
+// Default for `gps firstfix` when a periodic search starts without a valid fix.
 #ifndef GPS_FIRST_FIX_TIMEOUT_MS
     #define GPS_FIRST_FIX_TIMEOUT_MS 300000UL
 #endif
@@ -41,8 +40,9 @@ class MicroNMEALocationProvider : public LocationProvider {
     MicroNMEA nmea;
     mesh::RTCClock* _clock;
     NmeaGpsDriver* _driver;
-    uint64_t next_check = 0;
-    long time_valid = 0;
+    uint8_t time_valid = 0;
+    uint32_t datedEpoch = 0;
+    uint64_t datedAt = 0;
     uint64_t _last_time_sync = 0;
     uint32_t _gpsPeriodSeconds = 0;
     uint32_t _firstFixTimeoutSeconds = GPS_FIRST_FIX_TIMEOUT_MS / 1000UL;
@@ -165,24 +165,27 @@ class MicroNMEALocationProvider : public LocationProvider {
         return true;
     }
 
-    /// Use consecutive valid samples to synchronize the clock when requested and permitted.
+    /// Count advancing dated RMC fixes. Duplicate UTC cannot renew the sample.
     void updateTime() {
+        const uint32_t epoch = currentEpoch();
+        if (!epoch || epoch < datedEpoch) time_valid = 0;
+        if (epoch == datedEpoch) return;
         const uint64_t now = arduinoUptimeMillis();
-        if (!isValid() || (now - _last_nmea_ms) > 2000) time_valid = 0;   // no stale time
+        if (now - datedAt > 2000) time_valid = 0;
+        if (epoch && epoch > datedEpoch && time_valid < 4) ++time_valid;
+        datedEpoch = epoch;
+        datedAt = now;
 
-        if (now <= next_check) return;
-        next_check = now + 1000;
-
-        if (!_time_sync_needed && _clock != nullptr &&
-            (now - _last_time_sync) > TIME_SYNC_INTERVAL) {
-            _time_sync_needed = true;
-        }
-        if (_time_sync_needed && time_valid > 2 && _clock != nullptr && currentEpoch() != 0 && timeSyncAllowed()) {
-            _clock->advanceTo(getTimestamp());
+        if (_time_sync_needed && _clock && time_valid >= 4 && timeSyncAllowed()) {
+            _clock->advanceTo(datedEpoch);
             _time_sync_needed = false;
             _last_time_sync = now;
         }
-        if (isValid() && time_valid < 4) time_valid++;
+    }
+
+    /// Require recent dated samples even when unrelated sentences keep arriving.
+    bool settledTime() {
+        return time_valid >= 3 && isValid() && arduinoUptimeMillis() - datedAt <= 2000;
     }
 
     /// Check whether the current search has allowed time for a pending clock update.
@@ -199,9 +202,9 @@ class MicroNMEALocationProvider : public LocationProvider {
     /// Ask the optional GPS guard whether the proposed clock change is acceptable.
     bool timeSyncAllowed() {
 #ifdef GPS_GUARD
-        return _guard.acceptTime(getTimestamp(), _clock->getCurrentTime());
+        return _guard.acceptTime(datedEpoch, _clock->getCurrentTime());
 #else
-        return true;
+        return GpsGuard::automaticTimeStepAllowed(datedEpoch, _clock->getCurrentTime());
 #endif
     }
 
@@ -279,12 +282,12 @@ public:
         return _gpsPeriodSeconds;
     }
 
-    /// Set the initial search limit in seconds. Zero disables that timeout.
+    /// Set the timeout in seconds for periodic searches begun without a valid fix.
     void setFirstFixTimeout(uint32_t seconds) override {
         _firstFixTimeoutSeconds = seconds;
     }
 
-    /// Return the initial search limit in seconds.
+    /// Return the first-fix timeout in seconds, or zero for no limit.
     uint32_t getFirstFixTimeout() const override {
         return _firstFixTimeoutSeconds;
     }
@@ -308,6 +311,7 @@ public:
     /// Clear old parser data and request synchronization from fresh samples.
     void syncTime() override {
         nmea.clear();
+        time_valid = 0;
         LocationProvider::syncTime();
     }
 
@@ -344,15 +348,15 @@ public:
 
     /// Write GPS time minus local time in seconds once the receiver clock settles.
     bool getClockOffset(long& offset) override {
-        if (_clock == nullptr || !isValid() || time_valid < 3 || currentEpoch() == 0) return false;
-        offset = (long)getTimestamp() - (long)_clock->getCurrentTime();
+        if (_clock == nullptr || !settledTime()) return false;
+        offset = (long)((int64_t)datedEpoch - _clock->getCurrentTime());
         return true;
     }
 
     /// Apply settled GPS time immediately after the caller has checked the proposed change.
     bool applyTimeNow() override {
-        if (_clock == nullptr || !isValid() || time_valid < 3 || currentEpoch() == 0) return false;
-        _clock->setCurrentTime(getTimestamp());
+        if (_clock == nullptr || !settledTime()) return false;
+        _clock->setCurrentTime(datedEpoch);
         _time_sync_needed = false;
         _last_time_sync = arduinoUptimeMillis();
         return true;
@@ -446,6 +450,7 @@ public:
 
                     const char* messageId = nmea.getMessageID();
                     if (isGsa(messageId)) parseGsa(nmea.getSentence());
+                    if (parsed && !isValid()) time_valid = 0;
 #ifdef GPS_GUARD
                     if (parsed && !isValid() &&
                         (strcmp(messageId, "GGA") == 0 || strcmp(messageId, "RMC") == 0)) {
@@ -454,7 +459,13 @@ public:
 #endif
                     if (parsed && isValid() &&
                         (strcmp(messageId, "GGA") == 0 || strcmp(messageId, "RMC") == 0)) {
+                        const bool dated = strcmp(messageId, "RMC") == 0;
+                        if (dated && datedEpoch && currentEpoch() == datedEpoch) continue;
                         if (!saveFix()) continue;  // incoherent snapshot
+                        if (!_time_sync_needed && _clock && arduinoUptimeMillis() - _last_time_sync > TIME_SYNC_INTERVAL) {
+                            _time_sync_needed = true;
+                        }
+                        if (dated) updateTime();
                         if (_firstFixInWindow == 0) {
                             _firstFixInWindow = arduinoUptimeMillis();
                             fixStatsFix((uint32_t)(_firstFixInWindow - _acquisitionStarted));
@@ -491,8 +502,6 @@ public:
                 return;
             }
         }
-
-        updateTime();
     }
 
     /// Write UART counts, checksum results, sample ages and fix mode into the supplied buffer.

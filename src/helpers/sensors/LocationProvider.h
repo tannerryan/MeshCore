@@ -112,9 +112,9 @@ public:
     virtual void setGpsPeriod(uint32_t seconds) { }
     /// Return the configured delay in seconds, or zero for continuous operation.
     virtual uint32_t getGpsPeriod() const { return 0; }
-    /// Limit the first periodic search in seconds. Zero allows an unlimited search.
+    /// Limit each periodic search begun without a valid fix. Zero allows an unlimited wait for a fix.
     virtual void setFirstFixTimeout(uint32_t seconds) { }
-    /// Return the first search limit in seconds, or zero for no limit.
+    /// Return the first-fix timeout in seconds, or zero for no limit.
     virtual uint32_t getFirstFixTimeout() const { return 0; }
     /// Return seconds since the last saved fix, or UINT32_MAX before the first.
     virtual uint32_t getLastFixAge() const {

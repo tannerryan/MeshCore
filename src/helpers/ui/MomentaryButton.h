@@ -11,13 +11,14 @@
 /// Debounced digital or analog button with optional click counting.
 class MomentaryButton {
   int8_t _pin;
-  int8_t prev, cancel;
+  int8_t prev;
+  bool _held = false;
   bool _reverse, _pull;
   int _long_millis;
   int _threshold;  // analog mode
-  unsigned long down_at;
+  uint32_t down_at;
   uint8_t _click_count;
-  unsigned long _last_click_time;
+  uint32_t _last_click_time;
   int _multi_click_window;
   bool _pending_click;
 

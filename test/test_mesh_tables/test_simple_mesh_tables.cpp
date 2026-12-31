@@ -94,7 +94,6 @@ int main(int argc, char** argv) {
     return RUN_ALL_TESTS();
 }
 
-/// Verify simple mesh tables check and mark counts only repeated receives.
 TEST(SimpleMeshTables, CheckAndMarkCountsOnlyRepeatedReceives) {
   SimpleMeshTables tables;
   Packet packet = makeFloodPacket(91);

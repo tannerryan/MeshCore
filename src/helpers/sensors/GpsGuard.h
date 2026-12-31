@@ -118,6 +118,13 @@ public:
   /// Return the latest allowed Unix time, 3650 days after the lower bound.
   static uint32_t maxEpoch() { return minEpoch() + 10UL * 365 * 86400; }
 
+  /// Bound an automatic forward correction once the clock is plausible.
+  static bool automaticTimeStepAllowed(uint32_t gps_time, uint32_t clock_time) {
+    if (gps_time <= clock_time) return false;
+    if (clock_time < minEpoch()) return true;
+    return gps_time - clock_time <= GPS_GUARD_TIME_MAX_STEP;
+  }
+
   /// Set the reference in degrees. A zero latitude and longitude disable the reference.
   void setReference(double lat, double lon) { _ref_lat = lat; _ref_lon = lon; }
   /// Return the reference latitude in degrees.
@@ -227,7 +234,7 @@ public:
 
   /// Check trusted fix age, Unix time range and clock drift before accepting a time update.
   bool acceptTime(uint32_t gps_time, uint32_t clock_time) {
-    if (!_enabled) return true;
+    if (!_enabled) return automaticTimeStepAllowed(gps_time, clock_time);
     const char* why = NULL;
     long step = 0;
     if (!trustedFixIsCurrent()) {
@@ -257,7 +264,8 @@ public:
       }
       return false;
     }
-    snprintf(_time_status, sizeof(_time_status), "ok %+lds", (long)gps_time - (long)clock_time);
+    if (!automaticTimeStepAllowed(gps_time, clock_time)) return false;
+    snprintf(_time_status, sizeof(_time_status), "ok %+lds", (long)((int64_t)gps_time - clock_time));
     // Each accepted sync starts a new drift interval.
     _time_disagree = false;
     _time_alert = false;

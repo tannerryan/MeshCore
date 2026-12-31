@@ -31,7 +31,6 @@ public:
   }
 };
 
-/// Verify serial command reader reads fragmented lines with one caller buffer.
 TEST(SerialCommandReader, ReadsFragmentedLinesWithOneCallerBuffer) {
   Console console;
   SerialCommandReader reader;
@@ -54,7 +53,6 @@ TEST(SerialCommandReader, ReadsFragmentedLinesWithOneCallerBuffer) {
   EXPECT_TRUE(console.output.empty());
 }
 
-/// Verify serial command reader discards overlong line and reads next command.
 TEST(SerialCommandReader, DiscardsOverlongLineAndReadsNextCommand) {
   Console console;
   SerialCommandReader reader;
@@ -94,7 +92,6 @@ TEST(SerialCommandReader, ReportsDiscardBeforeRegionImportEnds) {
   }
 }
 
-/// Verify serial command reader accepts line filling the buffer before terminator.
 TEST(SerialCommandReader, AcceptsLineFillingTheBufferBeforeTerminator) {
   Console console;
   SerialCommandReader reader;
@@ -106,7 +103,6 @@ TEST(SerialCommandReader, AcceptsLineFillingTheBufferBeforeTerminator) {
   EXPECT_TRUE(console.output.empty());
 }
 
-/// Verify serial command reader emits one blank line for region import with cr lf.
 TEST(SerialCommandReader, EmitsOneBlankLineForRegionImportWithCrLf) {
   Console console;
   SerialCommandReader reader;

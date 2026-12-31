@@ -4,8 +4,8 @@ Use `RAK_4631_kiss_modem` or `ThinkNode_M7_kiss_modem` with a binary KISS client
 at 115200 baud, 8N1, no flow control. The host sends and receives
 [raw radio packets](packet_format.md). The modem stores its identity in flash.
 KISS link options take effect without a restart and stay in RAM. SetHardware
-`09` and `0A` change the working profile. Confirm TX to save the profile and
-permission to flash.
+`09` and `0A` change the working profile. Confirming TX saves the profile
+and permission. Disabling TX can also save the working profile with TX off.
 
 ## Frame format
 
@@ -27,8 +27,10 @@ Escape `C0` as `DB DC` and `DB` as `DB DD`.
 In half duplex the modem waits for a clear channel. If a random byte is at most
 the persistence value, transmission follows TXDELAY. Otherwise the modem waits
 one slot and tries again. If reception stays busy for 1.5 times the estimated
-airtime of a 255-byte frame, the modem proceeds to TXDELAY. The send deadline
-is 1.5 times the estimated airtime of the actual frame.
+airtime of a 255-byte frame, the modem proceeds to TXDELAY. Once sending,
+the completion timeout is 1.5 times the estimated airtime of the actual
+frame. If a required estimate is unavailable, the modem returns unsuccessful
+TxDone without starting the send.
 
 Send one packet at a time. A second pending packet triggers TxBusy. Keep reading
 the two-slot output queue. Blocked output pauses radio polling and can delay
@@ -42,10 +44,13 @@ permission is checked.
 
 1. Read status with `22`. A fresh modem reports TX off and zeroes for
    GetRadio and GetTxPower. Set both with `09` and `0A`. A reply of `F0`
-   means the modem accepted the request.
-2. Read the requested values with `0B` and `0C`. Verify frequency and bandwidth
+   means the modem accepted the working setting. A busy reply leaves that
+   setting unchanged. Confirmation saves the applied profile and grant.
+   Recovery from a backup restores settings with TX off.
+2. Read the working values with `0B` and `0C`. Verify frequency and bandwidth
    in **Hz**, spreading factor, coding rate and signed power in dBm against
-   the [operating limits](radio_presets.md).
+   the [operating limits](radio_presets.md). Frequency must be an integer
+   from 150000000 through 960000000 Hz.
 3. Use `22` to confirm. The driver must have applied the matching profile.
    Check the reply before sending. A saved grant can resume at boot.
 
@@ -119,6 +124,7 @@ of logs.
 - The default AGC reset interval is 32 seconds. Values up to 1020 round down to
   a multiple of four. Zero disables resets. Resets wait for idle time and
   preserve RX boost. The interval resets at restart.
+- TxBusy leaves signal reporting and the AGC interval unchanged.
 - Radio RX boost can return TxBusy while transmitting or when output is blocked.
   A gain change can interrupt reception. Check the returned state.
 

@@ -131,20 +131,21 @@ void RadioLibWrapper::finishRestore() {
   authorize(applied);
 }
 
-void RadioLibWrapper::setTxPower(int8_t dbm) {
+bool RadioLibWrapper::setTxPower(int8_t dbm) {
   if (dbm != applied.power) disableTx();
-  applied.power = dbm;
   if (mode == Mode::Tx) {
     pendingPower = dbm;
     powerPending = true;
-    return;
+    return true;
   }
   powerValid = _radio->setOutputPower(dbm) == RADIOLIB_ERR_NONE;
-  if (!powerValid) disableTx();
+  if (powerValid) applied.power = dbm;
+  else disableTx();
   finishRestore();
+  return powerValid;
 }
 
-void RadioLibWrapper::setParams(float freq, float bw, uint8_t sf, uint8_t cr) {
+bool RadioLibWrapper::setParams(float freq, float bw, uint8_t sf, uint8_t cr) {
   LoRaProfile next{freq, bw, sf, cr, applied.power};
   checkProfile(next);
   latchRxCompletion(_radio);
@@ -156,7 +157,7 @@ void RadioLibWrapper::setParams(float freq, float bw, uint8_t sf, uint8_t cr) {
   if (mode == Mode::Tx || irq_ready) {
     pendingParams = {freq, bw, sf, cr};
     paramsPending = true;
-    return;
+    return true;
   }
   mode = Mode::Idle;
   _rx_start_failed = false;
@@ -166,6 +167,7 @@ void RadioLibWrapper::setParams(float freq, float bw, uint8_t sf, uint8_t cr) {
   else disableTx();
   finishRestore();
   max_packet_airtime_ms = 0;
+  return paramsValid;
 }
 
 bool RadioLibWrapper::updatePreamble(uint8_t sf) {
@@ -199,18 +201,25 @@ void RadioLibWrapper::idle() {
 void RadioLibWrapper::beginNoiseFloorCalibration(int floor) {
   _floor_sample_limit = floor + NoiseFloorThreshold;
   _num_floor_samples = 0;
+#ifndef NRF52_PLATFORM
+  _floor_probes = 0;
+#endif
   _floor_sample_sum = 0;
 }
 
 void RadioLibWrapper::triggerNoiseFloorCalibrate(int threshold) {
   _threshold = threshold;
+#ifndef NRF52_PLATFORM
+  _floor_probes = 0;
+#endif
   if (_num_floor_samples >= NoiseFloorSamples && _floor_sample_sum == 0) {
     beginNoiseFloorCalibration(_noise_floor);
   }
 }
 
-void RadioLibWrapper::doResetAGC() {
+bool RadioLibWrapper::doResetAGC() {
   _radio->sleep();  // warm sleep to reset analog frontend
+  return true;
 }
 
 void RadioLibWrapper::resetAGC() {
@@ -221,7 +230,7 @@ void RadioLibWrapper::resetAGC() {
   latchRxCompletion(_radio);
   if (irq_ready) return;
 
-  doResetAGC();
+  if (!doResetAGC()) return;
   max_packet_airtime_ms = 0;
   mode = Mode::Idle;
   _rx_start_failed = false;
@@ -232,7 +241,14 @@ void RadioLibWrapper::resetAGC() {
 
 void RadioLibWrapper::loop() {
   if (mode == Mode::Rx && !irq_ready && _num_floor_samples < NoiseFloorSamples) {
+#ifndef NRF52_PLATFORM
+    // Bound idle polling between calibration requests without losing accepted samples.
+    if (_floor_probes >= NoiseFloorSamples) return;
+#endif
     if (isReceivingPacket() || irq_ready) return;
+#ifndef NRF52_PLATFORM
+    ++_floor_probes;
+#endif
     const int rssi = getCurrentRSSI();
     if (rssi < _floor_sample_limit) {
       ++_num_floor_samples;
@@ -397,6 +413,7 @@ void RadioLibWrapper::onSendFinished() {
 bool RadioLibWrapper::isChannelActive() {
   // int.thresh: RSSI-based interference detection (relative to noise floor)
   if (_threshold != 0 && getCurrentRSSI() > _noise_floor + _threshold) return true;
+  latchRxCompletion(_radio);
   if (irq_ready) return true;
 
   if (_cad_enabled) {
@@ -425,7 +442,13 @@ bool RadioLibWrapper::isChannelActive() {
 bool RadioLibWrapper::isReceiving() {
   latchRxCompletion(_radio);
   if (mode == Mode::Tx || irq_ready) return true;
-  return isReceivingPacket() || irq_ready || isChannelActive();
+  return isReceivingFrame() || isChannelActive();
+}
+
+bool RadioLibWrapper::isReceivingFrame() {
+  const bool receiving = mode == Mode::Rx && isReceivingPacket();
+  latchRxCompletion(_radio);
+  return receiving || hasPendingReceive();
 }
 
 bool RadioLibWrapper::hasPendingReceive() const {
@@ -461,7 +484,7 @@ float RadioLibWrapper::packetScoreInt(float snr, int sf, int packet_len) {
 }
 
 PacketMillis RadioLibWrapper::calcMaxPacketMillis(uint8_t sf, float bw, uint8_t cr, uint8_t preambleSymbols) {
-  if (sf > 12 || !(bw > 0)) return {4000, 4000};
+  if (sf < 5 || sf > 12 || !(bw >= 7.8f && bw <= 500.0f)) return {4000, 4000};
   // based on RadioLib's calculateTimeOnAir()
   uint32_t tsym_us = ((uint32_t)10000 << sf) / (bw * 10);
   uint32_t sfCoeff1_x4 = (sf == 5 || sf == 6) ? 25 : 17; // 6.25 : 4.25, semtech magic numbers to account for sync word + sfd
@@ -469,12 +492,20 @@ PacketMillis RadioLibWrapper::calcMaxPacketMillis(uint8_t sf, float bw, uint8_t 
   // preamble + syncword + sfd + header
   uint32_t preamble_us = (((preambleSymbols + 8) * 4 + sfCoeff1_x4) * tsym_us) / 4;
 
-  // airtime for max packet at current radio settings
-  uint32_t total_us   = _radio->getTimeOnAir(MAX_TRANS_UNIT);
-  // airtime for payload only (no preamble, header or SOF)
-  uint32_t payload_us = total_us > preamble_us ? total_us - preamble_us : 4000000;
-  // rescale payload_us for max possible CR
-  if (cr >= 5 && cr < 8) { payload_us = (payload_us * 8) / cr; }
+  // 41.7 kHz is the rounded name of the SX1262's 125/3 kHz setting.
+  const uint32_t symbol_us = ceilf((1000UL << sf) / (bw == 41.7f ? 125.0f / 3 : bw));
+  const uint32_t block_nibbles = sf - (symbol_us >= 16000 ? 2 : 0);
+  // Bound a 255-byte frame, two CRC bytes and all five explicit header nibbles at CR 4/8.
+  constexpr uint32_t frame_nibbles = 2 * (MAX_TRANS_UNIT + 2) + 5;
+  const uint32_t blocks = (frame_nibbles + block_nibbles - 1) / block_nibbles;
+  const uint32_t max_payload_us = blocks * 8 * symbol_us;
+
+  // RadioLib returns errors through its unsigned duration type.
+  const uint32_t total_us = _radio->getTimeOnAir(MAX_TRANS_UNIT);
+  const uint32_t estimate_us = total_us > preamble_us ? total_us - preamble_us : 0;
+  const uint32_t rate = cr >= 5 && cr < 8 ? cr : 8;
+  const uint32_t payload_us = estimate_us && estimate_us <= max_payload_us * rate / 8
+      ? estimate_us * 8 / rate : max_payload_us;
 
   return PacketMillis {(preamble_us + 999) / 1000, (payload_us + 999) / 1000};
 }

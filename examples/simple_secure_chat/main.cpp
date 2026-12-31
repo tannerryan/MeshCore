@@ -270,10 +270,10 @@ protected:
     if (!is_new) queueContacts();
   }
 
-  /// Report a learned route and schedule the contact snapshot.
-  void onContactPathUpdated(const ContactInfo& contact) override {
+  /// Report every route and save changes.
+  void onContactPathUpdated(const ContactInfo& contact, bool changed) override {
     Serial.printf("PATH to: %s, path_len=%d\n", contact.name, (uint32_t) contact.out_path_len);
-    queueContacts();
+    if (changed) queueContacts();
   }
 
   /// Match the pending ACK and print the round-trip time.
@@ -289,14 +289,11 @@ protected:
     pending_ack.occupied = false;
   }
 
-  /// Print a received peer message and apply an explicit clock-sync request.
-  bool onMessageRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text) override {
+  /// Print a received peer message without changing the local clock.
+  bool onMessageRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t, const char *text) override {
     Serial.printf("(%s) MSG -> from %s\n", pkt->isRouteDirect() ? "DIRECT" : "FLOOD", from.name);
     Serial.printf("   %s\n", text);
 
-    if (strcmp(text, "clock sync") == 0) {  // special text command
-      setClock(sender_timestamp + 1);
-    }
     return true;
   }
 

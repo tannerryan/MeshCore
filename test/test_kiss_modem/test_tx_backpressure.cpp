@@ -188,7 +188,7 @@ protected:
   }
 };
 
-/// Verify kiss modem fixture ping response should not stall loop under TX backpressure.
+/// Flush exactly one framed ping reply when output resumes.
 TEST_F(KissModemFixture, PingResponseShouldNotStallLoopUnderTxBackpressure) {
   serial.setBlockWrites(true);
   serial.pushRx({KISS_FEND, KISS_CMD_SETHARDWARE, HW_CMD_PING, KISS_FEND});
@@ -197,10 +197,10 @@ TEST_F(KissModemFixture, PingResponseShouldNotStallLoopUnderTxBackpressure) {
   EXPECT_EQ(serial.writesCount(), 0U);
   serial.setBlockWrites(false);
   modem.loop();
-  EXPECT_GT(serial.writesCount(), 0U) << "KissModem did not flush queued response after backpressure cleared";
+  const std::vector<uint8_t> expected = {KISS_FEND, KISS_CMD_SETHARDWARE, HW_RESP(HW_CMD_PING), KISS_FEND};
+  EXPECT_EQ(serial.writesSnapshot(), expected);
 }
 
-/// Verify kiss modem fixture ping response keeps standard kiss framing.
 TEST_F(KissModemFixture, PingResponseKeepsStandardKissFraming) {
   serial.pushRx({KISS_FEND, KISS_CMD_SETHARDWARE, HW_CMD_PING, KISS_FEND});
   modem.loop();
@@ -209,7 +209,6 @@ TEST_F(KissModemFixture, PingResponseKeepsStandardKissFraming) {
   EXPECT_EQ(serial.writesSnapshot(), expected);
 }
 
-/// Verify kiss modem fixture host input budget leaves time for transmit completion.
 TEST_F(KissModemFixture, HostInputBudgetLeavesTimeForTransmitCompletion) {
   serial.pushRx(dataFrame({0x01}));
   advanceToTxSending();
@@ -223,7 +222,6 @@ TEST_F(KissModemFixture, HostInputBudgetLeavesTimeForTransmitCompletion) {
   EXPECT_EQ(radio.sendFinishedCount(), 1);
 }
 
-/// Verify kiss modem fixture host frame continues across input budget boundary.
 TEST_F(KissModemFixture, HostFrameContinuesAcrossInputBudgetBoundary) {
   std::vector<uint8_t> input(254, 0);
   input.insert(input.end(), {KISS_FEND, KISS_CMD_SETHARDWARE, HW_CMD_PING, KISS_FEND});
@@ -237,7 +235,6 @@ TEST_F(KissModemFixture, HostFrameContinuesAcrossInputBudgetBoundary) {
   EXPECT_EQ(serial.writesSnapshot(), expected);
 }
 
-/// Verify kiss modem fixture ping response keeps framing with partial bulk writes.
 TEST_F(KissModemFixture, PingResponseKeepsFramingWithPartialBulkWrites) {
   serial.setMaxWriteChunk(TEST_PARTIAL_WRITE_CHUNK);
   serial.pushRx({KISS_FEND, KISS_CMD_SETHARDWARE, HW_CMD_PING, KISS_FEND});
@@ -249,7 +246,6 @@ TEST_F(KissModemFixture, PingResponseKeepsFramingWithPartialBulkWrites) {
   EXPECT_EQ(serial.writesSnapshot(), expected);
 }
 
-/// Verify kiss modem fixture packet and meta are queued together under backpressure.
 TEST_F(KissModemFixture, PacketAndMetaAreQueuedTogetherUnderBackpressure) {
   static constexpr uint8_t TEST_PACKET[] = {0x01, 0x02, 0x03};
 
@@ -265,7 +261,6 @@ TEST_F(KissModemFixture, PacketAndMetaAreQueuedTogetherUnderBackpressure) {
   EXPECT_EQ(serial.writesSnapshot(), expected);
 }
 
-/// Verify kiss modem fixture radio TX completion advances while host output is backed up.
 TEST_F(KissModemFixture, RadioTxCompletionAdvancesWhileHostOutputIsBackedUp) {
   serial.pushRx(dataFrame({0x42}));
   advanceToTxSending();
@@ -284,7 +279,6 @@ TEST_F(KissModemFixture, RadioTxCompletionAdvancesWhileHostOutputIsBackedUp) {
   EXPECT_FALSE(modem.isTxBusy());
 }
 
-/// Verify kiss modem fixture queue full reports busy without dropping queued frames.
 TEST_F(KissModemFixture, QueueFullReportsBusyWithoutDroppingQueuedFrames) {
   static constexpr uint8_t TEST_PACKET_ONE[] = {0x11, 0x12};
   static constexpr uint8_t TEST_PACKET_TWO[] = {0x21, 0x22};
@@ -302,7 +296,6 @@ TEST_F(KissModemFixture, QueueFullReportsBusyWithoutDroppingQueuedFrames) {
   EXPECT_EQ(serial.writesSnapshot(), expected);
 }
 
-/// Verify kiss modem fixture queued encoder escapes kiss special bytes.
 TEST_F(KissModemFixture, QueuedEncoderEscapesKissSpecialBytes) {
   static constexpr uint8_t TEST_PACKET[] = {KISS_FEND, KISS_FESC, 0x01};
 
@@ -314,7 +307,6 @@ TEST_F(KissModemFixture, QueuedEncoderEscapesKissSpecialBytes) {
   EXPECT_EQ(serial.writesSnapshot(), expected);
 }
 
-/// Verify kiss modem fixture max packet worst case escaping fits queued frame.
 TEST_F(KissModemFixture, MaxPacketWorstCaseEscapingFitsQueuedFrame) {
   std::vector<uint8_t> packet(KISS_MAX_PACKET_SIZE, KISS_FEND);
   std::vector<uint8_t> expected = {KISS_FEND, KISS_CMD_DATA};

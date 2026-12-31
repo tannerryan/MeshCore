@@ -37,6 +37,7 @@ inline bool isFinite(float value) {
   return (checked & 0x7f800000U) != 0x7f800000U;
 }
 
+/// Check whether a finite double falls within inclusive bounds.
 inline bool inRange(double value, double minimum, double maximum) {
   uint64_t bits;
   static_assert(sizeof(value) == sizeof(bits), "settings require binary64 double");

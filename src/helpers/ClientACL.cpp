@@ -44,30 +44,38 @@ void ClientACL::load(FILESYSTEM* fs, const mesh::LocalIdentity& self_id) {
 
 bool ClientACL::save(FILESYSTEM* fs, bool (*filter)(ClientInfo*)) {
   _fs = fs;
-  return file_snapshot::save(_fs, "/s_contacts", [&](File& file) {
-    uint8_t unused[2];
-    memset(unused, 0, sizeof(unused));
-
+  auto transfer = [&](File& file, bool write) {
     for (int i = 0; i < num_clients; i++) {
       auto c = &clients[i];
       if (c->permissions == 0 || c->shared_login || (filter && !filter(c))) continue;    // skip deleted/transient entries, or by filter function
-
-      bool success = (file.write(c->id.pub_key, PUB_KEY_SIZE) == PUB_KEY_SIZE);
-      success = success && (file.write((uint8_t *) &c->permissions, 1) == 1);
-      success = success && (file.write((uint8_t *) &c->extra.room.sync_since, 4) == 4);
-      success = success && (file.write(unused, 2) == 2);
-      success = success && (file.write((uint8_t *)&c->out_path_len, 1) == 1);
-      success = success && (file.write(c->out_path, MAX_PATH_SIZE) == MAX_PATH_SIZE);
-
-      if (!success) return false;
+      uint8_t bytes[ClientBytes]{};
+      memcpy(bytes, c->id.pub_key, PUB_KEY_SIZE);
+      bytes[PUB_KEY_SIZE] = c->permissions;
+      memcpy(bytes + PUB_KEY_SIZE + 1, &c->extra.room.sync_since, 4);
+      bytes[PUB_KEY_SIZE + 7] = c->out_path_len;
+      memcpy(bytes + PUB_KEY_SIZE + 8, c->out_path, MAX_PATH_SIZE);
+      if (write) {
+        if (file.write(bytes, sizeof(bytes)) != sizeof(bytes)) return false;
+      } else {
+        uint8_t stored[ClientBytes];
+        if (file.read(stored, sizeof(stored)) != sizeof(stored) ||
+            memcmp(stored, bytes, sizeof(bytes))) return false;
+      }
     }
-    return true;
-  }, [](File& file) { return readClients(file); });
+    return write || file.position() == file.size();
+  };
+  return file_snapshot::saveIfChanged(fs, "/s_contacts",
+      [&](File& file) { return transfer(file, true); },
+      [](File& file) { return readClients(file); },
+      [&](File& file) { return transfer(file, false); });
 }
 
 bool ClientACL::clear() {
   if (!_fs) return false; // no filesystem, nothing to clear
   if (!file_snapshot::remove(_fs, "/s_contacts")) return false;
+  if (beforeRemove) {
+    for (int i = 0; i < num_clients; ++i) beforeRemove(clients[i], removalContext);
+  }
   memset(clients, 0, sizeof(clients));
   num_clients = 0;
   return true;
@@ -103,6 +111,7 @@ ClientInfo* ClientACL::putClient(const mesh::Identity& id, uint8_t init_perms, b
   } else {
     c = oldest_unsaved ? oldest_unsaved : (shared_login ? NULL : oldest);  // evict unsaved entries first, shared logins never evict saved ones
     if (c == NULL) return NULL; // every entry is an admin (or saved), so don't evict
+    if (beforeRemove) beforeRemove(*c, removalContext);
   }
   memset(c, 0, sizeof(*c));
   c->permissions = init_perms;
@@ -119,6 +128,7 @@ bool ClientACL::applyPermissions(const mesh::LocalIdentity& self_id, const uint8
   if ((perms & PERM_ACL_ROLE_MASK) == PERM_ACL_GUEST) {  // guest role is not persisted in contacts
     c = getClient(pubkey, key_len);
     if (c == NULL) return false;   // partial pubkey not found
+    if (beforeRemove) beforeRemove(*c, removalContext);
 
     num_clients--;   // delete from contacts[]
     int i = c - clients;

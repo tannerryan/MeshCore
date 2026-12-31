@@ -1,4 +1,5 @@
 #include "MomentaryButton.h"
+#include <helpers/MonotonicMillis.h>
 
 #define MULTI_CLICK_WINDOW_MS  280
 
@@ -8,7 +9,6 @@ MomentaryButton::MomentaryButton(int8_t pin, int long_press_millis, bool reverse
   _pull = pulldownup;
   down_at = 0; 
   prev = _reverse ? HIGH : LOW;
-  cancel = 0;
   _long_millis = long_press_millis;
   _threshold = 0;
   _click_count = 0;
@@ -23,7 +23,6 @@ MomentaryButton::MomentaryButton(int8_t pin, int long_press_millis, int analog_t
   _pull = false;
   down_at = 0;
   prev = LOW;
-  cancel = 0;
   _long_millis = long_press_millis;
   _threshold = analog_threshold;
   _click_count = 0;
@@ -44,8 +43,7 @@ bool  MomentaryButton::isPressed() const {
 }
 
 void MomentaryButton::cancelClick() {
-  cancel = 1;
-  down_at = 0;
+  _held = false;
   _click_count = 0;
   _last_click_time = 0;
   _pending_click = false;
@@ -65,62 +63,33 @@ bool MomentaryButton::isPressed(int level) const {
 int MomentaryButton::check(bool repeat_click) {
   if (_pin < 0) return BUTTON_EVENT_NONE;
 
+  const uint32_t now = arduinoMonotonicMillis();
   int event = BUTTON_EVENT_NONE;
   int btn = _threshold > 0 ? (analogRead(_pin) < _threshold) : digitalRead(_pin);
   if (btn != prev) {
     if (isPressed(btn)) {
-      down_at = millis();
+      down_at = now;
+      _held = true;
     } else {
-      // button UP
-      if (_long_millis > 0) {
-        if (down_at > 0 && (unsigned long)(millis() - down_at) < _long_millis) {  // only a CLICK if still within the long_press millis
-            _click_count++;
-            _last_click_time = millis();
-            _pending_click = true;
-        }
-      } else {
-          _click_count++;
-          _last_click_time = millis();
-          _pending_click = true;
+      if (_held && (_long_millis <= 0 || now - down_at < (uint32_t)_long_millis)) {
+        _click_count++;
+        _last_click_time = now;
+        _pending_click = true;
       }
-      if (event == BUTTON_EVENT_CLICK && cancel) {
-        event = BUTTON_EVENT_NONE;
-        _click_count = 0;
-        _last_click_time = 0;
-        _pending_click = false;
-      }
-      down_at = 0;
+      _held = false;
     }
     prev = btn;
   }
-  if (!isPressed(btn) && cancel) {   // always clear the pending 'cancel' once button is back in UP state
-    cancel = 0;
+
+  if (_held && _long_millis > 0 && now - down_at >= (uint32_t)_long_millis) {
+    if (!_pending_click) event = BUTTON_EVENT_LONG_PRESS;
+    cancelClick();
+  }
+  if (_held && repeat_click && now - down_at >= 700) {
+    event = BUTTON_EVENT_CLICK;
   }
 
-  if (_long_millis > 0 && down_at > 0 && (unsigned long)(millis() - down_at) >= _long_millis) {
-    if (_pending_click) {
-      // long press during multi-click detection - cancel pending clicks
-      cancelClick();
-    } else {
-      event = BUTTON_EVENT_LONG_PRESS;
-      down_at = 0;
-      _click_count = 0;
-      _last_click_time = 0;
-      _pending_click = false;
-    }
-  }
-  if (down_at > 0 && repeat_click) {
-    unsigned long diff = (unsigned long)(millis() - down_at);
-    if (diff >= 700) {
-      event = BUTTON_EVENT_CLICK;   // wait 700 millis before repeating the click events
-    }
-  }
-
-  if (_pending_click && (millis() - _last_click_time) >= _multi_click_window) {
-    if (down_at > 0) {
-      // still pressed - wait for button release before processing clicks
-      return event;
-    }
+  if (_pending_click && !_held && now - _last_click_time >= (uint32_t)_multi_click_window) {
     switch (_click_count) {
       case 1:
         event = BUTTON_EVENT_CLICK;

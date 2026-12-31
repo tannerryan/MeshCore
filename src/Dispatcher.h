@@ -86,6 +86,8 @@ public:
 
   /// Reports an incomplete receive operation in progress.
   virtual bool isReceiving() { return false; }
+  /// Distinguish a bounded packet reception from channel interference.
+  virtual bool isReceivingFrame() { return false; }
 
   /// Reports a completed receive that prevented the last send attempt.
   virtual bool hasPendingReceive() const { return false; }
@@ -106,6 +108,8 @@ public:
 
   /// Schedule a packet, marking deadlines that depend only on airtime credit.
   virtual void queueOutbound(Packet* packet, uint8_t priority, uint32_t scheduled_for, bool airtime = false) = 0;
+  /// Bring a pending transmission forward without changing priority or airtime holds.
+  virtual void advanceOutbound(int i, uint32_t now, uint32_t delay) = 0;
   /// Make airtime-deferred packets eligible for a new budget check.
   virtual void retryAirtimeWaits(uint32_t now) = 0;
   /// Removes the highest-priority due packet and optionally returns its priority.
@@ -116,6 +120,8 @@ public:
   virtual int getOutboundTotal() const = 0;
   /// Counts unused packet slots.
   virtual int getFreeCount() const = 0;
+  /// Remove an airtime-deferred transmission to make room for reception.
+  virtual Packet* removeAirtimeWait(uint32_t now, bool reserveWait) { return nullptr; }
   /// Returns an outbound packet by queue index without removing it.
   virtual Packet* getOutboundByIdx(int i) = 0;
   /// Removes and returns an outbound packet by queue index.
@@ -154,7 +160,6 @@ class Dispatcher {
   unsigned long next_tx_time;
   bool tx_waiting;
   bool waitingForReserve = false;
-  bool estimateFailed = false;
   bool cad_busy = false;
   unsigned long cad_busy_start;
   unsigned long radio_nonrx_start;
@@ -206,6 +211,8 @@ protected:
     last_budget_update = 0;
   }
 
+  /// Handle a duplicate ACK without taking ownership of the scratch packet.
+  virtual bool handleDuplicateAck(Packet* packet) { return false; }
   /// Lets the role release, hold or retransmit a received packet.
   virtual DispatcherAction onRecvPacket(Packet* pkt) = 0;
 
@@ -226,8 +233,10 @@ protected:
   virtual void logRx(Packet* packet, int len, float score) { }
   /// Reports a completed transmitted packet.
   virtual void logTx(Packet* packet, int len) { }
-  /// Reports a packet that failed to transmit.
+  /// Report an unconfirmed TX completion or a forwarded local refusal.
   virtual void logTxFail(Packet* packet, int len) { }
+  /// Report a pre-RF refusal. Forward known lengths to logTxFail by default.
+  virtual void onTxRejected(Packet* packet, int len) { if (len) logTxFail(packet, len); }
   /// Returns a timestamp string for role logging.
   virtual const char* getLogDateTime() { return ""; }
 
@@ -277,7 +286,7 @@ public:
   uint32_t getNumRecvFlood() const { return n_recv_flood; }
   /// Returns the number of received direct frames.
   uint32_t getNumRecvDirect() const { return n_recv_direct; }
-  /// Clears dispatcher counters and error flags without changing radio permission.
+  /// Clear packet counts and error flags. Airtime totals and TX permission persist.
   void resetStats() {
     n_sent_flood = n_sent_direct = n_recv_flood = n_recv_direct = 0;
     _err_flags = 0;

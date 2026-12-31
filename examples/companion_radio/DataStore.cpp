@@ -2,6 +2,7 @@
 #include "DataStore.h"
 #include <target.h>
 #include <helpers/LoRaStorage.h>
+#include <helpers/IdentityBackup.h>
 #include <helpers/ContactSnapshot.h>
 
 DataStore::DataStore(FILESYSTEM& fs, mesh::RTCClock& clock) : _fs(&fs), _fsExtra(nullptr), _clock(&clock),
@@ -122,7 +123,7 @@ bool DataStore::formatFileSystem(bool rebuild) {
 }
 
 bool DataStore::loadMainIdentity(mesh::LocalIdentity &identity) {
-  if (!identity_store.loadOrCreateMain(identity, radio_new_identity)) return false;
+  if (!identity_store.loadOrCreateMain(identity, radio_new_identity, identity_backup::initializeAdmin)) return false;
 #if defined(NRF52_PLATFORM)
   File cache = file_snapshot::openExisting(_getContactsChannelsFS(), "/adv_blobs");
   if (cache) {
@@ -135,15 +136,8 @@ bool DataStore::loadMainIdentity(mesh::LocalIdentity &identity) {
   return true;
 }
 
-bool DataStore::saveMainIdentity(const mesh::LocalIdentity &identity) {
-  if (blocked) return false;
-  const uint8_t* previous = lora::verifiedKey();
-  if (previous && memcmp(previous, identity.pub_key, PUB_KEY_SIZE) != 0) {
-    radio_driver.disableTx();
-    // A replacement may be interrupted before the previous identity is removed.
-    if (!lora::saveMarker(_fs, lora::RevokedPath)) return false;
-  }
-  return identity_store.save("_main", identity);
+bool DataStore::saveMainIdentity(const mesh::LocalIdentity &identity, const mesh::LocalIdentity* current) {
+  return !blocked && identity_store.save("_main", identity, current);
 }
 
 bool DataStore::loadPrefs(NodePrefs& prefs) {
@@ -192,22 +186,28 @@ void DataStore::loadChannels(DataStoreHost* host) {
 
 bool DataStore::saveChannels(DataStoreHost* host) {
   if (blocked) return false;
-  return file_snapshot::save(_getContactsChannelsFS(), "/channels2", [&](File& file) {
+  auto transfer = [&](File& file, bool write) {
     uint8_t channel_idx = 0;
     ChannelDetails ch;
-    uint8_t unused[4];
-    memset(unused, 0, 4);
-
     while (host->getChannelForSave(channel_idx, ch)) {
-      bool success = (file.write(unused, 4) == 4);
-      success = success && (file.write((uint8_t *)ch.name, 32) == 32);
-      success = success && (file.write((uint8_t *)ch.channel.secret, 32) == 32);
-
-      if (!success) return false;
+      uint8_t bytes[68]{};
+      memcpy(bytes + 4, ch.name, 32);
+      memcpy(bytes + 36, ch.channel.secret, 32);
+      if (write) {
+        if (file.write(bytes, sizeof(bytes)) != sizeof(bytes)) return false;
+      } else {
+        uint8_t stored[sizeof(bytes)];
+        if (file.read(stored, sizeof(stored)) != sizeof(stored) ||
+            memcmp(stored, bytes, sizeof(bytes))) return false;
+      }
       channel_idx++;
     }
-    return channel_idx == MAX_GROUP_CHANNELS;
-  }, [](File& file) { return readChannels(file); });
+    return channel_idx == MAX_GROUP_CHANNELS && (write || file.position() == file.size());
+  };
+  return file_snapshot::saveIfChanged(_getContactsChannelsFS(), "/channels2",
+      [&](File& file) { return transfer(file, true); },
+      [](File& file) { return readChannels(file); },
+      [&](File& file) { return transfer(file, false); });
 }
 
 #if defined(NRF52_PLATFORM)

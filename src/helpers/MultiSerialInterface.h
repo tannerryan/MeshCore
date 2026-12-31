@@ -191,6 +191,30 @@ public:
     return hasActiveSession() && len > 0 ? _active->writeFrame(src, len) : 0;
   }
 
+  /// Finish a final USB reply without dispatching another command. Once the
+  /// header starts the transport owns the suffix, so never resend the frame.
+  bool writeFinalUsbFrame(const uint8_t src[], size_t len) {
+    bool accepted = false;
+    const uint32_t start = millis();
+    while (activeType() == InterfaceType::USB && millis() - start < 250) {
+      if (!accepted) accepted = writeFrame(src, len) == len;
+      else _active->loop();
+      if (accepted && !isWriteBusy()) return true;
+      delay(1);
+    }
+    return false;
+  }
+
+  /// Submit a room frame through the current session only.
+  RoomFrameWrite writeRoomFrame(const uint8_t src[], size_t len) override {
+    return hasActiveSession() ? _active->writeRoomFrame(src, len) : RoomFrameWrite::Refused;
+  }
+
+  /// Accept room completion from the transport that still owns the session.
+  bool roomFrameWritten() const override {
+    return hasActiveSession() && _active->roomFrameWritten();
+  }
+
   /// Poll candidate transports and deliver a frame from the active session.
   size_t checkRecvFrame(uint8_t dest[]) override {
     if (!_enabled) return 0;

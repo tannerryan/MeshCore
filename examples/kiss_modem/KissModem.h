@@ -110,10 +110,10 @@
 
 #define KISS_FIRMWARE_VERSION 2
 
-/// Apply a new frequency in MHz, bandwidth in kHz, SF and CR.
-typedef void (*SetRadioCallback)(float freq, float bw, uint8_t sf, uint8_t cr);
-/// Apply requested LoRa transmit power in dBm.
-typedef void (*SetTxPowerCallback)(uint8_t power);
+/// Accept or reject a new frequency in MHz, bandwidth in kHz, SF and CR.
+typedef bool (*SetRadioCallback)(float freq, float bw, uint8_t sf, uint8_t cr);
+/// Accept or reject requested LoRa transmit power in dBm.
+typedef bool (*SetTxPowerCallback)(uint8_t power);
 /// Read current RSSI in dBm.
 typedef float (*GetCurrentRssiCallback)();
 /// Read received, sent and error packet counters.
@@ -132,6 +132,9 @@ struct RadioConfig {
   uint8_t sf;
   uint8_t cr;
   uint8_t tx_power;
+
+  /// Check exact limits before converting to floating-point megahertz.
+  static bool validFrequency(uint32_t hz) { return hz >= 150000000U && hz <= 960000000U; }
 };
 
 /// Ordered protocol response for the unsupported external front end.
@@ -222,7 +225,9 @@ class KissModem {
   /// Remove the fully sent output frame at the queue head.
   void popTxFrame();
   /// Write queued output until the stream reports backpressure.
-  bool tryFlushFrames();
+  void tryFlushFrames();
+  /// Make room for a reply before accepting a setting.
+  bool replyAvailable(bool markBusy = true);
   /// Queue an encoded host frame. Returns false when full or invalid.
   bool queueFrame(uint8_t type, const uint8_t* data, uint16_t len, bool mark_busy_error = true);
   /// Emit one deferred busy error when queue space returns.

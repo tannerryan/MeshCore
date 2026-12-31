@@ -14,7 +14,6 @@
 #define MSG_SEND_SENT_DIRECT  2
 
 #define REQ_TYPE_GET_STATUS      0x01   // same as _GET_STATS
-#define REQ_TYPE_KEEP_ALIVE      0x02
 
 #define RESP_SERVER_LOGIN_OK      0   // response to ANON_REQ
 
@@ -49,13 +48,10 @@ public:
   #define MAX_CONNECTIONS  16
 #endif
 
-/// Keepalive and ACK state for a connected remote node.
+/// Remote server membership reported to the client.
 struct ConnectionInfo {
   mesh::Identity server_id;
-  unsigned long next_ping;
-  uint32_t last_activity;
-  uint32_t keep_alive_millis;
-  uint32_t expected_ack;
+  bool active;
 };
 
 #include "ChannelDetails.h"
@@ -77,7 +73,7 @@ class BaseChatMesh : public mesh::Mesh {
   uint8_t temp_buf[MAX_TRANS_UNIT];
   ConnectionInfo connections[MAX_CONNECTIONS];
 
-  /// Create a signed text packet and calculate its expected ACK.
+  /// Create a plain-text packet and calculate its expected ACK.
   mesh::Packet* composeMsgPacket(const ContactInfo& recipient, uint32_t timestamp, uint8_t attempt, const char *text, uint32_t& expected_ack);
   /// Send an ACK over a saved direct path or a flood fallback.
   void sendAckTo(const ContactInfo& dest, const uint8_t* ack_hash, uint8_t ack_len=4);
@@ -158,19 +154,27 @@ protected:
   bool consumeAck(PendingAck& entry, const uint8_t* data, ContactInfo*& peer);
   /// Match an incoming ACK and identify its peer if the contact still exists.
   virtual bool processAck(const uint8_t* data, ContactInfo*& peer) = 0;
-  /// Notify a role that a saved route changed.
-  virtual void onContactPathUpdated(const ContactInfo& contact) = 0;
+  /// Report every returned route and whether it changed.
+  virtual void onContactPathUpdated(const ContactInfo& contact, bool changed) = 0;
   /// Apply a returned route and optional embedded response.
   virtual bool onContactPathRecv(ContactInfo& from, uint8_t* in_path, uint8_t in_path_len, uint8_t* out_path, uint8_t out_path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len);
   /// Notify a role of reception and any sync change.
   virtual void onContactHeard(const ContactInfo&, bool syncChanged) {}
+  /// Defer the replay cursor when a room post still needs a host handoff.
+  virtual bool deferRoomCursor() const { return false; }
+  /// Invalidate ownership metadata before an occupied transient slot is replaced.
+  virtual void onTransientContactReuse(const ContactInfo&) {}
+  /// Find the sole room represented by an inbox prefix.
+  ContactInfo* uniqueInboxRoom(const uint8_t* key, bool includeTransient = false);
+  /// Advance the cursor only if the handed-off prefix identifies one room.
+  void commitRoomHandoff(const uint8_t* key, uint32_t timestamp);
   /// Return true to acknowledge accepted contact text, false to allow a retry.
   virtual bool onMessageRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text) = 0;
   /// Deliver authenticated command data from a contact.
   virtual void onCommandDataRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text) = 0;
   /// Handle a contact CLI command into caller-owned reply.
   virtual void onCLICommandRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const char *text, char* reply) = 0;
-  /// Return true to acknowledge a signed post and advance the room cursor.
+  /// Return true to acknowledge acceptance of a signed post.
   virtual bool onSignedMessageRecv(const ContactInfo& contact, mesh::Packet* pkt, uint32_t sender_timestamp, const uint8_t *sender_prefix, const char *text) = 0;
   /// Estimate a flood response timeout in milliseconds.
   virtual uint32_t calcFloodTimeoutMillisFor(uint32_t pkt_airtime_millis) const = 0;
@@ -208,6 +212,12 @@ protected:
   void getPeerSharedSecret(uint8_t* dest_secret, int peer_idx) override;
   /// Dispatch decrypted peer data to message or request handlers.
   void onPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender_idx, const uint8_t* secret, uint8_t* data, size_t len) override;
+  /// Re-acknowledge validated text for a retained room post.
+  void onPeerTextRetry(mesh::Packet*, int, const uint8_t*, uint8_t*, size_t) override;
+  /// Send the normal signed post acknowledgment after validated acceptance.
+  void ackSignedPost(const ContactInfo&, mesh::Packet*, const uint8_t*, uint8_t*);
+  /// Check whether the matching signed room post is still owned by the inbox.
+  virtual bool claimSignedPostRetry(const ContactInfo&, mesh::Packet*, uint32_t, const uint8_t*, const char*) { return false; }
   /// Handle a peer-returned path and optional embedded response.
   bool onPeerPathRecv(mesh::Packet* packet, int sender_idx, const uint8_t* secret, uint8_t* path, uint8_t path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len) override;
   /// Process an ACK and suppress relaying when addressed here.
@@ -219,25 +229,19 @@ protected:
   /// Decode and deliver group text or data.
   void onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel, uint8_t* data, size_t len) override;
 
-  /// Start a keepalive connection to a saved contact.
-  bool startConnection(const ContactInfo& contact, uint16_t keep_alive_secs);
-  /// Stop a keepalive connection for a full public key.
+  /// Record a successful server login.
+  bool startConnection(const ContactInfo& contact);
+  /// Forget a server login by full public key.
   void stopConnection(const uint8_t* pub_key);
   /// Return whether a full public key has a connection slot.
   bool hasConnectionTo(const uint8_t* pub_key);
-  /// Refresh connection activity for a contact.
-  void markConnectionActive(const ContactInfo& contact);
-  /// Match a keepalive ACK to its contact.
-  ContactInfo* checkConnectionsAck(const uint8_t* data);
-  /// Send due keepalives and expire inactive connections.
-  void checkConnections();
 
 public:
   /// Create a local chat advertisement with a name.
   mesh::Packet* createSelfAdvert(const char* name);
   /// Create a local chat advertisement with location.
   mesh::Packet* createSelfAdvert(const char* name, double lat, double lon);
-  /// Send contact text and return MSG_SEND status with timeout and ACK.
+  /// Send contact text for attempts 0 through 254 and return status, timeout and ACK.
   int  sendMessage(const ContactInfo& recipient, uint32_t timestamp, uint8_t attempt, const char* text, uint32_t& expected_ack, uint32_t& est_timeout);
   /// Send a contact command and return MSG_SEND status and timeout.
   int  sendCommandData(const ContactInfo& recipient, uint32_t timestamp, uint8_t attempt, uint8_t txt_type, const char* text, uint32_t& est_timeout);
@@ -288,13 +292,13 @@ public:
   /// Return the index of a matching group channel.
   int findChannelIdx(const mesh::GroupChannel& ch);
 
-  /// Request persistence from a concrete chat role.
-  virtual void savePrefs() { }
+  /// Request persistence from a concrete chat role and report success.
+  virtual bool savePrefs() { return false; }
   /// Return false if pending contact edits prevent an orderly shutdown.
   virtual bool flushPendingContacts() { return true; }
   /// Enter role-specific command recovery mode.
   virtual void enterCLIRescue() { }
 
-  /// Service base mesh work and connection keepalives.
+  /// Service mesh packets, text timeouts and pending loopback.
   void loop();
 };

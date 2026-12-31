@@ -1,19 +1,21 @@
 # Install, update and recover
 
+Choose the [target for your board and role](#choose-a-target) and
+[build it locally](../CONTRIBUTING.md#prepare-the-build-tools).
 Open [MeshCore Flasher](https://flasher.meshcore.io/) in Chrome or Edge. Use
-**Custom Firmware** to install and **Console** for text commands. Build the
-[target for your board and role](#choose-a-target)
-[locally](../CONTRIBUTING.md#prepare-the-build-tools).
+**Custom Firmware** to install and **Console** for text commands.
 Attach the LoRa antenna before power.
 
 Check [radio settings and local limits](radio_presets.md) before authorizing
 transmission. A saved grant can resume at startup, even offline. Keep a used
-radio isolated until you have checked its settings.
+radio isolated until you have checked its settings. On a reused M7, disconnect
+Ethernet and keep saved Wi-Fi networks out of reach until you have checked
+[saved MQTT slots](mqtt_observer.md#connect-a-broker) over USB.
 
-Erasing a device removes its identity and settings. There is no identity
-backup command. The public key cannot restore the private identity. If the
-identity matters, use only a verified compatible update. Check the erase
-choice after selecting a file.
+Erasing a device removes its identity and settings. [Back up the identity](#identity-backup)
+before erasing a companion or repeater. If the installed firmware lacks
+these commands and the identity matters, use only a verified compatible
+update. Check the erase choice after selecting a file.
 
 ## Choose a target
 
@@ -55,7 +57,7 @@ Ethernet or RS-232 build to the attached module.
 | Compatible update | Use the application ZIP. Leave erasure off. | Use the application `.bin` with **Erase device** off after checking [compatibility](#m7-application-update). |
 | Unrelated firmware or unknown data | Use the application ZIP without erasure. If startup reports a storage error, see [recovery](#m1-storage-recovery). | Stop if the identity must be kept. For an intentional clean install, use the merged image with **Erase device** on. |
 | Different role | Use the new role's application ZIP without erasure. Check saved settings before TX. | Use the new role's application `.bin` with **Erase device** off only after confirming partition and stored-data compatibility. Otherwise stop if the identity must be kept. Check saved settings before TX. |
-| Intentional wipe | See [M1 storage recovery](#m1-storage-recovery). | Use the merged image with erasure. See [what a reset removes](radio_presets.md#what-a-reset-removes). |
+| Intentional wipe | Check [what a reset removes](radio_presets.md#what-a-reset-removes). Use [M1 storage recovery](#m1-storage-recovery) only at the fault prompt. | Use the merged image with erasure. See [what a reset removes](radio_presets.md#what-a-reset-removes). |
 | Recovery after failure | See [M1 recovery](#m1-recovery). | See [M7 recovery](#m7-recovery). |
 
 For first setup, follow the [M1 Bluetooth companion](atlavox_m1.md) or
@@ -80,16 +82,49 @@ MeshCore Flasher and select the application port.
 After an update, check the public key, saved settings and TX permission.
 If startup reports a storage or identity error, stop before erasing.
 
+## Identity backup
+
+All M1 and M7 companions and repeaters support these commands over local
+USB only. Use a trusted terminal with logging and history off. USB companion
+firmware uses [CLI frames](companion_protocol.md#console-commands).
+Other builds use USB text at 115200 baud.
+
+1. Record `get public.key`. On a newly provisioned companion or repeater,
+   run `password <new>` once. Change it with `password <new> <current>`.
+   Check for `OK`. Use 1–15 bytes without spaces or control characters.
+   The device rejects `password` and `123456`. A new password set on a
+   companion works only over USB. A new password set on a repeater also
+   enables mesh admin login. Repeating the same password preserves that choice.
+2. Run `identity export <current>`. Store the **136 hex digits** securely
+   offline. They contain the unencrypted 64-byte private key followed by the
+   first four bytes of its SHA-256 digest. Anyone with the backup can
+   impersonate the node.
+3. On a freshly erased device, enroll first. Run
+   `identity import <current> <136-hex-digits>` on one line. A replacement
+   restarts the node. It restores only the identity.
+4. Compare `get public.key` with the original and verify `get lora.tx` is off.
+   Review the [radio settings](radio_presets.md#enable-transmission) before
+   running `lora tx confirm`. Importing the active identity changes nothing.
+
+Companions and repeaters share one administrator password across role changes
+and settings recovery. Room and sensor logins cannot authorize identity commands.
+
+- If power fails during first setup, restart in the same role. The radio
+  reuses any verified key and keeps TX off. Finish enrollment over USB.
+- An existing identity without an enrollment record stays usable but cannot
+  enroll. This includes identities created in a role without enrollment.
+  Erasing storage destroys the identity.
+
+If an import is interrupted or the reply is missing, the new key may already
+be saved. Restart and check the public key and TX state before retrying.
+Do the same after a save error.
+
 ## M7 storage
 
-M7 firmware uses LittleFS in the 896 KiB data partition. On a clean install,
-the firmware formats blank storage. The repeater, room server and observer
-use this partition for identity, radio settings, access lists and regions.
-Repeater and room packet logs also share that space. MQTT configuration
-uses a separate NVS partition.
-KISS stores its identity and authorized radio profile in LittleFS.
-[Companion storage](companion_cli.md#storage) also holds contacts, channels
-and cached adverts. Free space is shared within each role's filesystem.
+All M7 roles share one 896 KiB LittleFS partition. A clean install formats
+blank storage. The identity and radio profiles share space with access lists,
+regions, packet logs and [companion data](companion_cli.md#storage).
+MQTT settings use a separate NVS partition.
 
 ## Updates and recovery
 
@@ -121,11 +156,11 @@ is optional. Skip it if the board or installed bootloader is uncertain.
 
 ### M1 storage recovery
 
-On a first installation over other firmware, a storage fault can stop startup.
-If you intend to discard all application data, enter the following in the
-flasher's **Console**. This works even when ordinary storage cannot open. The
-flasher's nRF52 **Erase Flash** action is a separate full erase and also
-removes the identity.
+The M1 accepts this command only at the USB fault prompt
+`Storage recovery failed. TX off. Back up flash before erasing.`
+A `get storage` warning alone does not open recovery. Back up flash first.
+If you intend to discard all application data, including the identity, enter
+the following at that prompt in the flasher's **Console**.
 
 ```text
 erase m1 storage confirm
@@ -133,7 +168,8 @@ erase m1 storage confirm
 
 Wait for the checked erase and restart. Keep the radio isolated until TX
 permission is checked. If recovery stops or reports a layout mismatch, do not
-repeat it with a different image.
+repeat it with a different image. The flasher's nRF52 **Erase Flash** action
+is a separate full erase and also removes the identity.
 
 ### M7 application update
 
@@ -152,9 +188,10 @@ serial programs. Reconnect and press **Reload** to reset. If programming still
 fails, hold **BOOT** during reset and release it after the device connects.
 Retry the matching application only if stored-data compatibility is known.
 
-To discard saved data at a firmware recovery prompt, use the local USB command
-below and wait for restart. If it is interrupted, keep the device isolated and
-retry recovery.
+At a firmware recovery prompt, the following local USB command erases
+LittleFS and NVS, including the identity, contacts and MQTT credentials.
+Back up flash first. Wait for restart. If interrupted, keep the device
+isolated and retry recovery.
 
 ```text
 erase m7 storage confirm

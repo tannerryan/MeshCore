@@ -63,9 +63,16 @@ public:
   }
   /// Check the SX1262 receive gain register.
   bool getRxBoostedGainMode() const override {
-    return ((CustomSX1262 *)_radio)->getRxBoostedGainMode();
+    bool boosted;
+    return ((CustomSX1262 *)_radio)->readRxBoostedGain(boosted) && boosted;
   }
 
   /// Recalibrate the SX1262 and reapply the current receive gain.
-  void doResetAGC() override { sx126xResetAGC((SX126x *)_radio, getRxBoostedGainMode()); }
+  bool doResetAGC() override {
+    auto* radio = (CustomSX1262 *)_radio;
+    bool boosted;
+    if (!radio->readRxBoostedGain(boosted)) return false;
+    sx126xResetAGC(radio, boosted);
+    return true;
+  }
 };

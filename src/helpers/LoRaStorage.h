@@ -122,15 +122,16 @@ inline uint32_t seed(const char* role, const LoRaProfile& p) {
   return checksum(crc, fields, sizeof(fields));
 }
 
-/// Forward writes to a borrowed File while accumulating the permission CRC.
+/// Write or compare a snapshot while accumulating the permission CRC.
 class Writer : public Stream {
   File& file;
+  const bool compare;
 public:
   uint32_t crc;
   bool good = true;
 
   /// Borrow f until serialization completes.
-  Writer(File& f, uint32_t start) : file(f), crc(start) {}
+  Writer(File& f, uint32_t start, bool match = false) : file(f), compare(match), crc(start) {}
   /// Serialization is write-only.
   int available() override { return 0; }
   /// Serialization has no input bytes.
@@ -138,12 +139,24 @@ public:
   /// Serialization has no input bytes to inspect.
   int peek() override { return -1; }
   /// Flush the file. Callers still verify the committed bytes.
-  void flush() override { file.flush(); }
+  void flush() override { if (!compare) file.flush(); }
   /// Append one byte and track a short underlying write.
   size_t write(uint8_t b) override { return write(&b, 1); }
-  /// Append count bytes and mark good false after a short write.
+  /// Stop forwarding bytes after the first short write.
   size_t write(const uint8_t* bytes, size_t count) override {
+    if (!good) return 0;
     crc = checksum(crc, bytes, count);
+    if (compare) {
+      uint8_t saved[32];
+      for (size_t i = 0; i < count; i += sizeof(saved)) {
+        const size_t n = count - i < sizeof(saved) ? count - i : sizeof(saved);
+        if (file.read(saved, n) != n || memcmp(saved, bytes + i, n)) {
+          good = false;
+          return i;
+        }
+      }
+      return count;
+    }
     size_t written = file.write(bytes, count);
     if (written != count) good = false;
     return written;
@@ -262,9 +275,8 @@ bool save(FILESYSTEM* fs, const char* path, const char* role, const LoRaProfile&
   if (enabled && !p.valid()) return false;
   const uint32_t start = seed(role, p);
   const State expected = enabled ? State::On : State::Off;
-  bool pending = true;
-  const bool saved = file_snapshot::save(fs, path, [&](File& file) {
-    Writer writer(file, start);
+  auto emit = [&](File& file, bool compare) {
+    Writer writer(file, start, compare);
     if (!serialize(writer) || !writer.good) return false;
 #if defined(ARDUINO_ARCH_ESP32) || defined(NRF52_PLATFORM)
     if (enabled) {
@@ -274,8 +286,22 @@ bool save(FILESYSTEM* fs, const char* path, const char* role, const LoRaProfile&
 #endif
     char suffix[TailSize + 1];
     tail(suffix, writer.crc, enabled);
-    return file.write(reinterpret_cast<uint8_t*>(suffix), TailSize) == TailSize;
-  }, [&](File& file) {
+    return writer.write(reinterpret_cast<uint8_t*>(suffix), TailSize) == TailSize;
+  };
+  // RAM equality cannot prove that a previous edit reached the primary.
+  char backup[64];
+  if (config && config->isDirty() && file_snapshot::suffixPath(backup, path, ".bak") &&
+      file_snapshot::missing(fs, backup)) {
+    File primary = file_snapshot::openExisting(fs, path);
+    if (primary) {
+      const bool same = emit(primary, true) && primary.position() == primary.size() &&
+                        primary.seek(0) && config->loadSerial(primary, false);
+      primary.close();
+      if (same) return true;
+    }
+  }
+  bool pending = true;
+  const bool saved = file_snapshot::save(fs, path, [&](File& file) { return emit(file, false); }, [&](File& file) {
     const bool checkingNew = pending;
     pending = false;
     if (!checkingNew) return !checkPrevious || checkPrevious(file, role) != State::Fault;
@@ -309,7 +335,7 @@ State checkConfig(File& file, const char* role) {
 template<class Prefs>
 bool saveConfig(FILESYSTEM* fs, const char* role, Prefs& prefs, bool enabled) {
   return save(fs, "/prefs.json", role, LoRaProfile::from(prefs), enabled,
-              [&](Stream& s) { return prefs.saveSerial(s, false); }, &prefs, checkConfig<Prefs>);
+              [&](Stream& s) { return prefs.saveSerial(s, false, true); }, &prefs, checkConfig<Prefs>);
 }
 
 /** Load primary settings first, then a recoverable backup.

@@ -18,6 +18,8 @@ class TcpSerialInterface : public BaseSerialInterface {
   size_t head = 0;
   size_t count = 0;
   size_t sent = 0;
+  int8_t roomFrameDistance = -1;
+  uint32_t roomFrameGeneration = 0;
   uint8_t received[MAX_FRAME_SIZE];
   size_t frameLength = 0;
   size_t receivedLength = 0;
@@ -50,6 +52,10 @@ public:
   bool isWriteBusy() const override { return count == QueueSize; }
   /// Queue a frame when enabled, connected and space remains.
   size_t writeFrame(const uint8_t src[], size_t len) override;
+  /// Retire a room frame only after its complete framed reply is written.
+  RoomFrameWrite writeRoomFrame(const uint8_t src[], size_t len) override;
+  /// Report completion of the marked frame in its original connection.
+  bool roomFrameWritten() const override;
   /// Send queued bytes and poll one incoming frame into dest.
   size_t checkRecvFrame(uint8_t dest[]) override;
 };

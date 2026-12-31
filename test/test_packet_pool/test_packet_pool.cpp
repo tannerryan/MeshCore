@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 #include <helpers/StaticPoolPacketManager.h>
 
-/// Verify packet pool reuses slots without increasing capacity.
 TEST(PacketPool, ReusesSlotsWithoutIncreasingCapacity) {
   StaticPoolPacketManager pool(3);
   auto first = pool.allocNew();
@@ -29,7 +28,6 @@ TEST(PacketPool, ReusesSlotsWithoutIncreasingCapacity) {
   EXPECT_EQ(pool.getFreeCount(), 3);
 }
 
-/// Verify packet pool schedules across rollover with stable priority.
 TEST(PacketPool, SchedulesAcrossRolloverWithStablePriority) {
   StaticPoolPacketManager pool(4);
   auto equal_first = pool.allocNew();
@@ -54,7 +52,6 @@ TEST(PacketPool, SchedulesAcrossRolloverWithStablePriority) {
   EXPECT_EQ(priority, 2);
 }
 
-/// Verify packet pool schedules inbound and supports outbound cancellation.
 TEST(PacketPool, SchedulesInboundAndSupportsOutboundCancellation) {
   StaticPoolPacketManager pool(2);
   auto inbound = pool.allocNew();

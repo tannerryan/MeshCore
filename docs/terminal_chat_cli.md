@@ -24,9 +24,9 @@ before authorizing transmission.
    Wait for an acknowledgment or timeout before sending another direct
    message. The terminal tracks one outstanding acknowledgment.
 
-Settings save immediately. Only radio profile and power changes need a power
-cycle. A private message containing exactly `clock sync` advances the clock
-to the sender's timestamp plus one second if that time is later.
+Settings save immediately and apply without a power cycle unless stated
+otherwise. Received private messages do not set the clock. Use the local
+`time <epoch-seconds>` command to advance it.
 
 | Command | Effect |
 | --- | --- |
@@ -36,7 +36,7 @@ to the sender's timestamp plus one second if that time is later.
 | `get radio.health` | Read radio health counters for the current boot. |
 | `set radio <MHz>,<kHz>,<SF>,<CR>`, `set freq <MHz>`, `set tx <dBm>` | Save a profile, frequency or transmit power. |
 | `lora tx confirm`, `lora tx off` | Enable the checked profile or [stop transmission](radio_presets.md#stop-transmitting). |
-| `get dutycycle`, `set dutycycle <percent>` | Read or save a duty cycle from 0.1 to 100%. The default long-term budget refill rate is 50%. |
+| `get dutycycle`, `set dutycycle <percent>` | Read or save the [airtime budget refill rate](radio_presets.md#airtime-budget). |
 | `set lat <degrees>`, `set lon <degrees>` | Save coordinates in decimal degrees. Latitude accepts −90 to 90 and longitude −180 to 180. Both start at zero. |
 | `get advert.loc`, `set advert.loc none`, `set advert.loc prefs` | Read or set the saved location policy. `none` is the default for radio adverts and contact cards. `prefs` explicitly shares the configured coordinates. |
 | `card`, `import <card>` | Show or import a `meshcore://` link containing a hex-encoded advert. |

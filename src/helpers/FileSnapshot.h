@@ -142,18 +142,37 @@ bool writePending(FILESYSTEM* fs, const char* pending, Writer write, Validator v
   return true;
 }
 
-/** Write and verify a pending snapshot, then promote it with backup recovery.
- * True requires validation, promotion and backup cleanup. A false result can
- * follow a committed primary if cleanup fails, so callers must re-read media.
+/** Replace a protected record. Its .bak name owns the old value until
+ * deletion commits the verified replacement. A retry can start from .bak
+ * alone or from both names, without any rollback writes.
  */
-template <typename Writer, typename Validator = bool (*)(File&)>
-bool save(FILESYSTEM* fs, const char* path, Writer write, Validator validate = acceptContents) {
-  char backup[64], pending[64];
-  if (!suffixPath(backup, path, ".bak") || !suffixPath(pending, path, ".tmp") ||
-      !writePending(fs, pending, write, validate)) return false;
+template<class Validate>
+bool replaceVerified(FILESYSTEM* fs, const char* path, const char* backup,
+                     const char* pending, bool allowCreate, Validate valid) {
+  bool replacing = !missing(fs, backup);
+  if (replacing) {
+    if (!valid(backup, false) || (!missing(fs, path) && !fs->remove(path))) return false;
+  } else if (!missing(fs, path)) {
+    if (!valid(path, false) || !fs->rename(path, backup)) return false;
+    replacing = true;
+  } else if (!allowCreate) {
+    return false;
+  }
+  if (!fs->rename(pending, path) || !valid(path, true)) return false;
+  if (!replacing || fs->remove(backup) || missing(fs, backup)) return true;
+#if defined(NRF52_PLATFORM) || defined(ARDUINO_ARCH_ESP32)
+  // A failed deletion with no readable old record leaves the commit uncertain.
+  if (!valid(backup, false)) storageError();
+#endif
+  return false;
+}
 
+/// Promote an already verified pending snapshot.
+template <typename Validator>
+bool promote(FILESYSTEM* fs, const char* path, const char* backup, const char* pending,
+             Validator validate, bool* promoted = nullptr) {
   // The backup stays readable across a failed promotion and across resets.
-  if (fs->exists(path)) {
+  if (!missing(fs, path)) {
     File previous = fs->open(path);
     if (!previous) return false;
     const bool valid = !fs->exists(backup) || validate(previous);
@@ -165,7 +184,45 @@ bool save(FILESYSTEM* fs, const char* path, Writer write, Validator validate = a
     }
   }
   if (!fs->rename(pending, path)) return false;
+  if (promoted) *promoted = true;
   return removeIfPresent(fs, backup);
+}
+
+/** Write and verify a pending snapshot, then promote it with backup recovery.
+ * A failed backup cleanup can follow successful promotion.
+ */
+template <typename Writer, typename Validator = bool (*)(File&)>
+bool save(FILESYSTEM* fs, const char* path, Writer write, Validator validate = acceptContents,
+          bool* promoted = nullptr) {
+  if (promoted) *promoted = false;
+  char backup[64], pending[64];
+  return suffixPath(backup, path, ".bak") && suffixPath(pending, path, ".tmp") &&
+         writePending(fs, pending, write, validate) &&
+         promote(fs, path, backup, pending, validate, promoted);
+}
+
+/// Skip a proven identical primary or resume promotion of identical staged bytes.
+template <typename Writer, typename Validator, typename Match>
+bool saveIfChanged(FILESYSTEM* fs, const char* path, Writer write, Validator validate, Match matches) {
+  char backup[64], pending[64];
+  if (!suffixPath(backup, path, ".bak") || !suffixPath(pending, path, ".tmp")) return false;
+  File primary = openExisting(fs, path);
+  if (primary) {
+    const bool same = validate(primary) && primary.seek(0) && matches(primary);
+    primary.close();
+    if (same) return removeIfPresent(fs, backup);
+  } else if (!missing(fs, path)) {
+    return false;
+  }
+  File staged = openExisting(fs, pending);
+  auto verifyStaged = [&](File& file) { return validate(file) && file.seek(0) && matches(file); };
+  bool same = false;
+  if (staged) {
+    same = verifyStaged(staged);
+    staged.close();
+  }
+  return (same || writePending(fs, pending, write, verifyStaged)) &&
+         promote(fs, path, backup, pending, validate);
 }
 
 } // namespace file_snapshot

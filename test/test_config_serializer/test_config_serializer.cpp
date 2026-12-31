@@ -1,6 +1,10 @@
 #include <gtest/gtest.h>
 #include "helpers/ConfigSerializer.h"
 
+#define ESP32
+#include "helpers/CommonCLI.h"
+#undef ESP32
+
 #define TEST_INT_S  "56"
 #define TEST_INT     56
 #define TEST_FLOAT_S  "-6.123"
@@ -23,6 +27,37 @@ public:
     int peek() override { if (pos < len) { return _text[pos]; } return -1; }
 };
 
+/// Missing intervals retain the role defaults. Invalid intervals cannot start adverts.
+TEST(ServerPrefs, RestoresOnlySupportedValues) {
+  NodePrefs prefs;
+  prefs.advert_interval = 120;
+  prefs.flood_advert_interval = 23;
+  MockInputStream missing("{radio:{hash_mode:3},gps:{ffix:536870912,int:86401}}");
+  ASSERT_TRUE(prefs.loadSerial(missing));
+  EXPECT_EQ(prefs.advert_interval, 120);
+  EXPECT_EQ(prefs.flood_advert_interval, 23);
+  EXPECT_EQ(prefs.path_hash_mode, 1);
+  EXPECT_EQ(prefs.gps_first_fix, -1);
+  EXPECT_EQ(prefs.gps_interval, 0U);
+
+  MockInputStream local("{adv_int:{},f_adv_int:3}");
+  ASSERT_TRUE(prefs.loadSerial(local));
+  EXPECT_EQ(prefs.advert_interval, 0);
+  EXPECT_EQ(prefs.flood_advert_interval, 3);
+  MockInputStream flood("{adv_int:30,f_adv_int:{hours:23}}");
+  ASSERT_TRUE(prefs.loadSerial(flood));
+  EXPECT_EQ(prefs.advert_interval, 30);
+  EXPECT_EQ(prefs.flood_advert_interval, 0);
+
+  MockInputStream invalid("{adv_int:29,f_adv_int:169,gps:{ffix:0,int:86400}}");
+  ASSERT_TRUE(prefs.loadSerial(invalid));
+  EXPECT_EQ(prefs.advert_interval, 0);
+  EXPECT_EQ(prefs.flood_advert_interval, 0);
+  EXPECT_EQ(prefs.gps_first_fix, 0);
+  EXPECT_EQ(prefs.gps_interval, 86400U);
+  EXPECT_FALSE(prefs.isDirty());
+}
+
 /// Bounded byte capture stream for serializer output.
 class MockPrintStream : public Stream {
     int len = 0;
@@ -43,6 +78,44 @@ public:
     /// Return the captured serialized bytes.
     const uint8_t* getBytes() const { return _buf; }
 };
+
+/// The repeater never reads or writes its administrator password in preferences.
+TEST(ServerPrefs, RepeaterUsesOnlyTheSeparateAdminRecord) {
+  NodePrefs prefs(false);
+  strcpy(prefs.password, "current");
+  MockInputStream input("{pass:\"other\",guest:\"visitor\"}");
+  ASSERT_TRUE(prefs.loadSerial(input));
+  EXPECT_STREQ(prefs.password, "current");
+  EXPECT_STREQ(prefs.guest_password, "visitor");
+  MockPrintStream saved;
+  ASSERT_TRUE(prefs.saveSerial(saved, true, true));
+  const std::string bytes((const char*)saved.getBytes(), saved.getLength());
+  EXPECT_EQ(bytes.find("current"), std::string::npos);
+  EXPECT_NE(bytes.find("visitor"), std::string::npos);
+}
+
+/// Only local room and sensor preferences include their role login.
+TEST(ServerPrefs, PasswordsSurviveRestartButStayOutOfExports) {
+  NodePrefs prefs;
+  strcpy(prefs.password, "fixture-admin");
+  strcpy(prefs.ethernet_password, "fixture-net");
+  strcpy(prefs.guest_password, "fixture-guest");
+  strcpy(prefs.ro_password, "fixture-read");
+  MockPrintStream saved;
+  ASSERT_TRUE(prefs.saveSerial(saved, true, true));
+  const std::string bytes((const char*)saved.getBytes(), saved.getLength());
+  MockInputStream input(bytes.c_str());
+  NodePrefs loaded;
+  ASSERT_TRUE(loaded.loadSerial(input));
+  EXPECT_STREQ(loaded.password, prefs.password);
+  EXPECT_STREQ(loaded.ethernet_password, prefs.ethernet_password);
+  EXPECT_STREQ(loaded.guest_password, prefs.guest_password);
+  EXPECT_STREQ(loaded.ro_password, prefs.ro_password);
+  MockPrintStream output;
+  ASSERT_TRUE(loaded.saveSerial(output));
+  const std::string exported((const char*)output.getBytes(), output.getLength());
+  EXPECT_EQ(exported.find("fixture-"), std::string::npos);
+}
 
 /// Serializer fixture with scalar, flag and text fields.
 class TestStruct : public ConfigSerializer {

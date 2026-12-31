@@ -33,15 +33,26 @@ The first build downloads dependencies. Files appear in `out/<target>/`.
 ./build.sh build-firmwares
 ```
 
+## CI builds
+
+Pushes to `main` and pull requests build `RAK_4631_companion_radio_ble` and
+`ThinkNode_M7_repeater`. Version tag pushes and manual runs build all 21
+firmware targets. The native, sanitizer, Python and observer wire checks
+run for each workflow trigger. Draft releases require the tests, firmware
+builds and metadata verification to pass.
+
 ## Run the tests
 
 Native tests require a C++17 compiler. MQTT tests also need a C99 compiler,
 OpenSSL headers and libcrypto. If the compiler cannot find OpenSSL, set
-`OPENSSL_PREFIX` to its installation directory. CI uses Clang 22 with
-compiler-rt for fuzzing.
+`OPENSSL_PREFIX` to its installation directory. Run the wire checks with
+Python assertions enabled. The sanitizer job also checks room delivery on
+this fork and runs the packet and advertisement fuzz tests with Clang 22
+and compiler-rt.
 
 ```sh
 pio test -e native -e native_kiss_modem
 python -m unittest discover -s scripts -p 'test_*.py'
 python test/observer_wire/run.py
+python test/room_delivery/run.py --require-delivery
 ```

@@ -36,16 +36,21 @@ Repeaters, room servers, sensors, companions and terminal chat accept
 `set dutycycle <percent>` from 0.1 to 100. It saves and applies immediately.
 The default refill rate is 50%. KISS hosts control airtime.
 
-Use the USB console for every duty cycle change. Repeater Setup can display
-a new percentage without sending it to the radio. For example, to set 10%,
-run `set dutycycle 10`, then `get dutycycle`. Check again after restarting.
+Send the command in the console on server roles and terminal chat or
+through the companion client CLI. In Repeater Setup, use its console to
+send the setting. Check `get dutycycle` for the configured percentage.
 
-The budget starts full, allows bursts and holds one hour of refill. Each
-packet waits until its estimated airtime fits the available budget. Changing
-the duty cycle updates that wait. A packet too large for a full budget is
-dropped. At 0.1%, the cap is 3.6 seconds, so a short ACK can still fit even
-when a longer packet cannot. After sending, the radio waits for at least
-100 ms of airtime credit before sending again.
+The budget starts full and holds one hour of refill. A queued packet waits
+until its estimated airtime fits. Short packets can transmit while longer ones
+wait. At 0.1%, a full budget holds 3.6 seconds of airtime. The radio drops a
+packet that cannot fit in a full budget. After a send, the radio waits for at
+least 100 ms of airtime credit before sending again.
+
+The inbound and outbound queues share a finite packet pool. If the pool is
+full, receiving a valid frame can discard a queued send waiting for airtime.
+Sends waiting solely for their scheduled time keep their slots. When no slot
+can be reclaimed, the incoming frame is dropped.
+For direct text, wait for the matching ACK or timeout before retrying.
 
 ## Enable transmission
 
@@ -64,16 +69,23 @@ when a longer packet cannot. After sending, the radio waits for at least
 1. Open **Console** in [MeshCore Flasher](https://flasher.meshcore.io/) for
    USB text commands. A serial terminal at 115200 baud also works. For USB
    companions, send the same commands in binary CLI frames.
-2. Check `get radio`, `get tx` and `get lora.tx`. These show the configured
-   profile, requested power and current TX permission. If TX is on, disable
-   it before changing settings.
-3. Use `set radio <MHz>,<kHz>,<SF>,<CR>` and `set tx <dBm>` as needed. Reboot
-   after a text profile change. Power changes apply without a reboot except
-   on terminal chat, which needs a power cycle for either change.
+2. Check `get radio`, `get tx` and `get lora.tx` for the configured profile,
+   requested power and current TX permission. If TX is on, disable it before
+   changing settings.
+3. Use `set radio <MHz>,<kHz>,<SF>,<CR>` and `set tx <dBm>` as needed. After a
+   successful text profile save, reboot to apply it. On terminal chat,
+   power cycle after changing either setting.
 4. Check all five values, forwarding and advert timers. Enter `lora tx confirm`
    locally. Expect `OK - LoRa TX on` and check that `get lora.tx` returns
    `> on`. The driver must have applied the profile for confirmation to work.
    Confirmation sends no advert. Replies and forwarding can start immediately.
+
+On servers and companions, `set tx` saves an accepted power request and
+applies it without restarting. `OK - pending` means application waits for
+transmission to finish. `OK - applied` confirms application and save.
+`get tx` reads the configured value even if application is pending or if
+the save failed. On companions, use `get storage` to check whether the
+configured profile is applied and preferences are saved.
 
 Only USB can authorize TX. Changing any of the five values revokes permission.
 An identical save preserves it. A saved grant requires the same identity, role
@@ -96,12 +108,11 @@ isolated, repair storage and repeat the command. After a storage fault, verify
 ## Path width
 
 Fresh companions, repeaters, room servers and sensors use two bytes per hop
-for new floods, including flood adverts. All M1 terminal-originated floods
-use two bytes per hop, including Public messages, ACKs, responses and returned
-paths. Compatible updates keep saved choices. Check `get path.hash.mode` on a
-server or through a companion client. Where supported, use
-`set path.hash.mode 0` for one byte, `1` for two or `2` for three. Check again
-after applying a preset or importing settings.
+for originated floods. M1 terminal chat always originates floods with two
+bytes per hop. On companions and server roles, `get path.hash.mode` shows the
+configured mode. Use `set path.hash.mode 0` for one byte, `1` for two or `2`
+for three. The choice saves and applies without restarting. Check it after
+applying a preset or importing settings.
 
 Longer prefixes reduce collisions but expose more of the public key. The
 default server flood limit is 64 hops. Encoded paths hold at most 63 hops
@@ -117,15 +128,18 @@ for role-specific defaults.
 
 ## What a reset removes
 
-Erasing removes the saved identity. These builds have no supported identity
-backup and restore command. A public key cannot restore the private identity.
+Erasing removes the saved identity. [Back up a companion or repeater](installation.md#identity-backup)
+first. A public key alone cannot restore the identity.
 
-- Server and sensor `erase` removes their identity and settings. M7 restarts
-  automatically. Restart M1 after success. M1 companion contacts and channels
-  can survive a server erase.
-- M7 server and observer erase also clears saved MQTT slots, broker
-  credentials and Wi-Fi fallback settings. Reporting requires local
-  configuration after the reset.
+- M1 server or sensor `erase` clears the identity and settings. Restart
+  after success. Companion contacts and channels can survive. Terminal
+  contacts clear the next time terminal chat starts.
+- M7 server or observer `erase` clears the shared filesystem, including
+  companion data, and removes saved MQTT slots, broker credentials and Wi-Fi
+  fallback settings. The M7 restarts automatically.
 - Companion factory reset removes contacts, channels, settings and identity.
-  A reset is not a secure erase of residual flash data. A full M7 chip erase
-  also removes firmware and needs a [merged image](installation.md#m7-recovery).
+  On M1 it also schedules terminal contact removal. On M7 it clears the
+  shared filesystem and NVS, including MQTT settings.
+
+A reset does not securely erase residual flash data. A full M7 chip erase
+also removes firmware and needs a [merged image](installation.md#m7-recovery).

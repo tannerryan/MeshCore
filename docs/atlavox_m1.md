@@ -16,26 +16,28 @@ transmission (TX) grant can resume at startup.
    Firmware**. Select the application ZIP in `out/RAK_4631_companion_radio_ble/`
    without unzipping it. Leave **Erase Flash** off. Click **Flash!**, select
    the bootloader port and wait for **Flashing complete!** and restart.
-4. Click **Close**. Open **Console** on the application port. If startup or
-   `get storage` reports a storage error, stop and see
-   [M1 storage recovery](installation.md#m1-storage-recovery).
-5. Run `get lora.tx`. If TX is on, enter `lora tx off` and verify `> off`
-   before changing settings.
-   [Stop if the save fails](radio_presets.md#stop-transmitting).
+4. Click **Close**. Open **Console** on the application port. Stop on a
+   storage error and back up flash. [M1 storage recovery](installation.md#m1-storage-recovery)
+   requires the startup fault prompt.
+5. Enter `lora tx off`, even if the current session reports TX off.
+   [Verify the save reply](radio_presets.md#stop-transmitting). Run
+   `get lora.tx` and check for `> off` before changing settings.
 
 ## Pair and configure
 
 1. In a MeshCore phone app, choose **Connect**, then Bluetooth. A fresh radio
    advertises `MeshCore-` followed by eight hex digits.
-2. Enter the saved PIN, the PIN on a detected display or `123456` on a fresh
-   headless unit. In **Bluetooth Settings**, save a unique PIN from 100000 to
-   999999, reboot and reconnect. If pairing fails, forget the old phone pairing.
+2. Pair using the [Bluetooth PIN](companion_cli.md#client-commands). In
+   **Bluetooth Settings**, save a unique PIN, reboot and reconnect. If pairing
+   fails, forget the device on the phone and pair again.
 3. Set a public name and sync the clock in the app. Leave precise location
-   sharing off unless intended.
-   [Auto Add All](companion_cli.md#auto-add-contacts) is the default.
-4. In **Radio Settings**, select the profile and power appropriate to your mesh
-   and local limits. Save only values that differ. Check **Default Path-Hash
-   Size**. Fresh devices use two bytes, while updates keep the saved choice.
+   sharing off unless intended. Review [contact settings][contacts].
+4. In **Radio Settings**, set the profile and power for your mesh and local
+   limits. Check **Default Path-Hash Size** for
+   [compatibility with other nodes][path-width].
+
+[contacts]: companion_cli.md#auto-add-contacts
+[path-width]: radio_presets.md#path-width
 
 ## Authorize LoRa transmission over USB
 
@@ -50,8 +52,10 @@ get lora.tx
 ```
 
 Check the antenna, radio profile, power and [local limits](radio_presets.md).
-Confirm that storage shows `contacts saved`, `prefs clean` and `radio applied`.
-Verify that TX is off. Only then authorize transmission.
+Wait for `radio applied` if storage reports `radio pending`. Confirm
+`contacts saved` and `prefs clean`. If storage reports `radio unapplied`,
+check the radio settings before continuing. Authorize TX only after confirming
+these checks and that TX is off.
 
 ```text
 lora tx confirm

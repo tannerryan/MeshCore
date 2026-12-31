@@ -6,67 +6,35 @@
 
 #include <stdio.h>
 
+void IdentityStore::clearBytes(void* bytes, size_t size) {
+  volatile uint8_t* clear = static_cast<uint8_t*>(bytes);
+  for (size_t i = 0; i < size; ++i) clear[i] = 0;
+}
+
 namespace {
 constexpr size_t IDENTITY_BYTES = PUB_KEY_SIZE + PRV_KEY_SIZE;
 
-/// Build a bounded identity path, leaving no usable path on overflow.
+/// Build an identity path. Use the result only on success.
 bool makePath(char* path, size_t capacity, const char* directory, const char* name, const char* suffix) {
   if (!name || !name[0]) return false;
   int length = snprintf(path, capacity, "%s/%s.id%s", directory ? directory : "", name, suffix);
   return length >= 0 && static_cast<size_t>(length) < capacity;
 }
 
-/// Open a new candidate file with the board's truncating write mode.
-File openWrite(FILESYSTEM* fs, const char* path) {
-#if defined(NRF52_PLATFORM)
-  return fs->open(path, FILE_O_WRITE);
-#else
-  return fs->open(path, "w", true);
-#endif
-}
-
-/// Leave a missing path alone and report failed deletion of an existing one.
-bool removeIfPresent(FILESYSTEM* fs, const char* path) {
-  return !fs->exists(path) || fs->remove(path);
-}
-
-/// Clear temporary key bytes through volatile writes before returning.
-void clearBytes(uint8_t* bytes, size_t size) {
-  volatile uint8_t* clear = bytes;
-  for (size_t i = 0; i < size; ++i) clear[i] = 0;
-}
-
-/// Copy and verify the previous keypair before replacing its primary.
-bool copyBackup(FILESYSTEM* fs, const char* path, const char* backup) {
-  File source = fs->open(path);
-  if (!source) return false;
-
-  const size_t size = source.size();
-  uint8_t bytes[IDENTITY_BYTES];
-  const bool read = size == sizeof(bytes) && source.read(bytes, size) == size;
-  source.close();
-  bool written = false;
-  if (read && removeIfPresent(fs, backup)) {
-    File destination = openWrite(fs, backup);
-    if (destination) {
-      written = destination.write(bytes, size) == size;
-      destination.close();
-    }
-  }
-  if (written) {
-    File check = fs->open(backup);
-    uint8_t saved[sizeof(bytes)];
-    written = check && check.size() == size && check.read(saved, size) == size &&
-              memcmp(bytes, saved, size) == 0;
-    check.close();
-    clearBytes(saved, sizeof(saved));
-  }
-  clearBytes(bytes, sizeof(bytes));
-  return written;
+/// Check the complete staged keypair before changing either committed name.
+bool writeIdentity(FILESYSTEM* fs, const char* path, const mesh::LocalIdentity& id) {
+  return file_snapshot::writePending(fs, path, [&](File& file) { return id.writeTo(file); },
+      [&](File& file) {
+        mesh::LocalIdentity check;
+        const bool ok = file.size() == IDENTITY_BYTES && check.readFrom(file) && check.matchesKeyPair(id);
+        IdentityStore::clearBytes(&check, sizeof(check));
+        return ok;
+      });
 }
 }
 
-bool IdentityStore::readIdentity(const char* path, mesh::LocalIdentity& id) {
+bool IdentityStore::readIdentity(const char* path, mesh::LocalIdentity& id, bool* partial) {
+  if (partial) *partial = false;
   if (!_fs->exists(path)) return false;
   File file = _fs->open(path);
   if (!file) return false;
@@ -74,8 +42,14 @@ bool IdentityStore::readIdentity(const char* path, mesh::LocalIdentity& id) {
   const size_t size = file.size();
   mesh::LocalIdentity candidate;
   const bool success = size == IDENTITY_BYTES && candidate.readFrom(file) && candidate.validKeyPair();
+  if (partial && size < IDENTITY_BYTES) {
+    uint8_t bytes[IDENTITY_BYTES];
+    *partial = file.read(bytes, size) == size;
+    clearBytes(bytes, sizeof(bytes));
+  }
   file.close();
   if (success) id = candidate;
+  clearBytes(&candidate, sizeof(candidate));
   return success;
 }
 
@@ -89,80 +63,73 @@ bool IdentityStore::mainMissing() const {
   return true;
 }
 
-bool IdentityStore::loadOrCreateMain(mesh::LocalIdentity& id, mesh::LocalIdentity (*generate)()) {
-  if (load("_main", id)) {
+bool IdentityStore::loadOrCreateMain(mesh::LocalIdentity& id, mesh::LocalIdentity (*generate)(),
+                                     bool (*initialize)(FILESYSTEM*)) {
+  if (!load("_main", id) && !provision(id, generate, initialize)) return false;
 #if defined(NRF52_PLATFORM)
-    return m1::identityReady(id.pub_key);
+  return m1::identityReady(id.pub_key);
 #elif defined(ARDUINO_ARCH_ESP32)
-    return m7::identityReady(id.pub_key);
+  return m7::identityReady(id.pub_key);
 #else
-    return true;
+  return true;
 #endif
-  }
+}
+
+bool IdentityStore::provision(mesh::LocalIdentity& id, mesh::LocalIdentity (*generate)(),
+                              bool (*initialize)(FILESYSTEM*)) {
+  char path[64], pending[64];
+  if (!mainMissing() || !makePath(path, sizeof(path), _dir, "_main", "") ||
+      !file_snapshot::suffixPath(pending, path, ".tmp")) return false;
+  const bool staged = !file_snapshot::missing(_fs, pending);
 #if defined(NRF52_PLATFORM)
   if (!m1::canProvision()) return false;
 #elif defined(ARDUINO_ARCH_ESP32)
-  if (!m7::canProvision() || !file_snapshot::missing(_fs, "/identity/_main.id.tmp")) return false;
+  if (!m7::canProvision(staged)) return false;
 #endif
 
-  // A failed read of either committed copy is not a first boot.
-  if (!mainMissing()) return false;
-
-  for (int attempt = 0; attempt <= 10; ++attempt) {
-    id = generate();
-    if (id.pub_key[0] != 0 && id.pub_key[0] != 0xff) return save("_main", id);
+  bool partial;
+  if (!staged || !readIdentity(pending, id, &partial)) {
+    if (staged && !partial) return false;
+    for (int attempt = 0; attempt <= 10; ++attempt) {
+      id = generate();
+      if (id.pub_key[0] != 0 && id.pub_key[0] != 0xff) break;
+    }
+    if (!id.validKeyPair() || !writeIdentity(_fs, pending, id)) return false;
   }
-  return false;
+  if ((initialize && !initialize(_fs)) || !_fs->rename(pending, path)) return false;
+  mesh::LocalIdentity check;
+  const bool ok = readIdentity(path, check) && check.matchesKeyPair(id);
+  clearBytes(&check, sizeof(check));
+  return ok;
 }
 
 bool IdentityStore::load(const char* name, mesh::LocalIdentity& id) {
   char path[64];
-  return (makePath(path, sizeof(path), _dir, name, "") &&
-          readIdentity(path, id)) ||
-         (makePath(path, sizeof(path), _dir, name, ".bak") &&
-          readIdentity(path, id));
+  if (!makePath(path, sizeof(path), _dir, name, ".bak")) return false;
+  if (!file_snapshot::missing(_fs, path)) return readIdentity(path, id);
+  return makePath(path, sizeof(path), _dir, name, "") && readIdentity(path, id);
 }
 
-bool IdentityStore::save(const char* name, const mesh::LocalIdentity& id) {
+bool IdentityStore::save(const char* name, const mesh::LocalIdentity& id, const mesh::LocalIdentity* current) {
   if (!id.validKeyPair()) return false;
   char path[64], backup[64], pending[64];
   if (!makePath(path, sizeof(path), _dir, name, "") ||
       !makePath(backup, sizeof(backup), _dir, name, ".bak") ||
       !makePath(pending, sizeof(pending), _dir, name, ".tmp") ||
-      !removeIfPresent(_fs, pending)) return false;
+      !writeIdentity(_fs, pending, id)) return false;
 
-  File file = openWrite(_fs, pending);
-  if (!file) return false;
-  bool success = id.writeTo(file);
-  file.close();
-
-  if (success) {
-    File written = _fs->open(pending);
-    mesh::LocalIdentity candidate;
-    success = written && written.size() == IDENTITY_BYTES &&
-              candidate.readFrom(written) && candidate.matchesKeyPair(id);
-    written.close();
-  }
-  if (!success) {
+  if (!file_snapshot::replaceVerified(_fs, path, backup, pending, !current,
+      [&](const char* file, bool promoted) {
+        mesh::LocalIdentity check;
+        const auto* expected = promoted ? &id : current;
+        const bool ok = readIdentity(file, check) && (!expected || check.matchesKeyPair(*expected));
+        clearBytes(&check, sizeof(check));
+        return ok;
+      })) {
     _fs->remove(pending);
     return false;
   }
-
-  // The primary stays readable until a separate backup is on disk.
-  mesh::LocalIdentity previous;
-  if (_fs->exists(path)) {
-    if (readIdentity(path, previous)) {
-      if (!copyBackup(_fs, path, backup)) return false;
-    } else if (!readIdentity(backup, previous)) {
-      return false;
-    }
-  }
-  if (!removeIfPresent(_fs, path)) return false;
-  if (!_fs->rename(pending, path)) return false;
-
-  mesh::LocalIdentity committed;
-  if (!readIdentity(path, committed) || !committed.matchesKeyPair(id)) return false;
-  _fs->remove(backup);
+  if (current) return true;  // Only bind a replacement on reboot.
 #if defined(NRF52_PLATFORM)
   if (!strcmp(name, "_main")) return m1::identityReady(id.pub_key);
 #elif defined(ARDUINO_ARCH_ESP32)

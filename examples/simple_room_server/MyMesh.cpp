@@ -46,7 +46,8 @@ struct ServerStats {
 
 void MyMesh::reconcileSync(ClientInfo* client, uint32_t since) {
   auto& room = client->extra.room;
-  if (since > room.push_post_timestamp) room.prior_cursor = since;
+  if (since > room.push_post_timestamp ||
+      (room.pending_push && !room.sent_mask && since == room.push_post_timestamp)) room.prior_cursor = since;
   if (!posts[0].post_timestamp) {
     const uint32_t now = getRTCClock()->getCurrentTime();
     room.sync_since = since > now ? now : since;
@@ -56,7 +57,7 @@ void MyMesh::reconcileSync(ClientInfo* client, uint32_t since) {
   if (since == room.sync_since) return;  // A newer push may still be in flight.
   if (since > room.sync_since) {
     // A timestamp already claimed before this push can belong to an earlier boot.
-    if (since != room.push_post_timestamp || since == room.prior_cursor) return;
+    if (!room.sent_mask || since != room.push_post_timestamp || since == room.prior_cursor) return;
   } else if (since) {
     // Rewind only to a retained post. A password login can also request all posts with zero.
     bool found = false;
@@ -69,11 +70,45 @@ void MyMesh::reconcileSync(ClientInfo* client, uint32_t since) {
     if (!found) return;
   }
   room.sync_since = since;
-  room.pending_ack = 0;
+  cancelPush(*client);
+}
+
+void MyMesh::cancelPush(ClientInfo& client) {
+  auto& room = client.extra.room;
+  if (room.pending_push) {
+    for (int i = 0; i < _mgr->getOutboundTotal(); ++i) {
+      if (_mgr->getOutboundByIdx(i) == room.pending_push) {
+        releasePacket(_mgr->removeOutboundByIdx(i));
+        break;
+      }
+    }
+  }
+  room.pending_push = nullptr;
+  room.awaiting_ack = false;
+  room.push_failures = room.sent_mask = room.direct_mask = 0;
+}
+
+void MyMesh::cancelClientPush(ClientInfo& client, void* context) {
+  static_cast<MyMesh*>(context)->cancelPush(client);
+}
+
+void MyMesh::resumePush(ClientInfo& client) {
+  auto& room = client.extra.room;
+  if (room.push_failures >= 3) {
+    // Leave room for three attempts without using the reserved value 255.
+    room.first_attempt = room.first_attempt >= 250 ? 4 : room.first_attempt + 3;
+    room.push_failures = 0;
+  }
 }
 
 void MyMesh::storePost(const mesh::Identity &author, const char *postData) {
   int idx = next_post_idx;
+  if (posts[idx].post_timestamp) {
+    for (int i = 0; i < acl.getNumClients(); ++i) {
+      auto* client = acl.getClientByIdx(i);
+      if (client->extra.room.push_post_timestamp == posts[idx].post_timestamp) cancelPush(*client);
+    }
+  }
 
   posts[idx].author = author; // add to cyclic queue
   StrHelper::strncpy(posts[idx].text, postData, sizeof(posts[idx].text));
@@ -92,20 +127,26 @@ void MyMesh::storePost(const mesh::Identity &author, const char *postData) {
   MESH_DEBUG_PRINTLN("room.post: timestamp=%u", posts[idx].post_timestamp);
   next_post_idx = (next_post_idx + 1) % MAX_UNSYNCED_POSTS;
 
-  next_push = futureMillis(PUSH_NOTIFY_DELAY_MILLIS);
+  if (!next_push && acl.getNumClients()) next_push = futureMillis(PUSH_NOTIFY_DELAY_MILLIS) | 1;
   _num_posted++; // stats
   MESH_DEBUG_PRINTLN("room.post: next_post_idx=%d num_posted=%d push scheduled", next_post_idx, _num_posted);
 }
 
 void MyMesh::pushPostToClient(ClientInfo *client, PostInfo &post) {
   MESH_DEBUG_PRINTLN("room.post: pushPostToClient text=%s", post.text);
+  auto& room = client->extra.room;
+  if (room.push_post_timestamp != post.post_timestamp) cancelPush(*client);
+  if (!room.sent_mask) {
+    getRNG()->random(&room.first_attempt, 1);
+    room.first_attempt &= 3;
+  }
   int len = 0;
   memcpy(&reply_data[len], &post.post_timestamp, 4);
   len += 4; // this is a PAST timestamp... but should be accepted by client
 
-  uint8_t attempt;
-  getRNG()->random(&attempt, 1); // need this for re-tries, so packet hash (and ACK) will be different
-  reply_data[len++] = (TXT_TYPE_SIGNED_PLAIN << 2) | (attempt & 3); // 'signed' plain text
+  const uint8_t attempt = room.first_attempt + room.push_failures;
+  room.pending_attempt = attempt & 3;
+  reply_data[len++] = (TXT_TYPE_SIGNED_PLAIN << 2) | room.pending_attempt;
 
   // encode prefix of post.author.pub_key
   memcpy(&reply_data[len], post.author.pub_key, 4);
@@ -116,25 +157,35 @@ void MyMesh::pushPostToClient(ClientInfo *client, PostInfo &post) {
   len += text_len;
 
   // calc expected ACK reply
-  mesh::Utils::sha256((uint8_t *)&client->extra.room.pending_ack, 4, reply_data, len, client->id.pub_key, PUB_KEY_SIZE);
+  mesh::Utils::sha256((uint8_t *)&room.pending_ack, 4, reply_data, len, client->id.pub_key, PUB_KEY_SIZE);
+
+  // The extended attempt changes the packet hash but is outside the signed post ACK.
+  if (room.sent_mask == 0x0F) {
+    reply_data[len++] = 0;
+    reply_data[len++] = attempt;
+  }
 
   auto reply = createDatagram(PAYLOAD_TYPE_TXT_MSG, client->id, client->shared_secret, reply_data, len);
   if (reply) {
-    client->extra.room.push_post_timestamp = post.post_timestamp;
-    client->extra.room.pending_ack_is_flood = client->out_path_len == OUT_PATH_UNKNOWN;
-    if (client->extra.room.pending_ack_is_flood) {
-      unsigned long delay_millis = 0;
-      sendFloodScoped(default_scope, reply, delay_millis, _prefs.path_hash_mode + 1);
-      client->extra.room.ack_timeout = futureMillis(PUSH_ACK_TIMEOUT_FLOOD);
+    room.push_post_timestamp = post.post_timestamp;
+    room.pending_push = reply;
+    const int queued = _mgr->getOutboundTotal();
+    // A relay may already have forwarded all four direct ACKs. Request a path return.
+    bool flood = client->out_path_len == OUT_PATH_UNKNOWN;
+    if (!flood && (client->out_path_len & mesh::Packet::MAX_PATH_HASH_COUNT) &&
+        room.direct_mask == 0x0F && room.push_failures == 2 && _prefs.flood_max) {
+      const auto* region = region_map.getDefaultRegion();
+      flood = region ? !default_scope.isNull() && !(region->flags & REGION_DENY_FLOOD)
+                     : default_scope.isNull() && _prefs.flood_max_unscoped &&
+                       !(region_map.getWildcard().flags & REGION_DENY_FLOOD);
+    }
+    if (flood) {
+      sendFloodScoped(default_scope, reply, 0, _prefs.path_hash_mode + 1);
     } else {
       sendDirect(reply, client->out_path, client->out_path_len);
-
-      uint8_t path_hash_count = client->out_path_len & 63;
-      client->extra.room.ack_timeout = futureMillis(PUSH_TIMEOUT_BASE + PUSH_ACK_TIMEOUT_FACTOR * (path_hash_count + 1));
     }
-    _num_post_pushes++; // stats
+    if (_mgr->getOutboundTotal() == queued) room.pending_push = nullptr;
   } else {
-    client->extra.room.pending_ack = 0;
     MESH_DEBUG_PRINTLN("Unable to push post to client");
   }
 }
@@ -151,13 +202,20 @@ uint8_t MyMesh::getUnsyncedCount(ClientInfo *client) {
 }
 
 bool MyMesh::processAck(ClientInfo& client, uint32_t ack) {
-  auto& room = client.extra.room;
-  if (!room.pending_ack || room.pending_ack != ack) return false;
-
-  room.pending_ack = 0;
-  room.push_failures = 0;
-  room.sync_since = room.push_post_timestamp;
+  if (!matchesPushAck(client, ack, true)) return false;
+  client.extra.room.sync_since = client.extra.room.push_post_timestamp;
+  cancelPush(client);
   return true;
+}
+
+bool MyMesh::matchesPushAck(const ClientInfo& client, uint32_t ack, bool authenticated) {
+  const auto& room = client.extra.room;
+  for (uint8_t i = 0; i < sizeof(room.sent_acks) / sizeof(room.sent_acks[0]); ++i) {
+    const uint8_t bit = 1U << i;
+    if ((room.sent_mask & bit) && (authenticated || (room.direct_mask & bit)) &&
+        room.sent_acks[i] == ack) return true;
+  }
+  return false;
 }
 
 mesh::Packet *MyMesh::createSelfAdvert() {
@@ -236,9 +294,31 @@ void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
   if (_logging) _logging = packet_log::record(_fs, getLogDateTime(), packet_log::Received, *pkt, len, *_radio, score);
 }
 void MyMesh::logTx(mesh::Packet *pkt, int len) {
+  for (int i = 0; i < acl.getNumClients(); ++i) {
+    auto& room = acl.getClientByIdx(i)->extra.room;
+    if (room.pending_push != pkt) continue;
+    room.pending_push = nullptr;
+    const uint8_t bit = 1U << room.pending_attempt;
+    room.sent_acks[room.pending_attempt] = room.pending_ack;
+    room.sent_mask |= bit;
+    const bool flood = pkt->isRouteFlood();
+    if (!flood) room.direct_mask |= bit;
+    room.ack_timeout = futureMillis(flood ? PUSH_ACK_TIMEOUT_FLOOD :
+        PUSH_TIMEOUT_BASE + PUSH_ACK_TIMEOUT_FACTOR * (pkt->getPathHashCount() + 1));
+    room.awaiting_ack = true;
+    ++_num_post_pushes;
+    break;
+  }
   if (_logging) _logging = packet_log::record(_fs, getLogDateTime(), packet_log::Sent, *pkt, len, *_radio);
 }
 void MyMesh::logTxFail(mesh::Packet *pkt, int len) {
+  for (int i = 0; i < acl.getNumClients(); ++i) {
+    auto& room = acl.getClientByIdx(i)->extra.room;
+    if (room.pending_push == pkt) {
+      room.pending_push = nullptr;
+      break;
+    }
+  }
   if (_logging) _logging = packet_log::record(_fs, getLogDateTime(), packet_log::Failed, *pkt, len, *_radio);
 }
 
@@ -339,10 +419,12 @@ void MyMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const m
       client->permissions |= perm;
       memcpy(client->shared_secret, secret, PUB_KEY_SIZE);
 
-      if (wasAdmin || client->isAdmin()) dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
+      if (!dirty_contacts_expiry && (wasAdmin || client->isAdmin())) {
+        dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
+      }
     }
-    client->extra.room.push_failures = 0;
     if (data[8] || sender_sync_since) reconcileSync(client, sender_sync_since);
+    resumePush(*client);
     client->last_activity = getRTCClock()->getCurrentTime();
 
     if (packet->isRouteFlood()) {
@@ -359,7 +441,10 @@ void MyMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const m
     getRNG()->random(&reply_data[8], 4);   // random blob to help packet-hash uniqueness
     reply_data[12] = FIRMWARE_VER_LEVEL;
 
-    next_push = futureMillis(PUSH_NOTIFY_DELAY_MILLIS); // delay next push, give RESPONSE packet time to arrive first
+    // Repeated logins cannot extend an outstanding grace period.
+    auto& ready = client->extra.room.login_ready;
+    if (!ready) ready = futureMillis(PUSH_NOTIFY_DELAY_MILLIS) | 1;
+    if (!next_push) next_push = ready;
 
     if (packet->isRouteFlood()) {
       // let this sender know path TO here, so they can use sendDirect(), and ALSO encode the response
@@ -433,7 +518,7 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
 
       uint32_t now = getRTCClock()->getCurrentTimeUnique();
       client->last_activity = now;
-      client->extra.room.push_failures = 0; // reset so push can resume (if prev failed)
+      resumePush(*client);
 
       uint32_t ack_hash; // calc truncated hash of the message timestamp + text + sender pub_key, to prove to
                          // sender that we got it
@@ -493,14 +578,14 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
           delay_millis = TXT_ACK_DELAY + REPLY_DELAY_MILLIS;
         } else {
           uint32_t d = TXT_ACK_DELAY;
-          if (getExtraAckTransmitCount() > 0) {
-            mesh::Packet *a1 = createMultiAck(ack_hash, 1);
-            if (a1) sendDirect(a1, client->out_path, client->out_path_len, d);
-            d += 300;
+          auto* ack = createAck(ack_hash);
+          if (ack && getExtraAckTransmitCount() > 0) {
+            if (auto* extra = createMultiAck(ack_hash, 1)) {
+              sendDirect(extra, client->out_path, client->out_path_len, d);
+              d += 300;
+            }
           }
-
-          mesh::Packet *a2 = createAck(ack_hash);
-          if (a2) sendDirect(a2, client->out_path, client->out_path_len, d);
+          if (ack) sendDirect(ack, client->out_path, client->out_path_len, d);
           delay_millis = d + REPLY_DELAY_MILLIS;
         }
       } else {
@@ -541,7 +626,7 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
 
       uint32_t now = getRTCClock()->getCurrentTime();
       client->last_activity = now; // <-- THIS will keep client connection alive
-      client->extra.room.push_failures = 0;   // reset so push can resume (if prev failed)
+      resumePush(*client);
 
       if (data[4] == REQ_TYPE_KEEP_ALIVE && packet->isRouteDirect()) { // request type
         uint32_t forceSince = 0;
@@ -613,13 +698,14 @@ bool MyMesh::onPeerPathRecv(mesh::Packet *packet, int sender_idx, const uint8_t 
 }
 
 void MyMesh::onAckRecv(mesh::Packet *packet, uint32_t ack_crc) {
+  ClientInfo* matched = nullptr;
   for (int i = 0; i < acl.getNumClients(); ++i) {
     auto client = acl.getClientByIdx(i);
-    if (!client->extra.room.pending_ack_is_flood && processAck(*client, ack_crc)) {
-      packet->markDoNotRetransmit();  // ACK was for this node, so don't retransmit.
-      return;
-    }
+    if (!matchesPushAck(*client, ack_crc, false)) continue;
+    if (matched) return;
+    matched = client;
   }
+  if (matched && processAck(*matched, ack_crc)) packet->markDoNotRetransmit();
 }
 
 MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondClock &ms, mesh::RNG &rng,
@@ -688,6 +774,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
   mesh::Mesh::begin();
 
   acl.load(_fs, self_id);
+  acl.setRemovalHandler(cancelClientPush, this);
   for (int i = 0; i < acl.getNumClients(); ++i) {
     auto* client = acl.getClientByIdx(i);
     reconcileSync(client, client->extra.room.sync_since);
@@ -796,11 +883,13 @@ bool MyMesh::sendSelfAdvertisement(int delay_millis, bool flood) {
 }
 
 void MyMesh::onTxPermissionChanged() {
+  next_push = 0;
   updateAdvertTimer();
   updateFloodAdvertTimer();
   for (int i = 0; i < acl.getNumClients(); ++i) {
     auto client = acl.getClientByIdx(i);
-    client->extra.room.pending_ack = 0;
+    cancelPush(*client);
+    client->extra.room.login_ready = 0;
     client->last_activity = 0;
   }
 }
@@ -873,8 +962,12 @@ void MyMesh::formatPacketStatsReply(char *reply) {
                                        getNumRecvFlood(), getNumRecvDirect());
 }
 
-void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply, bool usbConsole) {
+void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply, bool usbConsole, uint32_t session) {
   if (region_load_active) {
+    if (region_load_session != session) {
+      strcpy(reply, "Err - region import busy");
+      return;
+    }
     if (StrHelper::isBlank(command)) {
       region_load_active = false;
       if (!load_stack[0]) {
@@ -960,6 +1053,7 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     strcpy(reply, "ERR - repeat now deprecated");
   } else{
     _cli.handleCommand(sender_timestamp, command, reply, usbConsole);  // common CLI commands
+    if (region_load_active) region_load_session = session;
   }
 }
 
@@ -973,13 +1067,14 @@ void MyMesh::loop() {
   observer::poll(*this, _err_flags, region_map, _prefs);
 #endif
 
+  if (!acl.getNumClients()) next_push = 0;
   if (_radio->txAllowed() && millisHasNowPassed(next_push) && acl.getNumClients() > 0) {
     // check for ACK timeouts
     for (int i = 0; i < acl.getNumClients(); i++) {
       auto c = acl.getClientByIdx(i);
-      if (c->extra.room.pending_ack && millisHasNowPassed(c->extra.room.ack_timeout)) {
+      if (c->extra.room.awaiting_ack && millisHasNowPassed(c->extra.room.ack_timeout)) {
         c->extra.room.push_failures++;
-        c->extra.room.pending_ack = 0; // A retry replaces the previous expected ACK.
+        c->extra.room.awaiting_ack = false;
         MESH_DEBUG_PRINTLN("pending ACK timed out: push_failures: %d", (uint32_t)c->extra.room.push_failures);
       }
     }
@@ -987,7 +1082,9 @@ void MyMesh::loop() {
     if (next_client_idx >= acl.getNumClients()) next_client_idx = 0;
     auto client = acl.getClientByIdx(next_client_idx++);
     bool did_push = false;
-    if (client->extra.room.pending_ack == 0 && client->last_activity != 0 &&
+    auto& ready = client->extra.room.login_ready;
+    if (ready && millisHasNowPassed(ready)) ready = 0;
+    if (!ready && !client->extra.room.pending_push && !client->extra.room.awaiting_ack && client->last_activity != 0 &&
         client->extra.room.push_failures < 3) { // not already waiting for ACK, AND not evicted, AND retries not max
       MESH_DEBUG_PRINTLN("loop - checking for client %02X", (uint32_t)client->id.pub_key[0]);
       const uint64_t uptime = arduinoUptimeMillis();
@@ -1009,10 +1106,10 @@ void MyMesh::loop() {
     }
 
     if (did_push) {
-      next_push = futureMillis(SYNC_PUSH_INTERVAL);
+      next_push = futureMillis(SYNC_PUSH_INTERVAL) | 1;
     } else {
       // were no unsynced posts for curr client, so process next client much quicker! (in next loop())
-      next_push = futureMillis(SYNC_PUSH_INTERVAL / 8);
+      next_push = futureMillis(SYNC_PUSH_INTERVAL / 8) | 1;
     }
   }
 
