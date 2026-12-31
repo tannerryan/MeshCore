@@ -1,8 +1,9 @@
 # Set up a ThinkNode M7 repeater
 
-[Build `ThinkNode_M7_repeater`](../CONTRIBUTING.md#prepare-the-build-tools)
-and [verify the files](../RELEASE.md#check-the-files). Choose the image from
-`out/ThinkNode_M7_repeater/`.
+Download the `ThinkNode_M7_repeater` image from the
+[latest release](https://github.com/tannerryan/MeshCore/releases/latest)
+or [build it locally](../CONTRIBUTING.md#prepare-the-build-tools).
+[Verify the files](../RELEASE.md#check-the-files) before flashing.
 
 - For a clean install, use `-merged.bin` with **Erase device** on. Erasure
   removes identity, settings and credentials. [Back up the identity](installation.md#identity-backup)

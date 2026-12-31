@@ -18,8 +18,10 @@ before approving transmission over USB. A saved approval can take effect at
 startup. Erasing a device removes its identity. Check
 [updates and recovery](docs/installation.md) before flashing a used device.
 
-[Build the firmware locally](CONTRIBUTING.md#prepare-the-build-tools) and
-install it with **Custom Firmware** in
+We recommend downloading the prebuilt image for your board and role from the
+[latest release](https://github.com/tannerryan/MeshCore/releases/latest).
+You can also [build it locally](CONTRIBUTING.md#prepare-the-build-tools).
+Install the image with **Custom Firmware** in
 [MeshCore Flasher](https://flasher.meshcore.io/).
 
 - [Set up an M1 Bluetooth companion](docs/atlavox_m1.md).

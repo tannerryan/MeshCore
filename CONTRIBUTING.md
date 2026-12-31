@@ -38,8 +38,9 @@ The first build downloads dependencies. Files appear in `out/<target>/`.
 Pushes to `main` and pull requests build `RAK_4631_companion_radio_ble` and
 `ThinkNode_M7_repeater`. Version tag pushes and manual runs build all 21
 firmware targets. The native, sanitizer, Python and observer wire checks
-run for each workflow trigger. Draft releases require the tests, firmware
-builds and metadata verification to pass.
+run for each workflow trigger. Pushing a `vMAJOR.MINOR.PATCH` tag creates a
+draft release with all firmware images after tests, builds and full release
+verification pass. Review and publish the draft on GitHub.
 
 ## Run the tests
 

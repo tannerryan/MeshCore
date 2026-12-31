@@ -1,7 +1,11 @@
 # Install, update and recover
 
-Choose the [target for your board and role](#choose-a-target) and
-[build it locally](../CONTRIBUTING.md#prepare-the-build-tools).
+Choose the [target for your board and role](#choose-a-target). We recommend
+downloading its prebuilt image from **Assets** in the
+[latest release](https://github.com/tannerryan/MeshCore/releases/latest).
+You can also [build it locally](../CONTRIBUTING.md#prepare-the-build-tools).
+[Verify the files](../RELEASE.md#check-the-files) before flashing.
+
 Open [MeshCore Flasher](https://flasher.meshcore.io/) in Chrome or Edge. Use
 **Custom Firmware** to install and **Console** for text commands.
 Attach the LoRa antenna before power.

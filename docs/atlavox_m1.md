@@ -1,7 +1,9 @@
 # Set up an Atlavox M1 Bluetooth companion
 
-[Build `RAK_4631_companion_radio_ble`](../CONTRIBUTING.md)
-and [verify the files](../RELEASE.md#check-the-files). For a used device, check
+Download the `RAK_4631_companion_radio_ble` application ZIP from the
+[latest release](https://github.com/tannerryan/MeshCore/releases/latest)
+or [build it locally](../CONTRIBUTING.md#prepare-the-build-tools).
+[Verify the files](../RELEASE.md#check-the-files). For a used device, check
 the [update instructions](installation.md#m1-update) first. A saved LoRa
 transmission (TX) grant can resume at startup.
 
@@ -13,8 +15,8 @@ transmission (TX) grant can resume at startup.
    drive is missing, the board is not RAK4631 or S140 is not 6.1.1. See
    [M1 recovery](installation.md#m1-recovery).
 3. In [MeshCore Flasher](https://flasher.meshcore.io/), choose **Custom
-   Firmware**. Select the application ZIP in `out/RAK_4631_companion_radio_ble/`
-   without unzipping it. Leave **Erase Flash** off. Click **Flash!**, select
+   Firmware**. Select the application ZIP without unzipping it. Skip
+   `-notices.zip`. Leave **Erase Flash** off. Click **Flash!**, select
    the bootloader port and wait for **Flashing complete!** and restart.
 4. Click **Close**. Open **Console** on the application port. Stop on a
    storage error and back up flash. [M1 storage recovery](installation.md#m1-storage-recovery)

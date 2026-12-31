@@ -101,7 +101,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           FIRMWARE_VERSION: ${{ needs.matrix.outputs.version }}
         run: ./build.sh build-firmware "$TARGET"
-      - name: Upload build records and notices
+      - name: Upload build records and include firmware on tag pushes
         uses: actions/upload-artifact@v7.0.2
         with:
           name: firmware-${{ matrix.target }}
@@ -110,6 +110,7 @@ jobs:
             out/${{ matrix.target }}/*-notices.zip
             out/${{ matrix.target }}/*.cdx.json
             out/${{ matrix.target }}/*.sha256
+            ${{ github.event_name == 'push' && github.ref_type == 'tag' && format('out/{0}/*', matrix.target) || '' }}
           if-no-files-found: error
 
   release:
@@ -132,7 +133,7 @@ jobs:
           merge-multiple: true
           path: release-assets
       - name: Verify release assets
-        run: ./build.sh verify-release --metadata-only "$GITHUB_REF_NAME" release-assets
+        run: ./build.sh verify-release "$GITHUB_REF_NAME" release-assets
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
