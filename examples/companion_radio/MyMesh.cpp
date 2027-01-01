@@ -2558,7 +2558,14 @@ void MyMesh::checkCLIRescueCmd() {
     if (handleCommand(cli_command, 0, reply_buf, true)) {
       // command was handled, print reply output
       Serial.print("  "); Serial.print(reply_buf); Serial.println();
+#if defined(ARDUINO_ARCH_ESP32)
     } else if (strcmp(cli_command, "rebuild") == 0) {
+      Serial.println("  Rebuild erases LittleFS and NVS. Verify an external identity backup first.");
+      Serial.println("  Keep power on and enter 'rebuild confirm' to proceed.");
+    } else if (strcmp(cli_command, "rebuild confirm") == 0) {
+#else
+    } else if (strcmp(cli_command, "rebuild") == 0) {
+#endif
       const bool hasAdmin = !file_snapshot::missing(_store->getPrimaryFS(), identity_backup::AdminPath) ||
                             !file_snapshot::missing(_store->getPrimaryFS(), identity_backup::AdminBackup);
       if (!eraseStorage(true)) {

@@ -257,6 +257,7 @@ TEST_F(ObserverConfigTest, CustomUsernameCanOmitPassword) {
 TEST_F(ObserverConfigTest, StatusSwitchPreservesIntervalAndQueuedCaptures) {
   EXPECT_EQ(config.statusDisabled, 0);
   ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "analyzer-us"));
+  ASSERT_TRUE(observer::configure(config, "mqtt2.preset", "analyzer-eu"));
   ASSERT_TRUE(observer::configure(config, "mqtt.interval", "17"));
   const auto original = config;
   ASSERT_TRUE(observer::configure(config, "mqtt.status", "off"));
@@ -264,7 +265,12 @@ TEST_F(ObserverConfigTest, StatusSwitchPreservesIntervalAndQueuedCaptures) {
   ASSERT_TRUE(observer::save(config));
   ASSERT_TRUE(observer::load(config, NodeKey));
   EXPECT_EQ(config.statusDisabled, 1);
-  EXPECT_FALSE(observer::invalidatesCaptures(original, config, 0));
+  for (size_t slot : {0, 1}) {
+    EXPECT_FALSE(observer::invalidatesCaptures(original, config, slot));
+    EXPECT_TRUE(observer::disablesReports(original, config, slot));
+    EXPECT_FALSE(observer::disablesReports(config, config, slot));
+    EXPECT_FALSE(observer::disablesReports(config, original, slot));
+  }
   ASSERT_TRUE(observer::configure(config, "mqtt.status", "on"));
   EXPECT_EQ(config.statusDisabled, 0);
   EXPECT_EQ(config.options.statusMinutes, 17);

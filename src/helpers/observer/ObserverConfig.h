@@ -94,6 +94,8 @@ const char* effectiveRegion(const Config& config, size_t slot);
 bool configure(Config& config, const char* setting, const char* value);
 /// Return whether queued captures must be discarded for this slot.
 bool invalidatesCaptures(const Config& current, const Config& next, size_t slot);
+/// Stop the old outbox on status or neighbor opt-out while keeping permitted captures.
+bool disablesReports(const Config& current, const Config& next, size_t slot);
 /// Resolve node and slot neighbor switches against the selected preset.
 bool wantsNeighbors(const BrokerConfig& broker, uint8_t nodeMode, uint8_t slotMode);
 /** Expand supported markers into a bounded publish topic. Reject wildcards and overflow. */

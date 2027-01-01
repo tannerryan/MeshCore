@@ -93,7 +93,8 @@ struct Broker {
   SemaphoreHandle_t wake = nullptr;
   std::atomic<uint32_t> revision{0};
   std::atomic<uint32_t> captureRevision{0};
-  std::atomic<uint32_t> retiredCaptureRevision{0};
+  std::atomic<uint32_t> outboxRevision{0};
+  std::atomic<uint32_t> retiredOutboxRevision{0};
   std::atomic<Connection> connection{Idle};
   std::atomic<uint32_t> attempts{0};
   std::atomic<uint32_t> failures{0};
@@ -106,6 +107,7 @@ struct Broker {
 /// Consistent per-slot copy of shared and broker configuration.
 struct BrokerSettings {
   uint32_t captureRevision;
+  uint32_t outboxRevision;
   BrokerConfig config;
   BrokerOptions options;
   char owner[sizeof(Config::owner)];
@@ -164,6 +166,7 @@ bool repeatEnabled;
 void getBrokerSettings(size_t index, BrokerSettings& target) {
   portENTER_CRITICAL(&settingsLock);
   target.captureRevision = brokers[index].captureRevision.load();
+  target.outboxRevision = brokers[index].outboxRevision.load();
   target.config = runtime.brokers[index];
   target.options = runtime.options.slots[index];
   memset(target.config.region, 0, sizeof(target.config.region));
@@ -703,7 +706,7 @@ bool publishNeighbors(Broker& broker, esp_mqtt_client_handle_t client, const Bro
   auto* json = new (std::nothrow) char[Capacity];
   if (!json) return false;
   const int length = neighborsJson(snapshot, originFor(settings), deviceKey, wallClockMs(), now, json, Capacity);
-  const bool queued = settings.captureRevision == broker.captureRevision.load() &&
+  const bool queued = settings.outboxRevision == broker.outboxRevision.load() &&
                       publish(client, topic, json, length, 0, endpoint.retain);
   if (queued) replaceRetained = snapshot.count != 0;
   delete[] json;
@@ -736,11 +739,11 @@ void runBroker(void* arg) {
   for (;;) {
     const uint32_t now = millis();
     const uint32_t revision = broker.revision.load();
-    bool reconnect = settings.captureRevision != broker.retiredCaptureRevision.load();
+    bool reconnect = settings.outboxRevision != broker.retiredOutboxRevision.load();
     if (revision != configuration) {
       BrokerSettings updated;
       getBrokerSettings(index, updated);
-      reconnect = reconnect || updated.captureRevision != settings.captureRevision ||
+      reconnect = reconnect || updated.outboxRevision != settings.outboxRevision ||
                   memcmp(&updated.config, &settings.config, offsetof(BrokerConfig, filter)) ||
                   updated.statusDisabled != settings.statusDisabled ||  // Will is set at CONNECT.
                   strcmp(updated.options.topic, settings.options.topic) ||
@@ -787,7 +790,7 @@ void runBroker(void* arg) {
       }
     }
     // Old ESP-MQTT outbox data is gone only after the worker destroys the client.
-    if (!client) broker.retiredCaptureRevision.store(settings.captureRevision);
+    if (!client) broker.retiredOutboxRevision.store(settings.outboxRevision);
     if (establish && (state != Connecting || !client)) {
       handshake.clear();
       establish = false;
@@ -866,7 +869,7 @@ void runBroker(void* arg) {
       }
 
       // Leave allowed captures queued for the replacement client.
-      if (settings.captureRevision != broker.captureRevision.load()) continue;
+      if (settings.outboxRevision != broker.outboxRevision.load()) continue;
       Capture event;
       portENTER_CRITICAL(&captureQueueLock);
       const bool captured = xQueueReceive(broker.queue, &event, 0) == pdTRUE;
@@ -1105,7 +1108,7 @@ static void printBroker(size_t index) {
 /// Keep changes pending until affected workers retire their old outboxes.
 static bool capturePolicyPending() {
   for (const auto& broker : brokers) {
-    if (broker.task && broker.retiredCaptureRevision.load() != broker.captureRevision.load()) return true;
+    if (broker.task && broker.retiredOutboxRevision.load() != broker.outboxRevision.load()) return true;
   }
   return false;
 }
@@ -1171,7 +1174,7 @@ bool handleCommand(const char* command) {
     if (!settings) Serial.println("No pending observer settings");
     else if (!save(*settings)) Serial.println("Save failed. Check the selected brokers and regional settings.");
     else {
-      bool changed[BrokerCount], retire[BrokerCount];
+      bool changed[BrokerCount], discard[BrokerCount], retire[BrokerCount];
       const bool commonChanged = settings->options.neighbors != runtime.options.neighbors ||
                                  settings->options.neighborHours != runtime.options.neighborHours ||
                                  settings->statusDisabled != runtime.statusDisabled ||
@@ -1180,15 +1183,13 @@ bool handleCommand(const char* command) {
                                strcmp(settings->wifiPassword, runtime.wifiPassword) || strcmp(settings->ntp, runtime.ntp);
       for (size_t i = 0; i < BrokerCount; ++i) {
         // Capture and configuration run on the mesh task. A worker may be draining in parallel.
-        const bool discard = invalidatesCaptures(runtime, *settings, i);
+        discard[i] = invalidatesCaptures(runtime, *settings, i);
         // An enqueue already in progress can finish after this save. Acknowledge
         // opt-out only after the worker has destroyed that slot's old outbox.
-        retire[i] = discard ||
-            (wantsNeighbors(runtime.brokers[i], runtime.options.neighbors, runtime.options.slots[i].neighbors) &&
-             !wantsNeighbors(settings->brokers[i], settings->options.neighbors, settings->options.slots[i].neighbors));
-        changed[i] = discard || commonChanged ||
+        retire[i] = discard[i] || disablesReports(runtime, *settings, i);
+        changed[i] = retire[i] || commonChanged ||
                      settings->options.slots[i].neighbors != runtime.options.slots[i].neighbors;
-        if (discard && brokers[i].queue) {
+        if (discard[i] && brokers[i].queue) {
           Capture pending;
           while (xQueueReceive(brokers[i].queue, &pending, 0) == pdTRUE) ++brokers[i].dropped;
         }
@@ -1196,7 +1197,8 @@ bool handleCommand(const char* command) {
       portENTER_CRITICAL(&settingsLock);
       runtime = *settings;
       for (size_t i = 0; i < BrokerCount; ++i) {
-        if (retire[i]) ++brokers[i].captureRevision;
+        if (discard[i]) ++brokers[i].captureRevision;
+        if (retire[i]) ++brokers[i].outboxRevision;
         if (changed[i]) ++brokers[i].revision;
       }
       if (linkChanged) ++linkRevision;

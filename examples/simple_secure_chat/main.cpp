@@ -481,7 +481,8 @@ public:
         uint32_t est_timeout;
 
         uint32_t expected_ack_crc;
-        int result = sendMessage(*curr_recipient, getRTCClock()->getCurrentTime(), 0, text, expected_ack_crc, est_timeout);
+        const auto timestamp = terminal_chat::newMessageTime(*getRTCClock(), curr_recipient->type == ADV_TYPE_ROOM);
+        int result = sendMessage(*curr_recipient, timestamp, 0, text, expected_ack_crc, est_timeout);
         if (result == MSG_SEND_FAILED) {
           Serial.println("   ERROR: unable to send.");
         } else {

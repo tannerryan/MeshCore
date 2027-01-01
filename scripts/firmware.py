@@ -109,7 +109,7 @@ def captured(*command, cwd=None):
 
 def project_config():
     config = ProjectConfig()
-    paths = {name: config.get("platformio", name) for name in ("core_dir", "build_dir", "libdeps_dir")}
+    paths = {name: config.get("platformio", name) for name in ("core_dir", "build_dir")}
     targets = {name: config.get(f"env:{name}", "board") for name in config.envs()
                if name not in ("native", "native_kiss_modem")}
     expected = {BOARDS[board] + role: board for board, roles in BOARD_ROLES.items() for role in roles}
@@ -294,27 +294,25 @@ def embedded_components(archive, framework, board):
                "licenses": [{"license": {"name": license_name}}], "properties": properties}
 
 
-def library_inputs(log, installed, framework):
-    # PlatformIO can leave unrelated test packages in a production libdeps directory.
-    names = {line[4:].partition(" @ ")[0] for line in log.splitlines() if line.startswith("|-- ")}
-    if not names:
-        raise ValueError("Missing PlatformIO dependency graph")
-    names.difference_update(("ed25519", "nrf52"))  # Vendored sources are selected by board.
-    result = []
-    for directory in (installed, framework / "libraries"):
-        for path in sorted(directory.iterdir()):
-            if not path.is_dir():
-                continue
-            name = manifest(path).get("name", path.name)
-            if name in names:
-                result.append(path)
-                names.remove(name)
-    if names:
-        raise ValueError(f"Missing dependency metadata for {sorted(names)}")
-    return result
+def library_inputs(report):
+    # The normal build log lists only top-level dependencies.
+    paths = json.loads(report.read_text(encoding="utf-8"))
+    if not paths:
+        raise ValueError("Missing PlatformIO dependencies")
+    vendored = {Path("lib/ed25519").resolve(), Path("lib/nrf52").resolve()}
+    libraries = {}
+    for path in map(Path, paths):
+        if path in vendored:
+            continue  # Vendored sources are selected by board.
+        name = manifest(path).get("name")
+        if not name:
+            raise ValueError(f"Missing dependency metadata for {path}")
+        if libraries.setdefault(name, path) != path:
+            raise ValueError(f"Ambiguous dependency {name}")
+    return libraries
 
 
-def write_inventory(directory, stem, board, paths, log, version, target, git_sha):
+def write_inventory(directory, stem, board, paths, log, libraries, version, target, git_sha):
     core = Path(paths["core_dir"])
     platform = "nordicnrf52" if board == "rak4631" else "espressif32"
     sources = [(core / "platforms" / platform, "platform", None)]
@@ -324,12 +322,13 @@ def write_inventory(directory, stem, board, paths, log, version, target, git_sha
         root = installed_package(core, name, version_label)
         sources.append((root, "framework" if name.startswith("framework-") else
                         "application", version_label))
-    libs = Path(paths["libdeps_dir"]) / target
     framework = next(path for path, _, _ in sources if path.name.startswith("framework-arduino"))
-    sources.extend((p, "library", None) for p in library_inputs(log, libs, framework))
+    sources.extend((libraries[name], "library", None) for name in sorted(libraries))
     sources.append((Path("lib/ed25519"), "library", None))
     if board == "rak4631":
         sources.append((Path("lib/nrf52"), "library", None))
+        if "Adafruit TinyUSB Library" not in libraries:
+            sources.append((framework / "libraries/Adafruit_TinyUSB_Arduino", "library", None))
     build_path = Path(paths["build_dir"]) / target
     linked, bsec = linked_libraries(core, versions, board, build_path / "firmware.elf")
     components = []
@@ -366,11 +365,6 @@ def write_inventory(directory, stem, board, paths, log, version, target, git_sha
                  "externalReferences": [{"type": "vcs",
                                          "url": "https://github.com/microsoft/uf2/tree/154992f860ab052304fe7758bcad644d7e7c9cd6"}]},
             ))
-            tinyusb = component(framework / "libraries/Adafruit_TinyUSB_Arduino", "library")
-            tinyusb["licenses"] = [{"license": {"id": "MIT"}}]
-            tinyusb.setdefault("properties", []).append(
-                {"name": "meshcore:packaged-in", "value": framework.name})
-            components.append(tinyusb)
             for name in ("Newlib", "Libgloss"):
                 components.append({
                     "type": "library", "name": name, "version": "4.4.0",
@@ -397,6 +391,8 @@ def write_inventory(directory, stem, board, paths, log, version, target, git_sha
                                 "Adafruit_VL53L0X", "RAK13800-W5100S", "Arduino_LPS22HB", "nrf52",
                                 "CayenneLPP"):
                 add_header_notices(archive, path, f"{kind}/{part['name']}")
+            if part["name"] == "Adafruit TinyUSB Library":
+                part["licenses"] = [{"license": {"id": "MIT"}}]
             if part["name"] == "Arduino_LPS22HB":
                 part["licenses"] = [{"license": {"id": "LGPL-2.1-or-later"}}]
             if part["name"] == "MicroNMEA":
@@ -509,7 +505,7 @@ def write_inventory(directory, stem, board, paths, log, version, target, git_sha
         "components": components,
     }
     write_json(directory / f"{stem}.cdx.json", result)
-    validate_inventory(directory, stem, target, version, git_sha)
+    validate_inventory(directory, stem, target, version, git_sha, libraries)
     return bsec
 
 
@@ -699,7 +695,10 @@ def build(paths, board, target):
     out.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f".{target}-", dir="out") as temp:
         stage = Path(temp)
-        log = pio_build(target, environment, stage / "release-build.log")
+        report = stage / "libraries.json"
+        log = pio_build(target, {**environment, "MESHCORE_LIBRARY_REPORT": str(report.resolve())},
+                        stage / "release-build.log")
+        libraries = library_inputs(report)
         resources = size_report(log)
         converter = "create_uf2" if board == "rak4631" else "mergebin"
         subprocess.run(["pio", "run", "-e", target, "-t", converter], env=environment, check=True)
@@ -714,13 +713,13 @@ def build(paths, board, target):
             shutil.copyfile(app, stage / f"{stem}.bin")
             shutil.copyfile(merged, stage / f"{stem}-merged.bin")
         check_identifier(application, firmware_version)
-        bsec = write_inventory(stage, stem, board, paths, log, version, target, commit)
+        bsec = write_inventory(stage, stem, board, paths, log, libraries, version, target, commit)
         write_json(stage / f"{stem}-build.json", {
             "commit": commit, "version": version, "firmware_version": firmware_version,
             "target": target, "board": board,
             "source_dirty": source_dirty,
             "source_date_epoch": epoch, "platformio": captured("pio", "--version"),
-            "size": resources, "packages": installed_packages(log),
+            "size": resources, "packages": installed_packages(log), "libraries": sorted(libraries),
             "bosch_bsec_linked": bsec,
         })
         generated = sorted(stage.glob(f"{stem}*"))
@@ -732,7 +731,7 @@ def build(paths, board, target):
     print(f"Artifacts written to {out}")
 
 
-def validate_inventory(directory, stem, target, version, commit):
+def validate_inventory(directory, stem, target, version, commit, libraries=()):
     inventory = json.loads((directory / f"{stem}.cdx.json").read_text(encoding="utf-8"))
     product = inventory["metadata"]["component"]
     if (inventory.get("bomFormat") != "CycloneDX" or inventory.get("specVersion") != "1.6" or
@@ -744,6 +743,11 @@ def validate_inventory(directory, stem, target, version, commit):
         names = archive.namelist()
         required = {"MeshCore/LICENSE", f"MeshCore/{MESHCORE_MIT}"}
         parts = {part["name"]: part for part in inventory["components"]}
+        if len(parts) != len(inventory["components"]):
+            raise ValueError(f"Duplicate inventory component for {target}")
+        missing = set(libraries) - parts.keys()
+        if missing:
+            raise ValueError(f"Resolved libraries missing from {target} inventory: {sorted(missing)}")
         board = "rak4631" if target.startswith(BOARDS["rak4631"]) else "thinknode_m7"
         if board == "rak4631":
             required.update(("framework/framework-arduinoadafruitnrf52/LICENSE",
@@ -870,7 +874,9 @@ def verify_release(targets, tag, directory, metadata_only=False):
                 metadata["commit"], metadata["version"], metadata["target"], metadata["board"]) != (
                 sha, version, target, board):
             raise ValueError(f"Build metadata does not match the release for {target}")
-        validate_inventory(directory, stem, target, metadata["version"], sha)
+        if not metadata.get("libraries"):
+            raise ValueError(f"Missing dependency metadata for {target}")
+        validate_inventory(directory, stem, target, metadata["version"], sha, metadata["libraries"])
         if not metadata_only:
             flash_limit = metadata["size"]["flash"]["limit_bytes"]
             if board == "rak4631":

@@ -406,6 +406,8 @@ void MyMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const m
       client = acl.putClient(sender, 0);  // add to known clients (if not already known)
       if (client == NULL) return;
 
+      // Only an explicit permission change may demote a saved administrator.
+      if (client->isAdmin() && perm != PERM_ACL_ADMIN) return;
       if (sender_timestamp <= client->last_timestamp) {
         MESH_DEBUG_PRINTLN("possible replay attack!");
         return;
@@ -414,12 +416,11 @@ void MyMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const m
       MESH_DEBUG_PRINTLN("Login success!");
       client->last_timestamp = sender_timestamp;
       client->extra.room.lastWasPost = false;
-      const bool wasAdmin = client->isAdmin();
-      client->permissions &= ~0x03;
+      client->permissions &= ~PERM_ACL_ROLE_MASK;
       client->permissions |= perm;
       memcpy(client->shared_secret, secret, PUB_KEY_SIZE);
 
-      if (!dirty_contacts_expiry && (wasAdmin || client->isAdmin())) {
+      if (!dirty_contacts_expiry && client->isAdmin()) {
         dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY) | 1;
       }
     }
@@ -737,7 +738,7 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   _prefs.tx_power_dbm = LORA_TX_POWER;
   _prefs.disable_fwd = 1;
   _prefs.advert_interval = 0;
-  _prefs.flood_advert_interval = 0;
+  _prefs.flood_advert_interval = 23;
   _prefs.flood_max = 64;
   _prefs.flood_max_unscoped = 64;
   _prefs.flood_max_advert = 8;

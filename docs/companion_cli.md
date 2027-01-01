@@ -59,6 +59,10 @@ disconnects. The radio discards frames from other transports in the meantime.
 If `CLI Rescue` appears after a long button press during the first eight
 seconds of startup, restart to resume companion service.
 
+On the M7, verify your [identity backup](installation.md#identity-backup)
+before using `rebuild confirm`. Keep power on while the device erases
+storage and restores the identity.
+
 ## Client commands
 
 Bluetooth scans show up to 29 bytes of the name, including any prefix.

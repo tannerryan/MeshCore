@@ -2,8 +2,10 @@ import binascii
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
@@ -38,21 +40,32 @@ class FirmwareArtifactsTest(unittest.TestCase):
         path.write_bytes(block)
         return block
 
-    def test_inventory_uses_resolved_graph_and_includes_framework_libraries(self):
-        """Include framework dependencies and skip unused installed libraries."""
-        installed = self.scratch / "libdeps"
-        framework = self.scratch / "sdk"
-        sensor = installed / "Sensor"
-        wire = framework / "libraries" / "bus"
-        for path in (sensor, wire, installed / "Unused"):
+    def test_inventory_uses_resolved_libraries(self):
+        """Keep transitive framework libraries and exclude unrelated installations."""
+        report = self.scratch / "libraries.json"
+        sensor = self.scratch / "Sensor"
+        wire = self.scratch / "sdk" / "libraries" / "bus"
+        unused = self.scratch / "Unused"
+        for path in (sensor, wire, unused):
             path.mkdir(parents=True)
+        (sensor / "library.properties").write_text("name=Sensor\ndepends=Wire\n")
         (wire / "library.properties").write_text("name=Wire\n")
-        log = "Dependency Graph\n|-- Sensor @ 1.2.3\n|-- Wire\n"
-        self.assertEqual(firmware.library_inputs(log, installed, framework), [sensor, wire])
-        with self.assertRaises(ValueError):
-            firmware.library_inputs(log + "|-- Missing @ 1.0", installed, framework)
-        with self.assertRaises(ValueError):
-            firmware.library_inputs("", installed, framework)
+        builders = [SimpleNamespace(path=str(path), is_dependent=path != unused)
+                    for path in (sensor, wire, wire, unused)]
+        env = SimpleNamespace(GetLibBuilders=lambda: builders)
+        with patch.dict(firmware.os.environ, {"MESHCORE_LIBRARY_REPORT": str(report)}):
+            runpy.run_path(str(Path(__file__).with_name("resolved_libraries.py")),
+                           init_globals={"env": env, "Import": lambda name: None})
+        self.assertEqual(json.loads(report.read_text()), sorted([str(sensor), str(wire)]))
+        self.assertEqual(firmware.library_inputs(report), {"Sensor": sensor, "Wire": wire})
+        for paths in ([], [str(unused)]):
+            firmware.write_json(report, paths)
+            with self.assertRaises(ValueError):
+                firmware.library_inputs(report)
+        (unused / "library.properties").write_text("name=Wire\n")
+        firmware.write_json(report, [str(wire), str(unused)])
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            firmware.library_inputs(report)
 
     def test_size_report_requires_both_metrics_and_enforces_limits(self):
         """Require both memory figures and accept an image exactly at the flash limit."""
@@ -319,6 +332,10 @@ class FirmwareArtifactsTest(unittest.TestCase):
                                         {**inventory, "components": remaining})
                     with self.assertRaisesRegex(ValueError, "inventory|component"):
                         firmware.validate_inventory(*args)
+            parts = inventory["components"]
+            firmware.write_json(self.scratch / "fw.cdx.json", {**inventory, "components": parts + parts[:1]})
+            with self.assertRaisesRegex(ValueError, "Duplicate inventory component"):
+                firmware.validate_inventory(*args)
             firmware.write_json(self.scratch / "fw.cdx.json", inventory)
 
     def test_only_ble_companion_requires_linked_nimble_inventory(self):
@@ -399,6 +416,7 @@ class FirmwareArtifactsTest(unittest.TestCase):
         files[1].write_bytes(block)
         firmware.write_json(self.scratch / f"{stem}-build.json", {
             "commit": sha, "version": f"{tag}-{sha[:8]}", "target": target,
+            "libraries": ["Adafruit TinyUSB Library"],
             "firmware_version": identifier,
             "board": "rak4631", "source_dirty": False, "size": {"flash": {"limit_bytes": 256}},
         })
@@ -410,6 +428,10 @@ class FirmwareArtifactsTest(unittest.TestCase):
         with patch.object(firmware, "captured", return_value=sha):
             firmware.verify_release({target: "rak4631"}, tag, self.scratch)
             metadata = files[3].read_text()
+            files[3].write_text(metadata.replace("Adafruit TinyUSB Library", "Missing child"))
+            update_checksums()
+            with self.assertRaisesRegex(ValueError, "Missing child"):
+                firmware.verify_release({target: "rak4631"}, tag, self.scratch, metadata_only=True)
             files[3].write_text(metadata.replace(identifier, "v1.2.3+tr.00000000"))
             update_checksums()
             with self.assertRaisesRegex(ValueError, "metadata"):

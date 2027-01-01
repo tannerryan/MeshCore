@@ -27,8 +27,8 @@ def generate(source, peer_source, scratch, stock):
     """Extract production role methods whose other dependencies need Arduino."""
     room = (source / "examples/simple_room_server/MyMesh.cpp").read_text()
     header = (source / "examples/simple_room_server/MyMesh.h").read_text()
+    cli = (source / "src/helpers/CommonCLI.cpp").read_text()
     client = (peer_source / "src/helpers/BaseChatMesh.cpp").read_text()
-    acl = (source / "src/helpers/ClientACL.cpp").read_text()
     definitions = between(room, "#define REPLY_DELAY_MILLIS", "/// Binary status")
     definitions += between(header, "#ifndef MAX_UNSYNCED_POSTS", "/// Room server")
     methods = [
@@ -38,7 +38,7 @@ def generate(source, peer_source, scratch, stock):
         "\n".join(line for line in between(
             room, "void MyMesh::logTx", "int MyMesh::calcRxDelay"
         ).splitlines() if not line.strip().startswith("if (_logging) _logging = packet_log::record(")),
-        between(acl, "ClientInfo* ClientACL::getClient", "bool ClientACL::applyPermissions"),
+        method(room, "bool MyMesh::saveFilter"),
         method(client, "void BaseChatMesh::sendAckTo"),
         method(client, "int BaseChatMesh::sendLogin"),
         method(client, "mesh::Packet* BaseChatMesh::composeMsgPacket"),
@@ -64,6 +64,7 @@ def generate(source, peer_source, scratch, stock):
     implementation = {
         "definitions.inc": definitions,
         "roles.inc": "\n\n".join(methods),
+        "read_only.inc": between(cli, '  if (memcmp(config, "allow.read.only "', "  } else if") + "  }",
         "push_loop.inc": between(
             room,
             "  if (!acl.getNumClients()) next_push",
@@ -127,7 +128,7 @@ def main():
             "-Wno-deprecated-declarations", "-Wno-reorder-ctor", "-Wno-sign-compare", "-fsanitize=address,undefined",
             "-fno-omit-frame-pointer", "-fno-sanitize-recover=undefined",
             f"-I{scratch}", f"-I{source / 'src'}", f"-I{source / 'examples/simple_room_server'}",
-            f"-I{source / 'test/mocks'}",
+            f"-I{source / 'examples/simple_secure_chat'}", f"-I{source / 'test/mocks'}",
         ]
         if prefix := os.environ.get("OPENSSL_PREFIX"):
             command += [f"-I{prefix}/include", f"-L{prefix}/lib"]

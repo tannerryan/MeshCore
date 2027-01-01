@@ -101,7 +101,7 @@ class ThinkNodeM7Ethernet {
     if (!netif) return false;
     glue = esp_eth_new_netif_glue(driver);
     if (!glue || esp_netif_attach(netif, glue) != ESP_OK) return false;
-#if defined(ETHERNET_USE_CH390) && defined(ETHERNET_STATIC_IP) && defined(ETHERNET_STATIC_GATEWAY) && defined(ETHERNET_STATIC_SUBNET)
+#if defined(ETHERNET_STATIC_IP) && defined(ETHERNET_STATIC_GATEWAY) && defined(ETHERNET_STATIC_SUBNET)
     const esp_err_t dhcp = esp_netif_dhcpc_stop(netif);
     if (dhcp != ESP_OK && dhcp != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) return false;
     esp_netif_ip_info_t address{};
@@ -109,6 +109,14 @@ class ThinkNodeM7Ethernet {
     address.gw.addr = IPAddress(ETHERNET_STATIC_GATEWAY);
     address.netmask.addr = IPAddress(ETHERNET_STATIC_SUBNET);
     if (esp_netif_set_ip_info(netif, &address) != ESP_OK) return false;
+#ifdef ETHERNET_STATIC_DNS
+    esp_netif_dns_info_t dns{};
+    dns.ip.type = ESP_IPADDR_TYPE_V4;
+    dns.ip.u_addr.ip4.addr = IPAddress(ETHERNET_STATIC_DNS);
+    if (esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns) != ESP_OK) return false;
+#elif defined(WITH_MQTT_OBSERVER)
+#error "Static Ethernet for MQTT requires ETHERNET_STATIC_DNS"
+#endif
 #endif
     startAttempted = true;
     if (esp_eth_start(driver) != ESP_OK) return false;

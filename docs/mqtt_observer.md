@@ -185,8 +185,8 @@ RX, TX and payload filters apply to packet and raw reports. Status and
 passive neighbors have separate controls. A change to the destination,
 credentials, origin, owner, email or packet selection discards affected
 queued captures and retires the affected broker's old outbox. Turning off
-neighbor reports alone keeps permitted captures queued. Each affected
-slot reconnects and loses all unsent reports in its outbox.
+status or neighbor reports alone keeps permitted captures queued. Each
+affected slot reconnects and loses all unsent reports in its outbox.
 Wait for `Capture policy applying` to clear in `get mqtt.status`.
 
 Network time tries the primary for 30 seconds before trying `time.google.com`
@@ -239,7 +239,7 @@ to request a snapshot. This sends no discovery packet over LoRa.
 
 Wi-Fi starts off with no saved credentials. Ethernet takes priority.
 With a broker configured, Wi-Fi can take over if Ethernet has no address
-after about 15 seconds. Both use DHCP. If Ethernet acquires an address,
+after about 15 seconds. Both default to DHCP. If Ethernet gets an address,
 Wi-Fi stops. Ethernet startup retries every 30 seconds. Wi-Fi retries
 every minute. Changing the SSID clears the old password.
 

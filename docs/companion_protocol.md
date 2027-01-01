@@ -92,6 +92,7 @@ Serialize ambiguous requests. Restart the session after disconnect.
 | `0x0D`, `0x0F` | Contact public key (32) | OK. The radio resets the path or removes the contact, respectively. |
 | `0x0E` | Signed latitude and longitude in millionths of a degree (4 each). An optional four-byte altitude field is ignored. | OK |
 | `0x11` | Empty for self, or a contact public key (32) | `0x0B` and up to 175 advert bytes, or error 2 if unavailable or too large |
+| `0x12` | Advert bytes from `0x11`, without the `0x0B` reply code | OK when queued for processing |
 | `0x14` | None | `0x0C`, battery in mV (2), used and total KiB (4 each) for the M1 contacts volume or M7 shared storage |
 | `0x15` | Unsigned RX delay base (4) and airtime factor (4) in thousandths. Encoded ranges are 0 to 20000 and 0 to 999000, initially 0 and 1000. | OK |
 | `0x1F` | Channel index (1) | `0x12`, index (1), name (32), secret (16) |
@@ -158,6 +159,10 @@ response. Sending another request replaces the pending one.
 
 M1 caches adverts up to 166 bytes. M7 can cache larger adverts, but `0x11`
 returns error 2 if the advert exceeds 175 bytes.
+
+After `0x12` returns OK, auto-add rules or a full contact list can still
+prevent insertion. To confirm a new contact, request `0x04` without a cursor
+and check the returned records for its full public key.
 
 Private key export (`0x17`) and import (`0x18` with 64 key bytes) return
 `0x0F` (disabled). Use [identity commands over USB](installation.md#identity-backup).

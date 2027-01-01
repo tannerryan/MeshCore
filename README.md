@@ -4,14 +4,33 @@ This is an independent fork of
 [MeshCore](https://github.com/meshcore-dev/MeshCore) for the Atlavox M1
 (RAK4631, SX1262) and Elecrow ThinkNode M7 (ESP32-S3, LR1110).
 
+## What's different from stock MeshCore?
+
+- **Reliability.** Remote repeaters can recover from some radio faults
+  without a trip to the site.
+- **Performance.** Short messages can go out sooner when airtime is limited.
+- **Efficiency.** M1 companions can save power by sleeping more often
+  and cutting short periodic GPS searches when there's no signal.
+- **Messaging.** Companions can catch up on missed room posts after
+  reconnecting. A full inbox won't make a dropped direct message look
+  delivered.
+- **Recovery.** Safer saves help protect contacts, channels and settings
+  during power cuts. A [backup](docs/installation.md#identity-backup) lets a
+  replacement companion or repeater keep the same MeshCore ID.
+- **Security and privacy.** Fresh installs wait for USB approval before
+  transmitting on the mesh. Repeaters, room servers and sensors leave
+  location out of public announcements by default.
+- **Monitoring.** An [M7 repeater or room server](docs/mqtt_observer.md)
+  can report mesh activity without a second radio. A dedicated observer
+  listens without adding traffic to the mesh.
+- **Modern defaults.** New installs use 2-byte paths. Repeaters send
+  local adverts every four hours.
+
 ## Getting started
 
 Both boards support companions, repeaters, room servers and USB KISS modems.
 The M1 also supports sensors, terminal chat, Ethernet consoles and RS-232
-bridges. M7 repeaters and room servers support [MQTT reporting][mqtt].
-The M7 observer reports received traffic and stays receive-only.
-
-[mqtt]: docs/mqtt_observer.md
+bridges.
 
 Attach antennas before power. Check the [radio settings](docs/radio_presets.md)
 before approving transmission over USB. A saved approval can take effect at

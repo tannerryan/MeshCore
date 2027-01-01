@@ -2,6 +2,7 @@
 #include <Mesh.h>
 #include <RoomPost.h>
 #include <SHA256.h>
+#include <TerminalFlood.h>
 #include <algorithm>
 #include <cstdlib>
 #include <deque>
@@ -17,7 +18,10 @@
 #define FILESYSTEM fs::FS
 #include "definitions.inc"
 
-#include <helpers/ClientACL.h>
+namespace file_snapshot {
+[[noreturn]] void storageError() { std::abort(); }
+}
+#include <helpers/ClientACL.cpp>
 
 using mesh::Packet;
 using Frame = std::vector<uint8_t>;
@@ -196,6 +200,7 @@ struct Node : mesh::Mesh {
 struct MyMesh : Node {
   using Node::Node;
   ClientACL acl;
+  static bool saveFilter(ClientInfo *);
   PostInfo posts[MAX_UNSYNCED_POSTS]{};
   uint8_t reply_data[MAX_PACKET_PAYLOAD]{};
   int matching_peer_indexes[MAX_CLIENTS]{};
@@ -517,13 +522,14 @@ struct Fixture {
     StrHelper::strncpy(post.text, text.c_str(), sizeof(post.text));
   }
 
-  void login() {
+  uint32_t login(const char *password = "guest") {
     uint32_t timeout;
-    require(client.sendLogin(client.contact, "guest", timeout) != MSG_SEND_FAILED, "queue manual login");
+    require(client.sendLogin(client.contact, password, timeout) != MSG_SEND_FAILED, "queue manual login");
 #ifndef STOCK_PEER
     client.room_retry_armed = false;
     client.room_retry_peer = client.contact.id;
 #endif
+    return timeout;
   }
 
   /// Read the token from a direct ACK or a zero-hop authenticated path return.
@@ -723,6 +729,94 @@ static void restrictedRetries() {
   std::cout << "PASS scoped and unscoped retry restrictions\n";
 }
 
+static void readOnlyPolicy() {
+  Fixture f;
+  auto *_prefs = &f.room._prefs;
+  for (bool enable : { true, false }) {
+    const char *config = enable ? "allow.read.only on" : "allow.read.only off";
+    for (bool success : { false, true }) {
+      char reply[64]{};
+      auto savePrefs = [&](char *, const char *) {
+        require(_prefs->allow_read_only == enable, "save requested read-only policy");
+        return success;
+      };
+#include "read_only.inc"
+      require(_prefs->allow_read_only == (success ? enable : !enable), "apply only saved read-only policy");
+    }
+  }
+}
+
+static void temporarySessions() {
+  for (bool reader : { false, true }) {
+    Fixture f;
+    auto &room = f.room;
+    auto &client = f.client;
+    const auto *key = client.self_id.pub_key;
+    require(room.acl.applyPermissions(room.self_id, key, PUB_KEY_SIZE, 0), "start without a grant");
+    room._prefs.allow_read_only = reader;
+    f.login(reader ? "" : "guest");
+    f.waitFor([&] { return client.loginReplies == 1; });
+    room._prefs.allow_read_only = false;
+    room._prefs.guest_password = "changed";
+    f.login("");
+    f.waitFor([&] { return client.loginReplies == 2; });
+    auto *session = room.acl.getClient(key, PUB_KEY_SIZE);
+    require(session && session->permissions == (reader ? PERM_ACL_GUEST : PERM_ACL_READ_WRITE), "keep session role");
+    require(room.acl.applyPermissions(room.self_id, key, PUB_KEY_SIZE, 0), "remove session");
+    const auto timeout = f.login("");
+    f.until(tick + timeout);
+    require(client.loginReplies == 2 && !room.acl.getNumClients(), "removed session stays closed");
+  }
+}
+
+static void roomGrants() {
+  Fixture f;
+  fs::FS storage;
+  auto &room = f.room;
+  auto &client = f.client;
+  f.login("owner");
+  f.waitFor([&] { return client.loginReplies == 1; });
+  require(f.listener->isAdmin() && room.acl.save(&storage, MyMesh::saveFilter), "save admin");
+  room.dirty_contacts_expiry = 0;
+  room._prefs.allow_read_only = true;
+  const auto timestamp = f.listener->last_timestamp;
+  for (const char *password : { "old", "guest" }) {
+    const auto timeout = f.login(password);
+    f.until(tick + timeout);
+    require(client.loginReplies == 1 && f.listener->isAdmin() && !room.dirty_contacts_expiry &&
+            f.listener->last_timestamp == timestamp, "reject demotion without changing the grant");
+  }
+  require(room.acl.save(&storage, MyMesh::saveFilter), "save after rejected login");
+  room.acl.load(&storage, room.self_id);
+  auto *saved = room.acl.getClient(client.self_id.pub_key, PUB_KEY_SIZE);
+  require(saved && saved->isAdmin(), "admin survives reload");
+  require(room.acl.applyPermissions(room.self_id, client.self_id.pub_key, PUB_KEY_SIZE, PERM_ACL_READ_WRITE) &&
+          !saved->isAdmin(), "explicit demotion still works");
+}
+
+static void terminalPosts() {
+  for (bool flood : { false, true }) {
+    Fixture f;
+    Time terminal;
+    f.listener->out_path_len = flood ? OUT_PATH_UNKNOWN : 0;
+    const auto second = terminal.getCurrentTime();
+    for (const char *text : { "first", "second" }) {
+      require(terminal.getCurrentTime() == second, "both posts in one second");
+      uint32_t expected;
+      const auto timestamp = terminal_chat::newMessageTime(terminal, true);
+      auto *post = f.client.composeMsgPacket(f.client.contact, timestamp, 0, text, expected);
+      require(post, "compose terminal post");
+      if (flood) terminal_chat::sendOriginFlood(f.client, post, 0);
+      else f.client.sendDirect(post, f.client.contact.out_path, 0);
+      f.waitFor([&] { return !f.client.submissionAcks.empty(); });
+      require(f.client.submissionAcks.back() == expected, "match terminal ACK");
+      f.client.submissionAcks.clear();
+    }
+    require(f.room._num_posted == 2 && !strcmp(f.room.posts[1].text, "second"), "store both posts");
+    require(terminal_chat::newMessageTime(terminal, false) == second, "ordinary peer keeps RTC time");
+  }
+}
+
 static void duplicates() {
   for (bool flood : { false, true }) {
     Fixture f;
@@ -870,6 +964,10 @@ int main(int argc, char **argv) {
   require(argc == 2, "select room fixture case");
   const std::string scenario = argv[1];
   if (scenario == "controls") {
+    readOnlyPolicy();
+    temporarySessions();
+    roomGrants();
+    terminalPosts();
     restrictedRetries();
     bool good = delivery({}, Renewal::Zero);
     good &= delivery({ 101, 101, 101 }, Renewal::Handoff);

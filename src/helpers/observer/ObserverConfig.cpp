@@ -309,6 +309,12 @@ bool invalidatesCaptures(const Config& current, const Config& next, size_t slot)
          strcmp(current.options.origin, next.options.origin);
 }
 
+bool disablesReports(const Config& current, const Config& next, size_t slot) {
+  return (!current.statusDisabled && next.statusDisabled) ||
+         (wantsNeighbors(current.brokers[slot], current.options.neighbors, current.options.slots[slot].neighbors) &&
+          !wantsNeighbors(next.brokers[slot], next.options.neighbors, next.options.slots[slot].neighbors));
+}
+
 bool wantsNeighbors(const BrokerConfig& broker, uint8_t nodeMode, uint8_t slotMode) {
   if (nodeMode == NeighborsOff || slotMode == NeighborsOff) return false;
   if (nodeMode == NeighborsOn || slotMode == NeighborsOn) return true;

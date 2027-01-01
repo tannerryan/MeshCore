@@ -443,8 +443,9 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
 
   if (memcmp(config, "allow.read.only ", 16) == 0) {
     if (strcmp(config + 16, "on") == 0 || strcmp(config + 16, "off") == 0) {
+      const auto previous = _prefs->allow_read_only;
       _prefs->allow_read_only = strcmp(config + 16, "on") == 0;
-      savePrefs(reply, "OK");
+      if (!savePrefs(reply, "OK")) _prefs->allow_read_only = previous;
     } else {
       strcpy(reply, "Error: use on or off");
     }

@@ -46,17 +46,21 @@ protected:
   NodePrefs prefs;
   HardwareSerial source, destination;
   StaticPoolPacketManager pool{ 3 };
-  RS232Bridge sender{ &prefs, source, &pool, nullptr };
   RS232Bridge receiver{ &prefs, destination, &pool, nullptr };
 
-  /// Build one valid wire frame with the real bridge writer.
   void SetUp() override {
     prefs.bridge_baud = 115200;
     prefs.bridge_delay = 0;
-    sender.begin();
     receiver.begin();
+  }
+
+  /// Use a fresh sender so duplicate filtering only affects the receiver.
+  void writeFrame(uint8_t version) {
+    source.output.clear();
+    RS232Bridge sender(&prefs, source, &pool, nullptr);
+    sender.begin();
     mesh::Packet packet;
-    packet.header = ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT);
+    packet.header = ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT) | (version << PH_VER_SHIFT);
     packet.payload_len = 1;
     packet.payload[0] = 42;
     sender.sendPacket(&packet);
@@ -65,14 +69,32 @@ protected:
 
   /// Present just one slice of the captured frame to the receiver.
   void feed(size_t first, size_t last) {
+    ASSERT_LE(last, source.output.size());
     destination.input.insert(destination.input.end(), source.output.begin() + first,
                              source.output.begin() + last);
     receiver.loop();
   }
 };
 
+/// A reserved version must neither reach the mesh nor suppress a later v1 packet.
+TEST_F(RS232BridgeTest, OnlyVersionOneEntersMesh) {
+  for (auto version : { PAYLOAD_VER_2, PAYLOAD_VER_3, PAYLOAD_VER_4 }) {
+    writeFrame(version);
+    feed(0, source.output.size());
+    EXPECT_FALSE(pool.hasInbound());
+    EXPECT_EQ(pool.getFreeCount(), 3);
+  }
+  writeFrame(PAYLOAD_VER_1);
+  feed(0, source.output.size());
+  auto *packet = pool.getNextInbound(0);
+  ASSERT_NE(packet, nullptr);
+  EXPECT_EQ(packet->getPayloadVer(), PAYLOAD_VER_1);
+  pool.free(packet);
+}
+
 /// A partial UART frame cannot span either an off/on or baud-change restart.
 TEST_F(RS232BridgeTest, RestartDiscardsPartialFrame) {
+  writeFrame(PAYLOAD_VER_1);
   for (bool changeBaud : { false, true }) {
     SCOPED_TRACE(changeBaud);
     const size_t split = 5;

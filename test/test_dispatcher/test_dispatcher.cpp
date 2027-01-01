@@ -77,6 +77,7 @@ public:
   void logTxFail(mesh::Packet* packet, int) override { failedMarker = packet->payload[0]; }
   /// Report whether the receive watchdog flagged a stall.
   bool missedReceiveDeadline() const { return _err_flags & ERR_EVENT_STARTRX_TIMEOUT; }
+  bool poolFull() const { return _err_flags & ERR_EVENT_FULL; }
   /// Record the dispatch decision for a received packet.
   mesh::DispatcherAction onRecvPacket(mesh::Packet*) override {
     ++received;
@@ -99,6 +100,18 @@ public:
     sendPacket(packet, priority, delay);
   }
 };
+}
+
+/// A failed pool allocation leaves zero capacity before the first receive.
+TEST(Dispatcher, ReportsEmptyPoolAtStartup) {
+  Clock clock;
+  Radio radio;
+  StaticPoolPacketManager manager(0);
+  Dispatcher dispatcher(radio, clock, manager);
+  dispatcher.begin();
+  EXPECT_TRUE(dispatcher.poolFull());
+  EXPECT_EQ(dispatcher.obtainNewPacket(), nullptr);
+  EXPECT_FALSE(radio.txAllowed());
 }
 
 /// A scoped direct frame must reach the radio byte for byte, including its two-byte hop.

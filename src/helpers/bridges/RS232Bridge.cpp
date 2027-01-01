@@ -79,7 +79,8 @@ void RS232Bridge::loop() {
             BRIDGE_DEBUG_PRINTLN("RX, len=%d crc=0x%04x\n", len, received_checksum);
             mesh::Packet *pkt = _mgr->allocNew();
             if (pkt) {
-              if (pkt->readFrom(_rx_buffer + 4, len)) {
+              // Host blobs can carry reserved versions. Only v1 may enter mesh processing.
+              if (pkt->readFrom(_rx_buffer + 4, len) && pkt->getPayloadVer() == PAYLOAD_VER_1) {
                 onPacketReceived(pkt);
               } else {
                 BRIDGE_DEBUG_PRINTLN("RX failed to parse packet\n");

@@ -3,7 +3,7 @@
 #include <helpers/observer/Observer.h>
 #endif
 
-#if MESH_PACKET_LOGGING
+#if MESH_PACKET_LOGGING || defined(ARDUINO)
   #include <Arduino.h>
 #endif
 
@@ -41,6 +41,12 @@ void Dispatcher::begin() {
   n_sent_flood = n_sent_direct = 0;
   n_recv_flood = n_recv_direct = 0;
   _err_flags = 0;
+  if (!_mgr->getFreeCount()) {
+    _err_flags |= ERR_EVENT_FULL;
+#if defined(ARDUINO) && !defined(ENABLE_USB_INTERFACE)
+    Serial.println("No packet buffers available at startup");
+#endif
+  }
 
   budget_factor = getAirtimeBudgetFactor();
   const float duty_cycle = 1.0f / (1.0f + budget_factor);

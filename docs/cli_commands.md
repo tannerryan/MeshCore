@@ -24,9 +24,9 @@ Check `get role`, `get public.key` and `get name`. After power loss, check
 before remote administration.
 
 All passwords start unset. Set distinct values of up to 15 bytes over USB.
-An unset password disables that login. Changing an administrator password
-leaves saved grants in place. When changing administrators,
-[review the access list](../SECURITY.md#protect-access).
+An unset password disables that login. Changing a password or turning off
+`allow.read.only` leaves saved grants and active sessions in place.
+When changing administrators, [review the ACL](../SECURITY.md#protect-access).
 
 | Command | Purpose |
 | --- | --- |
@@ -142,7 +142,7 @@ timers without sending an advert. The observer never advertises.
 | Field | Accepted value and units | Factory default | Targets |
 | --- | --- | --- | --- |
 | `advert.interval` | Set the local interval to an even number of minutes from 60 to 240, or 0 to disable. | 240 minutes on repeaters, off otherwise. | All three roles |
-| `flood.advert.interval` | Set the flood interval to 3 to 168 hours, or 0 to disable. | 23 hours on repeaters, off otherwise. | All three roles |
+| `flood.advert.interval` | Set the flood interval to 3 to 168 hours, or 0 to disable. | 23 hours on repeaters and room servers, off on sensors. | All three roles |
 
 Use `get <field>` and `set <field> <value>`. Changing an interval restarts its
 timer. Repeater timers run independently. On rooms and sensors a scheduled
