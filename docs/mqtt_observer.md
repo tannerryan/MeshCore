@@ -68,7 +68,9 @@ Look for `time=synced` and `state=connected`, then
 Replace `N` with the slot number. Settings without a number apply to all
 slots. Each `set` edits a draft. Use `mqtt save` to validate all slots, save
 to NVS and apply without restarting. Use `mqtt discard` to cancel unsaved
-changes. Status shows the active settings and marks pending edits `unsaved`.
+changes. Status marks pending edits `unsaved`. It omits destinations and
+effective per-slot filters. If unsure about a slot, stay offline, run
+`set mqttN.preset none` and save before connecting.
 
 Settings belong to the radio identity and can carry over between M7 server
 roles. A new identity starts with reporting off. Changing a preset clears the

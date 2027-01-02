@@ -23,8 +23,8 @@ This is an independent fork of
 - **Monitoring.** An [M7 repeater or room server](docs/mqtt_observer.md)
   can report mesh activity without a second radio. A dedicated observer
   listens without adding traffic to the mesh.
-- **Modern defaults.** New installs use 2-byte paths. Repeaters send
-  local adverts every four hours.
+- **Modern defaults.** New installs use 3-byte paths. Repeaters send local
+  adverts every four hours and flood adverts every 23 hours.
 
 ## Getting started
 

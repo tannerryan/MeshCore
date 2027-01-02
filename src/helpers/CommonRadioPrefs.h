@@ -22,7 +22,7 @@ struct RadioSettings {
   uint8_t rx_boosted_gain = 0;
 #endif
   uint8_t agc_reset_interval = settings::DefaultAgcResetSeconds / 4;
-  uint8_t path_hash_mode = 1;  // 0, 1 and 2 encode one, two and three bytes per hop
+  uint8_t path_hash_mode = 2;  // 0, 1 and 2 encode one, two and three bytes per hop
   uint8_t multi_acks = 0;
 };
 
@@ -46,7 +46,7 @@ protected:
     def("f_txdelay", _parent->tx_delay_factor);
     def("d_txdelay", _parent->direct_tx_delay_factor);
     def("agc_int", _parent->agc_reset_interval);
-    defOrDefault("hash_mode", _parent->path_hash_mode, 2, 1);
+    defOrDefault("hash_mode", _parent->path_hash_mode, 2, 2);
     defRange("multi_ack", _parent->multi_acks, 1);
   }
 

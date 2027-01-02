@@ -289,8 +289,7 @@ bool MyMesh::getCADEnabled() const {
 }
 
 int MyMesh::calcRxDelay(float score, uint32_t air_time) const {
-  if (_prefs.rx_delay_base <= 0.0f) return 0;
-  return (int)((pow(_prefs.rx_delay_base, 0.85f - score) - 1.0) * air_time);
+  return rxDelayMillis(_prefs.rx_delay_base, score, air_time);
 }
 
 uint32_t MyMesh::getRetransmitDelay(const mesh::Packet *packet) {
@@ -317,10 +316,6 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
 
     _serial->writeFrame(out_frame, i);
   }
-}
-
-bool MyMesh::isAutoAddEnabled() const {
-  return (_prefs.manual_add_contacts & 1) == 0;
 }
 
 bool MyMesh::shouldAutoAddContactType(uint8_t contact_type) const {
@@ -556,12 +551,6 @@ void MyMesh::invalidateRoomRetry(const uint8_t* key) {
 
 void MyMesh::armRoomRetry(const ContactInfo& contact) {
   room_retry_armed = contact.type == ADV_TYPE_ROOM && room_retry_peer.matches(contact.id);
-}
-
-bool MyMesh::filterRecvFloodPacket(mesh::Packet* packet) {
-
-  //    if unknown, fallback to finding Region from transport_codes[0], the 'scope' used by Sender
-  return false;
 }
 
 bool MyMesh::allowPacketForward(const mesh::Packet* packet) {
@@ -1051,7 +1040,7 @@ void MyMesh::begin() {
 
   // load persisted prefs
   const bool restoreTx = _store->loadPrefs(_prefs);
-  if (!identity_backup::loadAdmin(_store->getPrimaryFS(), _prefs.password, _prefs.meshLogin)) {
+  if (!identity_backup::loadAdmin(_store->getPrimaryFS(), _prefs.password, _prefs.meshLogin, &hasAdmin)) {
     file_snapshot::storageError();
   }
   BaseChatMesh::begin();
@@ -2566,8 +2555,6 @@ void MyMesh::checkCLIRescueCmd() {
 #else
     } else if (strcmp(cli_command, "rebuild") == 0) {
 #endif
-      const bool hasAdmin = !file_snapshot::missing(_store->getPrimaryFS(), identity_backup::AdminPath) ||
-                            !file_snapshot::missing(_store->getPrimaryFS(), identity_backup::AdminBackup);
       if (!eraseStorage(true)) {
         Serial.println("  Error: erase failed");
       } else if ((hasAdmin && !identity_backup::saveAdmin(_store->getPrimaryFS(), _prefs.password, _prefs.meshLogin)) ||

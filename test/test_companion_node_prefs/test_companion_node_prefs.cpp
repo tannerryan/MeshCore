@@ -89,11 +89,11 @@ TEST(CompanionNodePrefs, RejectsMalformedAgcAndPathMode) {
     EXPECT_EQ(strncmp(reply, "Error", 5), 0) << command;
   }
   EXPECT_EQ(prefs.agc_reset_interval, settings::DefaultAgcResetSeconds / 4);
-  EXPECT_EQ(prefs.path_hash_mode, 1);
-  EXPECT_FALSE(prefs.isDirty());
-  ASSERT_TRUE(prefs.getRadioPrefs()->handleCommand("set path.hash.mode 2", 0, reply));
-  EXPECT_STREQ(reply, "OK");
   EXPECT_EQ(prefs.path_hash_mode, 2);
+  EXPECT_FALSE(prefs.isDirty());
+  ASSERT_TRUE(prefs.getRadioPrefs()->handleCommand("set path.hash.mode 1", 0, reply));
+  EXPECT_STREQ(reply, "OK");
+  EXPECT_EQ(prefs.path_hash_mode, 1);
   EXPECT_TRUE(prefs.isDirty());
   prefs.clearDirty();
   EXPECT_FALSE(prefs.getRadioPrefs()->isDirty());
@@ -102,9 +102,10 @@ TEST(CompanionNodePrefs, RejectsMalformedAgcAndPathMode) {
 /// Validate the full token before reducing a mode to a byte or a timeout to milliseconds.
 TEST(CompanionNodePrefs, RestoresInvalidFieldsIndependently) {
   NodePrefs prefs;
+  prefs.path_hash_mode = 1;
   ReplayStream input("{radio:{hash_mode:256,multi_ack:1},gps:{ffix:4294968,int:17}}");
   ASSERT_TRUE(prefs.loadSerial(input));
-  EXPECT_EQ(prefs.path_hash_mode, 1);
+  EXPECT_EQ(prefs.path_hash_mode, 2);
   EXPECT_EQ(prefs.multi_acks, 1);
   EXPECT_EQ(prefs.gps_first_fix, -1);
   EXPECT_EQ(prefs.gps_interval, 17U);
@@ -177,10 +178,10 @@ TEST(CompanionNodePrefs, DutyCycleValidationAndPersistence) {
   EXPECT_STREQ(reply, "> 0.1%");
 }
 
-TEST(CompanionNodePrefs, TwoByteDefaultPreservesExplicitWidths) {
+TEST(CompanionNodePrefs, ThreeByteDefaultPreservesExplicitWidths) {
   for (uint8_t mode : {0, 1, 2}) {
     NodePrefs saved;
-    EXPECT_EQ(1, saved.path_hash_mode);
+    EXPECT_EQ(2, saved.path_hash_mode);
     saved.getRadioPrefs()->setHashMode(mode);
     CaptureStream output;
     ASSERT_TRUE(saved.saveSerial(output));

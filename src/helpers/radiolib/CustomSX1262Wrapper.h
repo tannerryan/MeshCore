@@ -72,6 +72,7 @@ public:
     auto* radio = (CustomSX1262 *)_radio;
     bool boosted;
     if (!radio->readRxBoostedGain(boosted)) return false;
+    // Even an interrupted calibration needs a fresh receive start.
     sx126xResetAGC(radio, boosted);
     return true;
   }

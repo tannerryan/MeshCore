@@ -109,8 +109,11 @@ public:
   /// Record a driver send and return the configured result.
   bool startSendRaw(const uint8_t*, uint16_t) override {
     _start_send_count++;
-    return _start_send_result;
+    return _start_send_result && !rxAtStart;
   }
+  /// Simulate a completion first latched by the transmit guard.
+  bool hasPendingReceive() const override { return rxAtStart && _start_send_count; }
+  bool rxAtStart = false;
   /// Report whether the simulated send completed.
   bool isSendComplete() override { return _send_complete; }
   /// Record send completion in the radio double.
@@ -143,8 +146,10 @@ public:
   float getMCUTemperature() override { return 24.0f; }
   /// Return the synthetic board manufacturer.
   const char* getManufacturerName() override { return "test-board"; }
-  /// Ignore reboot requests in this board double.
-  void reboot() override {}
+  /// Record whether the complete reply reached the stream before reboot.
+  void reboot() override { bytesAtReboot = stream->writesCount(); }
+  BlockingStream* stream = nullptr;
+  size_t bytesAtReboot = 0;
 };
 
 /// Inert sensor double for KISS transport tests.
@@ -168,6 +173,7 @@ protected:
   /// Connect KISS modem backpressure test doubles.
   KissModemFixture()
     : modem(serial, identity, rng, radio, board, sensors) {
+    board.stream = &serial;
     modem.begin();
   }
 
@@ -187,6 +193,26 @@ protected:
     modem.loop();
   }
 };
+
+/// A completed RX defers the pending transmit without reporting a failed TxDone.
+TEST_F(KissModemFixture, ReceiveAtTxStartPreservesSlot) {
+  radio.rxAtStart = true;
+  serial.pushRx(dataFrame({1}));
+  advanceToTxSending();
+  ASSERT_EQ(radio.startSendCount(), 1);
+  radio.rxAtStart = false;
+  modem.loop();
+  EXPECT_TRUE(modem.isActuallyTransmitting());
+  EXPECT_EQ(serial.writesCount(), 0U);
+}
+
+/// Reboot only after the software queue has handed off the complete reply.
+TEST_F(KissModemFixture, RebootDrainsShortWrites) {
+  serial.setMaxWriteChunk(1);
+  serial.pushRx({KISS_FEND, KISS_CMD_SETHARDWARE, HW_CMD_REBOOT, KISS_FEND});
+  modem.loop();
+  EXPECT_EQ(board.bytesAtReboot, 4U);
+}
 
 /// Flush exactly one framed ping reply when output resumes.
 TEST_F(KissModemFixture, PingResponseShouldNotStallLoopUnderTxBackpressure) {

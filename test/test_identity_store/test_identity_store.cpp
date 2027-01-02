@@ -95,7 +95,9 @@ protected:
     ASSERT_TRUE(store.save("_main", current));
     prefs.password[0] = 0;
     ASSERT_TRUE(identity_backup::initializeAdmin(&fs));
-    ASSERT_TRUE(identity_backup::loadAdmin(&fs, prefs.password, prefs.meshLogin));
+    bool enrolled = false;
+    ASSERT_TRUE(identity_backup::loadAdmin(&fs, prefs.password, prefs.meshLogin, &enrolled));
+    ASSERT_TRUE(enrolled);
   }
   bool set(const char* args, bool usb = true, bool repeater = false) {
     identity_backup::setPassword(usb, args, prefs.password, reply, &fs, repeater, prefs.meshLogin,
@@ -219,7 +221,9 @@ TEST_P(IdentityBackup, MissingEnrollmentDoesNotUnlockAnExistingKey) {
   File settings(bytes, 0);
   ASSERT_TRUE(prefs.loadSerial(settings));
   EXPECT_STREQ(prefs.password, "");
-  ASSERT_TRUE(identity_backup::loadAdmin(&fs, prefs.password, prefs.meshLogin));
+  bool enrolled = true;
+  ASSERT_TRUE(identity_backup::loadAdmin(&fs, prefs.password, prefs.meshLogin, &enrolled));
+  EXPECT_FALSE(enrolled);
   reboot();
   EXPECT_FALSE(set("new", true, true));
   EXPECT_FALSE(set("new legacy", true, true));
@@ -520,6 +524,23 @@ TEST(IdentityStore, FailedFirstSaveCannotStartWithATemporaryIdentity) {
   EXPECT_FALSE(store.load("_main", id));
 }
 
+/// Renewal retains the last queued reading only for the same live subscription.
+TEST(ClientACL, TelemetryExpiresAndResetsOnLayoutChange) {
+  ClientInfo client{};
+  uint8_t fields[] = {1, LPP_TEMPERATURE, 0, 1};
+  const uint8_t data[] = {1, LPP_TEMPERATURE, 0, 42};
+  client.subscribe(fields, sizeof(fields), 100, 5);
+  client.recordTelemetry(data, sizeof(data));
+  client.subscribe(fields, sizeof(fields), 104, 5);
+  EXPECT_EQ(client.extra.sensor.prev_telem[3], 42);
+  fields[0] = 2;
+  client.subscribe(fields, sizeof(fields), 105, 5);
+  EXPECT_EQ(client.extra.sensor.prev_telem[3], 0);
+  EXPECT_TRUE(client.subscribed(109));
+  EXPECT_FALSE(client.subscribed(110));
+  EXPECT_FALSE(client.subscribed(100));
+}
+
 /// Verify that reloading derives client secrets and removal clears the vacated slot.
 TEST(ClientACL, ReloadDerivesSecretsAndCompactionClearsVacatedSlot) {
   fs::FS fs;
@@ -540,15 +561,15 @@ TEST(ClientACL, ReloadDerivesSecretsAndCompactionClearsVacatedSlot) {
   auto* tail = restored.getClientByIdx(MAX_CLIENTS - 1);
   EXPECT_EQ(tail->shared_secret[0], MAX_CLIENTS);
   EXPECT_EQ(tail->extra.room.sync_since, 100 + MAX_CLIENTS);
-  EXPECT_EQ(tail->extra.sensor.expiry_timestamp, 0U);
+  EXPECT_EQ(tail->extra.sensor.expires_at, 0U);
   const auto writes = fs.writeOpens;
-  tail->extra.sensor.expiry_timestamp = 12345;
+  tail->extra.sensor.expires_at = 12345;
   ASSERT_TRUE(restored.save(&fs));
   EXPECT_EQ(fs.writeOpens, writes);
   restored.load(&fs, local);
   ASSERT_EQ(restored.getNumClients(), MAX_CLIENTS);
   EXPECT_EQ(tail->extra.room.sync_since, 100 + MAX_CLIENTS);
-  EXPECT_EQ(tail->extra.sensor.expiry_timestamp, 0U);
+  EXPECT_EQ(tail->extra.sensor.expires_at, 0U);
   tail->last_activity = 1;
   uint8_t removed = 1;
   ASSERT_TRUE(restored.applyPermissions(local, &removed, 1, PERM_ACL_GUEST));

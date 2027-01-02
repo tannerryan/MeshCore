@@ -20,9 +20,9 @@ struct TimeOut_t {
   int xOverflowCount;
 };
 
-/// Pin elapsed time to zero for packet-queue assertions.
+/// Use the fixture clock for UART idle gaps and packet deadlines.
 inline void vTaskSetTimeOutState(TimeOut_t *time) {
-  *time = {};
+  *time = {millis(), 0};
 }
 /// Return the fixture tick value in milliseconds.
 inline uint32_t tick2ms(TickType_t ticks) {
@@ -49,6 +49,7 @@ protected:
   RS232Bridge receiver{ &prefs, destination, &pool, nullptr };
 
   void SetUp() override {
+    g_mock_millis = 0;
     prefs.bridge_baud = 115200;
     prefs.bridge_delay = 0;
     receiver.begin();
@@ -90,6 +91,26 @@ TEST_F(RS232BridgeTest, OnlyVersionOneEntersMesh) {
   ASSERT_NE(packet, nullptr);
   EXPECT_EQ(packet->getPayloadVer(), PAYLOAD_VER_1);
   pool.free(packet);
+}
+
+/// Resume framing after a stalled sender and allow a short write to be retried.
+TEST_F(RS232BridgeTest, RecoversAfterShortWrite) {
+  RS232Bridge sender(&prefs, source, &pool, nullptr);
+  sender.begin();
+  mesh::Packet packet;
+  packet.header = ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT);
+  packet.payload_len = 1;
+  packet.payload[0] = 42;
+  source.maxWrite = 5;
+  sender.sendPacket(&packet);
+  ASSERT_EQ(source.output.size(), 5U);
+  feed(0, 5);
+  delay(1000);
+  source.maxWrite = SIZE_MAX;
+  sender.sendPacket(&packet);
+  feed(5, source.output.size());
+  ASSERT_TRUE(pool.hasInbound());
+  pool.free(pool.getNextInbound(millis()));
 }
 
 /// A partial UART frame cannot span either an off/on or baud-change restart.

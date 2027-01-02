@@ -129,6 +129,10 @@ class MicroNMEALocationProvider : public LocationProvider {
     /// Count any missed fix, stop the receiver and schedule the next search.
     void finishPeriodicAcquisition() {
         if (_firstFixInWindow == 0) fixStatsMiss();
+        if (_onceDeadline) {
+            setGpsOn(false);
+            return;
+        }
         _driver->stop();
         nmea.clear();      // the parser keeps the last time as valid otherwise
         time_valid = 0;
@@ -495,8 +499,8 @@ public:
 
         // Keep the chosen window after the first fix so it can settle before power-down.
         if (_acquiringPeriodically) {
-            const uint32_t limit = _hadFixAtAcquisitionStart ? GPS_PERIODIC_ACQUISITION_TIMEOUT_MS
-                                                            : _firstFixTimeoutSeconds * 1000UL;
+            const uint32_t limit = _hadFixAtAcquisitionStart || (!_firstFixTimeoutSeconds && _lastFix.valid)
+                ? GPS_PERIODIC_ACQUISITION_TIMEOUT_MS : _firstFixTimeoutSeconds * 1000UL;
             if (limit > 0 && (arduinoUptimeMillis() - _acquisitionStarted) >= limit) {
                 finishPeriodicAcquisition();
                 return;

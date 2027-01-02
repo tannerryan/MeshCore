@@ -42,6 +42,7 @@ private:
 
   /// Number of bytes currently buffered for a frame.
   uint16_t _rx_buffer_pos = 0;
+  uint32_t _last_rx_ms = 0;
 };
 
 #endif

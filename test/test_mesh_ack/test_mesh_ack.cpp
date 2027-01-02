@@ -102,7 +102,7 @@ struct AckMesh : mesh::Mesh {
   /// Select the duty limit for this fixture.
   float getAirtimeBudgetFactor() const override { return factor; }
   /// Count displaced transmissions.
-  void onTxRejected(mesh::Packet*, int) override { ++rejected; }
+  void onTxRejected(mesh::Packet*, int, uint32_t) override { ++rejected; }
   bool consumeAck = false;
   bool allowTextRetry = false;
   unsigned peerMessages = 0;

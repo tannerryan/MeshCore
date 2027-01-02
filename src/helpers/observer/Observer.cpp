@@ -48,6 +48,7 @@ constexpr size_t OutboxLimit = 8192;
 constexpr uint32_t MaxCaptureAgeMs = 45000;
 constexpr uint32_t StatusIntervalMs = 300000;
 constexpr uint32_t ConnectTimeoutMs = 16000;
+constexpr uint32_t StableConnectionMs = 120000;
 constexpr uint32_t EthernetWaitMs = 15000;
 constexpr uint32_t EthernetRetryMs = 30000;
 constexpr uint32_t TimeSyncIntervalMs = 3600000;
@@ -727,6 +728,7 @@ void runBroker(void* arg) {
   uint32_t retryAt = millis();
   uint32_t delayMs = 2500;
   uint32_t startedAt = 0;
+  int64_t connectedAt = 0;
   uint32_t nextStatus = 0;
   uint64_t renewAt = 0;
   uint64_t nextNeighbors = esp_timer_get_time() / 1000 + 60000;
@@ -782,6 +784,8 @@ void runBroker(void* arg) {
       client = nullptr;
       broker.connection.store(Idle);
       if (ready && !moved && !reconnect && !renew) {
+        // A brief connection must not restart a tight handshake loop.
+        if (connectedAt && esp_timer_get_time() / 1000 - connectedAt >= StableConnectionMs) delayMs = 2500;
         retryAt = now + delayMs + esp_random() % 900;
         delayMs = min<uint32_t>(delayMs * 2, 300000);
       } else {
@@ -821,6 +825,7 @@ void runBroker(void* arg) {
           establish = !target.plaintext;
           statusDue = true;
           startedAt = now;
+          connectedAt = 0;
           ++broker.attempts;
           client = connectBroker(broker, settings, target, renewAt);
           if (client) replaceRetainedNeighbors = true;
@@ -838,7 +843,7 @@ void runBroker(void* arg) {
     } else if (client && state == Connecting) {
       wait = pdMS_TO_TICKS(ConnectTimeoutMs - (now - startedAt));
     } else if (client && state == Connected) {
-      delayMs = 2500;
+      if (!connectedAt) connectedAt = esp_timer_get_time() / 1000;
       const bool sendStatus = !settings.statusDisabled && (statusDue || reached(now, nextStatus));
       bool snapshotReady = false;
       if (sendStatus) {

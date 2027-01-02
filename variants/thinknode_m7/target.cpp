@@ -125,8 +125,16 @@ void radio_init() {
   
   // A slow supply ramp can leave the LR1110 unavailable at the first reset.
   for (unsigned attempt = 0; ; ++attempt) {
-    const int status = radio.begin(LORA_FREQ, LORA_BW, LORA_SF, LORA_CR,
-                                   RADIOLIB_LR11X0_LORA_SYNC_WORD_PRIVATE, LORA_TX_POWER, 16, tcxo);
+    int status = radio.begin(LORA_FREQ, LORA_BW, LORA_SF, LORA_CR,
+                             RADIOLIB_LR11X0_LORA_SYNC_WORD_PRIVATE, LORA_TX_POWER, 16, tcxo);
+    if (status == RADIOLIB_ERR_NONE) status = radio.setCRC(2);
+    if (status == RADIOLIB_ERR_NONE) status = radio.explicitHeader();
+#ifdef RF_SWITCH_TABLE
+    if (status == RADIOLIB_ERR_NONE) radio.setRfSwitchTable(rfswitch_dios, rfswitch_table);
+#endif
+#ifdef RX_BOOSTED_GAIN
+    if (status == RADIOLIB_ERR_NONE) status = radio.setRxBoostedGainMode(RX_BOOSTED_GAIN);
+#endif
     if (status == RADIOLIB_ERR_NONE) {
       radio_driver.recordInitSuccess();
       break;
@@ -143,17 +151,6 @@ void radio_init() {
     Serial.printf("LR1110 firmware %02X%02X\n", version.fwMajor, version.fwMinor);
   }
 #endif
-  
-  radio.setCRC(2);
-  radio.explicitHeader();
-
-#ifdef RF_SWITCH_TABLE
-  radio.setRfSwitchTable(rfswitch_dios, rfswitch_table);
-#endif
-#ifdef RX_BOOSTED_GAIN
-  radio.setRxBoostedGainMode(RX_BOOSTED_GAIN);
-#endif
-
 }
 
 mesh::LocalIdentity radio_new_identity() {
@@ -170,8 +167,8 @@ mesh::LocalIdentity radio_new_identity() {
 }
 
 namespace m7 {
-/// Track an absent marker, a fresh or used store, an interrupted erase or a read fault.
-enum Stage : uint8_t { Unknown, Fresh, Used, Erasing, Fault };
+/// Only a verified blank partition can enter first-time formatting.
+enum Stage : uint8_t { Unknown, Fresh, Used, Erasing, Formatting, Fault };
 static Stage stage = Fault;
 static uint8_t publicKey[PUB_KEY_SIZE];
 static bool verified;
@@ -185,7 +182,7 @@ static Stage readStage() {
   uint8_t value;
   err = nvs_get_u8(handle, "stage", &value);
   nvs_close(handle);
-  return err == ESP_OK && value >= Fresh && value <= Erasing ? Stage(value) : Fault;
+  return err == ESP_OK && value >= Fresh && value <= Formatting ? Stage(value) : Fault;
 }
 
 /// Commit the stage to NVS and verify it by reading it back.
@@ -307,9 +304,11 @@ void mountM7Filesystem() {
   using namespace m7;
   stage = readStage();
   if (stage != Fault && stage != Erasing) {
-    if (LittleFS.begin(false)) return;
-    if (stage == Unknown && blank(filesystemPartition()) && LittleFS.begin(true) &&
-        filesystemEmpty() && setStage(Fresh)) return;
+    const bool mounted = LittleFS.begin(false);
+    if (mounted && stage != Formatting) return;
+    // Commit intent before the first format. Never reformat a mounted volume.
+    if ((stage == Formatting || (stage == Unknown && blank(filesystemPartition()) && setStage(Formatting))) &&
+        (mounted || LittleFS.begin(true)) && filesystemEmpty() && setStage(Fresh)) return;
   }
   Serial.println("Storage unavailable. TX off. Back up flash before recovery.");
   recovery();

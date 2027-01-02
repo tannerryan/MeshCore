@@ -40,10 +40,10 @@ The first build downloads dependencies. Files appear in `out/<target>/`.
 
 ## CI builds
 
-Pushes to `main`, pull requests and version tags build
-`RAK_4631_companion_radio_ble` and `ThinkNode_M7_repeater`. Manual runs build
-all 21 targets. All runs include the native, sanitizer, Python and observer
-wire checks.
+Pushes to `main` and pull requests build `RAK_4631_companion_radio_ble` and
+`ThinkNode_M7_repeater`. Manual runs and version tags build and retain all
+21 packages. All runs include native, sanitizer, Python and observer wire
+checks.
 
 After tests and verification pass, a `vMAJOR.MINOR.PATCH` tag push creates a
 draft with the M1 companion DFU ZIP, M7 repeater merged BIN and their records.

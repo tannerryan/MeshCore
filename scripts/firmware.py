@@ -614,27 +614,25 @@ def validate_esp(app, merged, flash_limit):
     validate_esp_image(combined[:PARTITION_OFFSET_M7])
     partitions = []
     for offset in range(PARTITION_OFFSET_M7, PARTITION_OFFSET_M7 + 0xc00, 32):
-        magic, kind, subtype, start, size, label = struct.unpack_from("<HBBII16s", combined, offset)
+        magic, kind, subtype, start, size, label, flags = struct.unpack_from("<HBBII16sI", combined, offset)
         if magic == 0xebeb:
             expected_digest = hashlib.md5(combined[PARTITION_OFFSET_M7:offset], usedforsecurity=False).digest()
             if combined[offset + 2:offset + 16] != b"\xff" * 14 or combined[offset + 16:offset + 32] != expected_digest:
                 raise ValueError("ESP32-S3 partition table checksum differs")
             break
-        if magic != 0x50aa or start < 0x9000 or not size or start + size > FLASH_SIZE_M7:
-            raise ValueError("ESP32-S3 merged image has an invalid partition table")
-        partitions.append((start, start + size, kind, subtype, label.rstrip(b"\0")))
+        if magic != 0x50aa or flags:
+            raise ValueError("ESP32-S3 merged image has an invalid partition entry")
+        partitions.append((kind, subtype, start, size, label.rstrip(b"\0")))
     else:
         raise ValueError("ESP32-S3 merged image partition table is incomplete")
-    partitions.sort()
-    if any(first[1] > second[0] for first, second in zip(partitions, partitions[1:])):
-        raise ValueError("ESP32-S3 merged image contains overlapping partitions")
-    if [(start, end) for start, end, kind, _, _ in partitions if kind == 0] != [
-            (APP_OFFSET_M7, APP_OFFSET_M7 + flash_limit)]:
-        raise ValueError("ESP32-S3 merged image application partition does not match the board")
-    # Arduino LittleFS mounts the spiffs-labelled partition in huge_app.csv.
-    for entry in ((0x9000, 0xe000, 1, 2, b"nvs"), (0x310000, 0x3f0000, 1, 0x82, b"spiffs")):
-        if entry not in partitions:
-            raise ValueError("ESP32-S3 data partition does not match the board")
+    # The M7 uses the complete huge_app.csv layout, including the OTA selector.
+    if flash_limit != 0x300000 or partitions != [
+            (1, 2, 0x9000, 0x5000, b"nvs"),
+            (1, 0, 0xe000, 0x2000, b"otadata"),
+            (0, 0x10, APP_OFFSET_M7, 0x300000, b"app0"),
+            (1, 0x82, 0x310000, 0xe0000, b"spiffs"),
+            (1, 3, 0x3f0000, 0x10000, b"coredump")]:
+        raise ValueError("ESP32-S3 partition table does not match the board")
     if combined[APP_OFFSET_M7:] != application:
         raise ValueError("ESP32-S3 merged image does not contain the built application")
     return application
@@ -652,6 +650,11 @@ def build_ref(source_dirty):
     if source_dirty:
         return "dirty"
     tags = captured("git", "tag", "--points-at", "HEAD", "--sort=-version:refname", "--list", "v*")
+    if os.environ.get("GITHUB_REF_TYPE") == "tag":
+        tag = os.environ["GITHUB_REF_NAME"]
+        if not RELEASE_TAG.fullmatch(tag) or tag not in tags.splitlines():
+            raise ValueError("The triggering release tag must point at HEAD")
+        return tag
     for tag in tags.splitlines():
         if RELEASE_TAG.fullmatch(tag):
             return tag
@@ -672,7 +675,8 @@ def check_identifier(application, firmware_version):
 
 
 def build(paths, board, target):
-    source_dirty = Path("platformio.local.ini").exists() or bool(captured("git", "status", "--porcelain"))
+    source_dirty = Path("platformio.local.ini").exists() or bool(
+        captured("git", "status", "--porcelain", "--untracked-files=all"))
     commit, version, firmware_version = build_versions(build_ref(source_dirty))
     if "_companion_radio_" in target and len(firmware_version) > 19:
         print("Warning: companion device info can show only the first 19 characters of the firmware identifier",

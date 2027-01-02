@@ -1,6 +1,7 @@
 #include "RS232Bridge.h"
 
 #include <HardwareSerial.h>
+#include <helpers/MonotonicMillis.h>
 
 #ifdef WITH_RS232_BRIDGE
 
@@ -42,7 +43,12 @@ void RS232Bridge::loop() {
     return;
   }
 
-  while (_serial->available()) {
+  if (!_serial->available()) return;
+  const uint32_t now = arduinoMonotonicMillis();
+  // At 9600 baud a full frame takes less than 300 ms.
+  if (now - _last_rx_ms >= 1000) _rx_buffer_pos = 0;
+  _last_rx_ms = now;
+  do {
     uint8_t b = _serial->read();
 
     if (_rx_buffer_pos < 2) {
@@ -96,7 +102,7 @@ void RS232Bridge::loop() {
         }
       }
     }
-  }
+  } while (_serial->available());
 }
 
 void RS232Bridge::sendPacket(mesh::Packet *packet) {
@@ -132,9 +138,11 @@ void RS232Bridge::sendPacket(mesh::Packet *packet) {
     buffer[4 + len] = (checksum >> 8) & 0xFF; // Checksum high byte
     buffer[5 + len] = checksum & 0xFF;        // Checksum low byte
 
-    // Send complete packet
-    _serial->write(buffer, len + SERIAL_OVERHEAD);
-
+    if (_serial->write(buffer, len + SERIAL_OVERHEAD) != len + SERIAL_OVERHEAD) {
+      _seen_packets.clear(packet);
+      BRIDGE_DEBUG_PRINTLN("TX incomplete\n");
+      return;
+    }
     BRIDGE_DEBUG_PRINTLN("TX, len=%d crc=0x%04x\n", len, checksum);
   }
 }

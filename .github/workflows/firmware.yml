@@ -31,7 +31,7 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             ./build.sh validate-tag "$GITHUB_REF_NAME"
           fi
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_REF_TYPE" == tag ]]; then
             targets=$(./build.sh list --json)
           else
             targets=$(./build.sh list --prebuilt --json)
@@ -96,8 +96,11 @@ jobs:
       - name: Build and inspect firmware
         env:
           TARGET: ${{ matrix.target }}
-        run: ./build.sh build-firmware "$TARGET"
-      - name: Upload build records and include firmware on tag pushes
+        run: |
+          ./build.sh build-firmware "$TARGET"
+          cd "out/$TARGET"
+          sha256sum -c *.sha256
+      - name: Upload records and include firmware for manual and tag builds
         uses: actions/upload-artifact@v7.0.2
         with:
           name: firmware-${{ matrix.target }}
@@ -106,7 +109,7 @@ jobs:
             out/${{ matrix.target }}/*-notices.zip
             out/${{ matrix.target }}/*.cdx.json
             out/${{ matrix.target }}/*.sha256
-            ${{ github.event_name == 'push' && github.ref_type == 'tag' && format('out/{0}/*', matrix.target) || '' }}
+            ${{ (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag') && format('out/{0}/*', matrix.target) || '' }}
           if-no-files-found: error
 
   release:
@@ -128,10 +131,15 @@ jobs:
           pattern: firmware-*
           merge-multiple: true
           path: release-assets
-      - name: Verify release assets
-        run: ./build.sh verify-release --prebuilt "$GITHUB_REF_NAME" release-assets
+      - name: Verify all packages and select the public images
+        run: |
+          ./build.sh verify-release "$GITHUB_REF_NAME" release-assets
+          mkdir draft
+          ./build.sh list --prebuilt | while read -r target; do
+            cp release-assets/"$target"-* draft/
+          done
       - name: Create draft release
-        working-directory: release-assets
+        working-directory: draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

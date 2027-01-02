@@ -10,6 +10,7 @@ public:
   std::deque<uint8_t> input;
   std::vector<uint8_t> output;
   uint32_t baud = 0;
+  size_t maxWrite = SIZE_MAX;
 
   /// Accept the compile-time bridge pin assignment.
   void setPins(int, int) {}
@@ -26,8 +27,9 @@ public:
     input.pop_front();
     return byte;
   }
-  /// Copy one complete TX request into the fixture.
+  /// Copy the accepted part of a TX request into the fixture.
   size_t write(const uint8_t *data, size_t length) override {
+    if (length > maxWrite) length = maxWrite;
     output.insert(output.end(), data, data + length);
     return length;
   }

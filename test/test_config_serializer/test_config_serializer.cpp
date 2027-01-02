@@ -36,7 +36,7 @@ TEST(ServerPrefs, RestoresOnlySupportedValues) {
   ASSERT_TRUE(prefs.loadSerial(missing));
   EXPECT_EQ(prefs.advert_interval, 120);
   EXPECT_EQ(prefs.flood_advert_interval, 23);
-  EXPECT_EQ(prefs.path_hash_mode, 1);
+  EXPECT_EQ(prefs.path_hash_mode, 2);
   EXPECT_EQ(prefs.gps_first_fix, -1);
   EXPECT_EQ(prefs.gps_interval, 0U);
 

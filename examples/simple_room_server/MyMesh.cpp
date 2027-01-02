@@ -85,6 +85,7 @@ void MyMesh::cancelPush(ClientInfo& client) {
   }
   room.pending_push = nullptr;
   room.awaiting_ack = false;
+  room.blocked_airtime = 0;
   room.push_failures = room.sent_mask = room.direct_mask = 0;
 }
 
@@ -136,6 +137,7 @@ void MyMesh::pushPostToClient(ClientInfo *client, PostInfo &post) {
   MESH_DEBUG_PRINTLN("room.post: pushPostToClient text=%s", post.text);
   auto& room = client->extra.room;
   if (room.push_post_timestamp != post.post_timestamp) cancelPush(*client);
+  room.blocked_airtime = 0;
   if (!room.sent_mask) {
     getRNG()->random(&room.first_attempt, 1);
     room.first_attempt &= 3;
@@ -312,10 +314,15 @@ void MyMesh::logTx(mesh::Packet *pkt, int len) {
   if (_logging) _logging = packet_log::record(_fs, getLogDateTime(), packet_log::Sent, *pkt, len, *_radio);
 }
 void MyMesh::logTxFail(mesh::Packet *pkt, int len) {
+  onTxRejected(pkt, len, 0);
+}
+
+void MyMesh::onTxRejected(mesh::Packet *pkt, int len, uint32_t overBudget) {
   for (int i = 0; i < acl.getNumClients(); ++i) {
     auto& room = acl.getClientByIdx(i)->extra.room;
     if (room.pending_push == pkt) {
       room.pending_push = nullptr;
+      room.blocked_airtime = overBudget;
       break;
     }
   }
@@ -323,8 +330,7 @@ void MyMesh::logTxFail(mesh::Packet *pkt, int len) {
 }
 
 int MyMesh::calcRxDelay(float score, uint32_t air_time) const {
-  if (_prefs.rx_delay_base <= 0.0f) return 0;
-  return (int)((pow(_prefs.rx_delay_base, 0.85f - score) - 1.0) * air_time);
+  return rxDelayMillis(_prefs.rx_delay_base, score, air_time);
 }
 
 const char *MyMesh::getLogDateTime() {
@@ -429,6 +435,7 @@ void MyMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const m
     client->last_activity = getRTCClock()->getCurrentTime();
 
     if (packet->isRouteFlood()) {
+      client->extra.room.blocked_airtime = 0;
       client->out_path_len = OUT_PATH_UNKNOWN;  // need to rediscover out_path
     }
 
@@ -683,6 +690,7 @@ bool MyMesh::onPeerPathRecv(mesh::Packet *packet, int sender_idx, const uint8_t 
   if (i >= 0 && i < acl.getNumClients()) { // get from our known_clients table (sender SHOULD already be known in this context)
     MESH_DEBUG_PRINTLN("PATH to client, path_len=%d", (uint32_t)path_len);
     auto client = acl.getClientByIdx(i);
+    if (client->out_path_len != path_len) client->extra.room.blocked_airtime = 0;
     client->out_path_len = mesh::Packet::copyPath(client->out_path, path, path_len); // store a copy of path, for sendDirect()
     client->last_activity = getRTCClock()->getCurrentTime();
     if (extra_type == PAYLOAD_TYPE_ACK && extra_len >= sizeof(uint32_t)) {
@@ -965,7 +973,7 @@ void MyMesh::formatPacketStatsReply(char *reply) {
 
 void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply, bool usbConsole, uint32_t session) {
   if (region_load_active) {
-    if (region_load_session != session) {
+    if (region_load_session != session || region_load_usb != usbConsole) {
       strcpy(reply, "Err - region import busy");
       return;
     }
@@ -1029,6 +1037,10 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
       }
     }
   } else if (sender_timestamp == 0 && strcmp(command, "get acl") == 0) {
+    if (!usbConsole) {
+      strcpy(reply, "Read the ACL from the USB console");
+      return;
+    }
     Serial.println("ACL:");
     for (int i = 0; i < acl.getNumClients(); i++) {
       auto c = acl.getClientByIdx(i);
@@ -1054,7 +1066,10 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     strcpy(reply, "ERR - repeat now deprecated");
   } else{
     _cli.handleCommand(sender_timestamp, command, reply, usbConsole);  // common CLI commands
-    if (region_load_active) region_load_session = session;
+    if (region_load_active) {
+      region_load_session = session;
+      region_load_usb = usbConsole;
+    }
   }
 }
 
@@ -1069,7 +1084,7 @@ void MyMesh::loop() {
 #endif
 
   if (!acl.getNumClients()) next_push = 0;
-  if (_radio->txAllowed() && millisHasNowPassed(next_push) && acl.getNumClients() > 0) {
+  if (_radio->txAllowed() && (!next_push || millisHasNowPassed(next_push)) && acl.getNumClients() > 0) {
     // check for ACK timeouts
     for (int i = 0; i < acl.getNumClients(); i++) {
       auto c = acl.getClientByIdx(i);
@@ -1094,7 +1109,10 @@ void MyMesh::loop() {
         if (uptime >= p->readyAt &&
             p->post_timestamp > client->extra.room.sync_since // is new post for this Client?
             && !p->author.matches(client->id)) {   // don't push posts to the author
-          // push this post to Client, then wait for ACK
+          // Keep posts ordered while the oldest one exceeds a full duty window.
+          const auto& room = client->extra.room;
+          if (room.blocked_airtime && room.push_post_timestamp == p->post_timestamp &&
+              room.blocked_airtime > maxTxBudget()) break;
           pushPostToClient(client, *p);
           did_push = true;
           MESH_DEBUG_PRINTLN("loop - pushed to client %02X: %s", (uint32_t)client->id.pub_key[0], p->text);

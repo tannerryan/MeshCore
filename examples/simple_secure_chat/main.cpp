@@ -183,8 +183,7 @@ class MyMesh : public BaseChatMesh, ContactVisitor {
       }
       return true;
     };
-    return contact_snapshot::save(&terminalContacts, "/contacts", write,
-                                  file_snapshot::acceptContents, validContacts);
+    return contact_snapshot::save(&terminalContacts, "/contacts", write, validContacts, validContacts);
   }
 
   bool contactsPending = false;

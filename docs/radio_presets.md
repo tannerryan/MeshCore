@@ -107,7 +107,7 @@ isolated, repair storage and repeat the command. After a storage fault, verify
 
 ## Path width
 
-Fresh companions, repeaters, room servers and sensors use two bytes per hop
+Fresh companions, repeaters, room servers and sensors use three bytes per hop
 for originated floods. M1 terminal chat always originates floods with two
 bytes per hop. On companions and server roles, `get path.hash.mode` shows the
 configured mode. Use `set path.hash.mode 0` for one byte, `1` for two or `2`

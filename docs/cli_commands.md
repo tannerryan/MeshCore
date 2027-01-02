@@ -206,10 +206,11 @@ In `region def`, each space-separated name becomes the parent for the next,
 starting at `*`. Append a vertical bar or comma and another name to change
 the parent after insertion.
 
-For `region load`, use **Console** to preserve indentation. Start named
-regions with one space and add a space per level, up to seven. New entries
-deny flooding unless followed by ` F`. Existing entries retain their flags
-unless explicitly enabled. End with a blank line to replace the map in RAM.
+For `region load`, use **Console** to preserve indentation and finish on the
+same connection. Start named regions with one space and add a space per
+level, up to seven. New entries deny flooding unless followed by ` F`.
+Existing entries retain their flags unless explicitly enabled. End with a
+blank line to replace the map in RAM.
 An invalid line discards the entire import. This includes lines that exceed
 the USB console buffer.
 
@@ -234,7 +235,7 @@ clears the default scope. Check the map before `region save`.
   maintenance is not counted. These RAM values reset on reboot. `clear stats`
   also resets them where available. A quiet channel does not trigger recovery.
 - Repeater and room logging starts off. Use `log start`, `log stop` and
-  `log` to capture and read packet logs. Save any needed records before
+  `log` to capture and read packet logs over USB. Save needed records before
   `log erase`. Logging stops when the next record would exceed 4 KiB on M1
   or 64 KiB on M7, when space is reserved for other files or when a write
   fails. Check the USB console for errors. The file survives a reboot and

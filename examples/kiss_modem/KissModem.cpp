@@ -545,12 +545,14 @@ void KissModem::processTx() {
       break;
 
     case TX_DELAY:
+      // Keep this slot while the main loop hands a completed RX to the host.
+      if (_radio.hasPendingReceive()) break;
       if (arduinoMonotonicMillis() - _tx_timer >= (uint32_t)_txdelay * 10) {
         _tx_timeout = _radio.getEstAirtimeFor(_pending_tx_len) * KISS_TX_TIMEOUT_FACTOR;
         if (_tx_timeout && _radio.startSendRaw(_pending_tx, _pending_tx_len)) {
           _tx_timer = arduinoMonotonicMillis();
           _tx_state = TX_SENDING;
-        } else {
+        } else if (!_tx_timeout || !_radio.txAllowed() || !_radio.hasPendingReceive()) {
           setTxDonePending(0x00);
         }
       }
@@ -852,7 +854,13 @@ void KissModem::handleGetMCUTemp() {
 }
 
 void KissModem::handleReboot() {
-  writeHardwareFrame(HW_RESP_OK, nullptr, 0);
+  if (!writeHardwareFrame(HW_RESP_OK, nullptr, 0)) return;
+  // Stream::flush only sees bytes already handed to the driver.
+  const uint32_t start = arduinoMonotonicMillis();
+  while (_tx_frame_count && arduinoMonotonicMillis() - start < 100) {
+    tryFlushFrames();
+    if (_tx_frame_count) delay(1);
+  }
   _serial.flush();
   delay(50);
   _board.reboot();

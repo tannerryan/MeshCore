@@ -165,9 +165,9 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
       if (resetClock) getRTCClock()->setCurrentTime(1715770351);
       if (shutdown) _board->powerOff();
       else _board->reboot();
-    } else if (memcmp(command, "advert.zerohop", 14) == 0 && (command[14] == 0 || command[14] == ' ')) {
+    } else if (!strncmp(command, "advert.zerohop", 14) && StrHelper::isBlank(command + 14)) {
       strcpy(reply, _callbacks->sendSelfAdvertisement(1500, false) ? "OK - zerohop advert queued" : "Error: advert not queued");
-    } else if (memcmp(command, "advert", 6) == 0) {
+    } else if (!strncmp(command, "advert", 6) && StrHelper::isBlank(command + 6)) {
       strcpy(reply, _callbacks->sendSelfAdvertisement(1500, true) ? "OK - advert queued" : "Error: advert not queued");
     } else if (memcmp(command, "clock sync", 10) == 0) {
       uint32_t curr = getRTCClock()->getCurrentTime();
@@ -219,9 +219,10 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
     } else if (memcmp(command, "neighbor.remove ", 16) == 0) {
       const char* hex = &command[16];
       uint8_t pubkey[PUB_KEY_SIZE];
-      int hex_len = min((int)strlen(hex), PUB_KEY_SIZE*2);
-      int pubkey_len = hex_len / 2;
-      if (mesh::Utils::fromHex(pubkey, pubkey_len, hex)) {
+      size_t hex_len = 0;
+      while (hex_len < sizeof(pubkey) * 2 && mesh::Utils::isHexChar(hex[hex_len])) ++hex_len;
+      const size_t pubkey_len = hex_len / 2;
+      if (pubkey_len && !hex[hex_len] && mesh::Utils::fromHex(pubkey, pubkey_len, hex)) {
         _callbacks->removeNeighbor(pubkey, pubkey_len);
         strcpy(reply, "OK");
       } else {
@@ -267,8 +268,12 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
         savePassword(_prefs->password, pw, reply);
       }
     } else if (memcmp(command, "clear stats", 11) == 0) {
-      _callbacks->clearStats();
-      strcpy(reply, "(OK - stats reset)");
+      if (sensor) {
+        strcpy(reply, "Error: unsupported");
+      } else {
+        _callbacks->clearStats();
+        strcpy(reply, "(OK - stats reset)");
+      }
     } else if (memcmp(command, "get ", 4) == 0) {
       handleGetCmd(sender_timestamp, command, reply);
     } else if (memcmp(command, "set ", 4) == 0) {
@@ -425,8 +430,12 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
     } else if (memcmp(command, "log erase", 9) == 0) {
       strcpy(reply, _callbacks->eraseLogFile() ? "   log erased" : "Error: log erase failed");
     } else if (sender_timestamp == 0 && memcmp(command, "log", 3) == 0) {
-      _callbacks->dumpLogFile();
-      strcpy(reply, "   EOF");
+      if (usbConsole) {
+        _callbacks->dumpLogFile();
+        strcpy(reply, "   EOF");
+      } else {
+        strcpy(reply, "Read the log from the USB console");
+      }
     } else if (sender_timestamp == 0 && memcmp(command, "stats-packets", 13) == 0 && (command[13] == 0 || command[13] == ' ')) {
       _callbacks->formatPacketStatsReply(reply);
     } else if (sender_timestamp == 0 && memcmp(command, "stats-radio", 11) == 0 && (command[11] == 0 || command[11] == ' ')) {

@@ -6,5 +6,5 @@ retries, RX startup and teardown on 2026-12-20.
 
 SPDX-License-Identifier: LGPL-3.0-or-later
 
-The original ESP32-CH390 LICENSE and NOTICE accompany the patched source in
-the recipient notices archive.
+The recipient notices archive includes the patch and the original
+ESP32-CH390 LICENSE and NOTICE.

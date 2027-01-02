@@ -51,24 +51,22 @@ inline File open(FILESYSTEM* fs, const char* path, bool* usedBackup = nullptr) {
   return open(fs, path, file_snapshot::acceptContents, usedBackup);
 }
 
-template <typename Writer, typename Validator = bool (*)(File&),
-          typename ValidateContents = bool (*)(File&), typename Prepare = bool (*)()>
+template <typename Writer, typename Validator, typename ValidateOld, typename Prepare = bool (*)()>
 /// Saves a verified contact snapshot and updates its committed list marker.
 bool save(FILESYSTEM* fs, const char* path, Writer write,
-          Validator validate = file_snapshot::acceptContents,
-          ValidateContents contents = file_snapshot::acceptContents, bool* committed = nullptr,
+          Validator validate, ValidateOld validateOld, bool* committed = nullptr,
           Prepare prepare = [] { return true; }) {
   if (committed) *committed = false;
   const bool terminal = !strcmp(path, "/contacts");
   bool usedBackup = false;
-  File old = open(fs, path, contents, &usedBackup);
+  File old = open(fs, path, validateOld, &usedBackup);
   if (old) {
     old.close();
     // Keep a recovered backup until the new snapshot is committed.
     char backup[64];
     if (!file_snapshot::suffixPath(backup, path, ".bak") ||
-        (usedBackup && fs->exists(path) && !fs->remove(path)) ||
-        (!usedBackup && fs->exists(path) && !file_snapshot::removeIfPresent(fs, backup))) return false;
+        (usedBackup && !file_snapshot::removeIfPresent(fs, path)) ||
+        (!usedBackup && !file_snapshot::removeIfPresent(fs, backup))) return false;
   }
   if (!prepare()) return false;
   bool promoted;
@@ -77,7 +75,7 @@ bool save(FILESYSTEM* fs, const char* path, Writer write,
     uint32_t length = file.position() + 4;
     return file.write((const uint8_t*)&length, 4) == 4;
   }, [&](File& file) {
-    return complete(file, terminal) && contents(file) && file.seek(4) && validate(file);
+    return complete(file, terminal) && validate(file);
   }, &promoted);
   if (!promoted || !m1::healthy() || !m1::markList(terminal) || !m1::healthy()) return false;
   if (committed) *committed = true;

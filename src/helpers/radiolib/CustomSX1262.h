@@ -16,7 +16,7 @@ class CustomSX1262 : public SX1262 {
     /// Bind the SX1262 to its RadioLib module.
     CustomSX1262(Module *mod) : SX1262(mod) { }
 
-    /// Initialize the radio and request board options. Success reflects begin() only.
+    /// Initialize the radio and check required board settings.
     bool std_init(SPIClass* spi = NULL)
     {
   #ifdef SX126X_DIO3_TCXO_VOLTAGE
@@ -53,23 +53,21 @@ class CustomSX1262 : public SX1262 {
         tcxo = 0.0f;
         status = begin(LORA_FREQ, LORA_BW, LORA_SF, cr, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, LORA_TX_POWER, 16, tcxo, useRegulatorLDO);
       }
+      if (status == RADIOLIB_ERR_NONE) status = setCRC(1);
+  #ifdef SX126X_CURRENT_LIMIT
+      if (status == RADIOLIB_ERR_NONE) status = setCurrentLimit(SX126X_CURRENT_LIMIT);
+  #endif
+  #ifdef SX126X_DIO2_AS_RF_SWITCH
+      if (status == RADIOLIB_ERR_NONE) status = setDio2AsRfSwitch(SX126X_DIO2_AS_RF_SWITCH);
+  #endif
+  #ifdef SX126X_RX_BOOSTED_GAIN
+      if (status == RADIOLIB_ERR_NONE) status = setRxBoostedGainMode(SX126X_RX_BOOSTED_GAIN);
+  #endif
       if (status != RADIOLIB_ERR_NONE) {
         Serial.print("ERROR: radio init failed: ");
         Serial.println(status);
         return false;
       }
-    
-      setCRC(1);
-  
-  #ifdef SX126X_CURRENT_LIMIT
-      setCurrentLimit(SX126X_CURRENT_LIMIT);
-  #endif
-  #ifdef SX126X_DIO2_AS_RF_SWITCH
-      setDio2AsRfSwitch(SX126X_DIO2_AS_RF_SWITCH);
-  #endif
-  #ifdef SX126X_RX_BOOSTED_GAIN
-      setRxBoostedGainMode(SX126X_RX_BOOSTED_GAIN);
-  #endif
   #if defined(SX126X_RXEN) || defined(SX126X_TXEN)
     #ifndef SX126X_RXEN
       #define SX126X_RXEN RADIOLIB_NC

@@ -235,13 +235,19 @@ protected:
   virtual void logTx(Packet* packet, int len) { }
   /// Report an unconfirmed TX completion or a forwarded local refusal.
   virtual void logTxFail(Packet* packet, int len) { }
-  /// Report a pre-RF refusal. Forward known lengths to logTxFail by default.
-  virtual void onTxRejected(Packet* packet, int len) { if (len) logTxFail(packet, len); }
+  /// Report a pre-RF refusal, including the airtime if it exceeds a full budget.
+  virtual void onTxRejected(Packet* packet, int len, uint32_t overBudget = 0) {
+    if (len) logTxFail(packet, len);
+  }
   /// Returns a timestamp string for role logging.
   virtual const char* getLogDateTime() { return ""; }
 
   /// Returns the ratio of idle to allowed airtime.
   virtual float getAirtimeBudgetFactor() const;
+  /// Maximum airtime in a full duty cycle window.
+  unsigned long maxTxBudget() const;
+  /// Bound the score-based delay before converting it to milliseconds.
+  static int rxDelayMillis(float base, float score, uint32_t air_time);
   /// Returns the receive holdoff in milliseconds for a score and airtime.
   virtual int calcRxDelay(float score, uint32_t air_time) const;
   /// Returns the delay in milliseconds before retrying a busy CAD check.

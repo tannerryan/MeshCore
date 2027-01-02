@@ -85,11 +85,10 @@ class FirmwareArtifactsTest(unittest.TestCase):
         src = self.scratch / "first.zip"
         self.write_dfu_fixture(src, b"firmware")
         one = self.scratch / "one.zip"
-        two = self.scratch / "two.zip"
         self.assertEqual(firmware.write_dfu(src, one), b"firmware")
-        self.assertEqual(firmware.write_dfu(src, two), b"firmware")
-        self.assertEqual(one.read_bytes(), two.read_bytes())
         with ZipFile(one) as package:
+            self.assertEqual(package.namelist(), ["fw.bin", "fw.dat", "manifest.json"])
+            self.assertTrue(all(info.date_time == (1980, 1, 1, 0, 0, 0) for info in package.infolist()))
             self.assertEqual(package.read("fw.bin"), b"firmware")
             self.assertIsNone(package.testzip())
             self.assertTrue(all(info.compress_type == ZIP_STORED for info in package.infolist()))
@@ -97,13 +96,12 @@ class FirmwareArtifactsTest(unittest.TestCase):
     def test_notice_entries_are_compressed_and_deterministic(self):
         """Compress notices reproducibly while preserving the original text."""
         payload = b"Copyright and license text.\n" * 100
-        archives = [self.scratch / name for name in ("one.zip", "two.zip")]
-        for path in archives:
-            with ZipFile(path, "w") as package:
-                package.writestr(firmware.stable_zipinfo("library/example/LICENSE"), payload)
-        self.assertEqual(archives[0].read_bytes(), archives[1].read_bytes())
-        with ZipFile(archives[0]) as package:
+        path = self.scratch / "notices.zip"
+        with ZipFile(path, "w") as package:
+            package.writestr(firmware.stable_zipinfo("library/example/LICENSE"), payload)
+        with ZipFile(path) as package:
             info, = package.infolist()
+            self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
             self.assertEqual(info.compress_type, ZIP_DEFLATED)
             self.assertEqual(info.filename, "library/example/LICENSE")
             self.assertEqual(package.read(info), payload)
@@ -113,9 +111,10 @@ class FirmwareArtifactsTest(unittest.TestCase):
         """Check the UF2 family, storage boundary and agreement with the DFU image."""
         file = self.scratch / "firmware.uf2"
         block = self.write_uf2_block(file)
-        firmware.validate_uf2(file, 256, bytes(256))
+        limit = 0xB5000 - firmware.FLASH_START_NRF
+        firmware.validate_uf2(file, limit, bytes(256))
         with self.assertRaisesRegex(ValueError, "overlaps storage"):
-            firmware.validate_uf2(file, 0xB8000 - firmware.FLASH_START_NRF)
+            firmware.validate_uf2(file, limit + 1)
         with self.assertRaisesRegex(ValueError, "different applications"):
             firmware.validate_uf2(file, 256, b"\x01" * 256)
         with self.assertRaises(ValueError):
@@ -142,23 +141,30 @@ class FirmwareArtifactsTest(unittest.TestCase):
         nvs = (1, 2, 0x9000, 0x5000, b"nvs")
         fs = (1, 0x82, 0x310000, 0xe0000, b"spiffs")
 
-        def write_table(*entries):
+        ota = (1, 0, 0xe000, 0x2000, b"otadata")
+        dump = (1, 3, 0x3f0000, 0x10000, b"coredump")
+
+        def write_table(*entries, flags=0):
             offset = table
             for entry in entries:
-                struct.pack_into("<HBBII16sI", layout, offset, 0x50aa, *entry, 0)
+                struct.pack_into("<HBBII16sI", layout, offset, 0x50aa, *entry, flags)
                 offset += 32
             digest = hashlib.md5(layout[table:offset], usedforsecurity=False).digest()
             layout[offset:offset + 32] = b"\xeb\xeb" + b"\xff" * 14 + digest
             merged.write_bytes(layout + image)
 
-        for data in ((nvs,), (fs,), (nvs, (*fs[:4], b"other")),
-                     (nvs, (1, 0x83, *fs[2:])), ((1, 2, 0x9000, 0x4000, b"nvs"), fs)):
-            write_table(app_entry, *data)
-            with self.assertRaisesRegex(ValueError, "data partition"):
+        for entries in ((nvs, app_entry, fs, dump), (nvs, ota, app_entry, fs),
+                        (nvs, ota, app_entry, (*fs[:4], b"other"), dump),
+                        (nvs, ota, (0, 0, *app_entry[2:]), fs, dump)):
+            write_table(*entries)
+            with self.assertRaisesRegex(ValueError, "partition table"):
                 firmware.validate_esp(app, merged, 0x300000)
-        write_table(app_entry, nvs, fs)
+        write_table(nvs, ota, app_entry, fs, dump, flags=1)
+        with self.assertRaisesRegex(ValueError, "partition entry"):
+            firmware.validate_esp(app, merged, 0x300000)
+        write_table(nvs, ota, app_entry, fs, dump)
         firmware.validate_esp(app, merged, 0x300000)
-        with self.assertRaisesRegex(ValueError, "partition does not match"):
+        with self.assertRaisesRegex(ValueError, "partition table"):
             firmware.validate_esp(app, merged, 0x2fffff)
         merged.write_bytes(layout + image + b"junk")
         with self.assertRaises(ValueError):
@@ -375,7 +381,7 @@ class FirmwareArtifactsTest(unittest.TestCase):
                     firmware.validate_inventory(*args)
 
     def test_build_ref(self):
-        with patch.dict(firmware.os.environ, {"FIRMWARE_VERSION": ""}), patch.object(firmware, "captured") as git:
+        with patch.dict(firmware.os.environ, {"FIRMWARE_VERSION": ""}, clear=True), patch.object(firmware, "captured") as git:
             git.return_value = ""
             self.assertEqual(firmware.build_ref(False), "dev")
             git.return_value = "v2.0.0-rc1\nv1.02.3"
@@ -384,6 +390,11 @@ class FirmwareArtifactsTest(unittest.TestCase):
             self.assertEqual(firmware.build_ref(False), "custom")
             git.return_value = "v2.0.0-rc1\nv1.2.3\nv1.0.0"
             self.assertEqual(firmware.build_ref(False), "v1.2.3")
+            firmware.os.environ.update(GITHUB_REF_TYPE="tag", GITHUB_REF_NAME="v1.0.0")
+            self.assertEqual(firmware.build_ref(False), "v1.0.0")
+            firmware.os.environ["GITHUB_REF_NAME"] = "v1.0.1"
+            with self.assertRaisesRegex(ValueError, "tag"):
+                firmware.build_ref(False)
             self.assertEqual(firmware.build_ref(True), "dirty")
 
     def test_build_versions(self):

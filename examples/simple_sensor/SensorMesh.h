@@ -95,7 +95,7 @@ public:
   /// Start assembling a temporary region map for a multiline import.
   void startRegionsLoad() override;
   /// Reject the pending map at the final blank line if the console dropped a line.
-  void invalidateRegionsLoad() { if (region_load_active) load_stack[0] = nullptr; }
+  void invalidateRegionsLoad() { if (region_load_active && region_load_usb) load_stack[0] = nullptr; }
   /// Refresh the default flood scope or clear it when the region is removed.
   void onDefaultRegionChanged(const RegionEntry* r) override;
 
@@ -203,7 +203,7 @@ private:
   void logTx(mesh::Packet* pkt, int len) override;
   void logTxFail(mesh::Packet* pkt, int len) override;
   /// Close a queued attempt without waiting for an impossible ACK.
-  void onTxRejected(mesh::Packet* pkt, int len) override;
+  void onTxRejected(mesh::Packet* pkt, int len, uint32_t overBudget) override;
   mesh::Packet* pendingAlert = nullptr;
   unsigned long next_local_advert, next_flood_advert;
   NodePrefs _prefs;
@@ -228,8 +228,9 @@ private:
   uint8_t pending_sf;
   uint8_t pending_cr;
   bool region_load_active;
+  bool region_load_usb = false;
 
-  /// Refresh the client baseline when a monitored change exceeds its threshold.
+  /// Check monitored readings against the last queued sample.
   bool telemHasChanged(ClientInfo* c);
   /// Process an access list or password login and return the reply length, or zero on rejection.
   uint8_t handleLoginReq(const mesh::Identity& sender, const uint8_t* secret, uint32_t sender_timestamp, const uint8_t* data, bool is_flood);

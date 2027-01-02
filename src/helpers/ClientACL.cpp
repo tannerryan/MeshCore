@@ -1,6 +1,36 @@
 #include "ClientACL.h"
 #include <helpers/FileSnapshot.h>
 #include <helpers/BaseSerialInterface.h>
+#include <helpers/sensors/LPPDataHelpers.h>
+
+void ClientInfo::subscribe(const uint8_t* deltas, uint8_t len, uint32_t now, uint16_t seconds) {
+  auto& s = extra.sensor;
+  if (!subscribed(now) || len != s.min_deltas_len || memcmp(deltas, s.min_deltas, len)) {
+    memset(s.prev_telem, 0, sizeof(s.prev_telem));
+  }
+  s.expires_at = now + seconds;
+  s.min_deltas_len = seconds ? len : 0;
+  memcpy(s.min_deltas, deltas, len);
+}
+
+bool ClientInfo::subscribed(uint32_t now) {
+  auto& s = extra.sensor;
+  if (s.min_deltas_len && static_cast<int32_t>(now - s.expires_at) >= 0) s.min_deltas_len = 0;
+  return s.min_deltas_len != 0;
+}
+
+void ClientInfo::recordTelemetry(const uint8_t* data, uint8_t size) {
+  auto& s = extra.sensor;
+  for (uint8_t i = 0; i + 2 < s.min_deltas_len;) {
+    const uint8_t channel = s.min_deltas[i], type = s.min_deltas[i + 1];
+    const uint8_t width = LPPData::getDeltaSize(type);
+    auto* previous = &s.prev_telem[i + 2];
+    const auto* value = LPPData::findTelemValueRaw(data, size, channel, type);
+    if (value) memcpy(previous, value, LPPData::getDataSize(type));
+    else memset(previous, 0, width);
+    i += 2 + width;
+  }
+}
 
 static constexpr size_t ClientBytes = PUB_KEY_SIZE + 1 + 4 + 2 + 1 + MAX_PATH_SIZE;
 

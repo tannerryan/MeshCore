@@ -26,7 +26,7 @@ inline bool sx126xResetAGC(SX126x* radio, bool rx_boost_gain) {
   radio->mod->hal->delay(5);
   uint32_t start = millis();
   while (radio->mod->hal->digitalRead(radio->mod->getGpio())) {
-    if (millis() - start > 50) break;
+    if (millis() - start > 50) return false;
     radio->mod->hal->yield();
   }
 

@@ -116,7 +116,7 @@ bool verify(File& file, size_t bytes, uint32_t& crc) {
 
 #ifdef NRF52_PLATFORM
 /// Validate every M1 checkpoint record before any contact is restored.
-bool checkpointContents(File& file, uint8_t* generation = nullptr) {
+bool checkpointContents(File& file, uint8_t* generation = nullptr, uint32_t* crc = nullptr) {
   const size_t end = file.size() - 4;
   uint8_t epoch = 0;
   bool seen = false;
@@ -125,6 +125,7 @@ bool checkpointContents(File& file, uint8_t* generation = nullptr) {
     Record record;
     if (++count > MAX_CONTACTS || !readItem(file, record) || !record.valid() ||
         (seen && record.epoch != epoch)) return false;
+    if (crc) *crc = lora::checksum(*crc, &record, sizeof(record));
     epoch = record.epoch;
     seen = true;
   }
@@ -285,7 +286,11 @@ bool ContactJournal::save(FILESYSTEM* fs, DataStoreHost* host, bool (*filter)(co
     };
     auto valid = [&](File& file) {
       uint32_t actual = ~0U;
+#ifdef NRF52_PLATFORM
+      return file.size() == slot * sizeof(Record) + 8 && checkpointContents(file, nullptr, &actual) && actual == crc;
+#else
       return verify(file, slot * sizeof(Record), actual) && actual == crc;
+#endif
     };
     bool promoted;
 #ifdef NRF52_PLATFORM

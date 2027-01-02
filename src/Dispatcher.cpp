@@ -49,8 +49,7 @@ void Dispatcher::begin() {
   }
 
   budget_factor = getAirtimeBudgetFactor();
-  const float duty_cycle = 1.0f / (1.0f + budget_factor);
-  tx_budget_ms = static_cast<unsigned long>(getDutyCycleWindowMs() * duty_cycle);
+  tx_budget_ms = maxTxBudget();
   tx_budget_carry = 0;
   last_budget_update = _ms->getMillis();
 
@@ -63,13 +62,17 @@ float Dispatcher::getAirtimeBudgetFactor() const {
   return 1.0;
 }
 
+unsigned long Dispatcher::maxTxBudget() const {
+  return static_cast<unsigned long>(getDutyCycleWindowMs() * (1.0f / (1.0f + budget_factor)));
+}
+
 void Dispatcher::updateTxBudget() {
   const uint32_t now = _ms->getMillis();
   const uint32_t elapsed = now - last_budget_update;
   last_budget_update = now;
 
   const float duty_cycle = 1.0f / (1.0f + budget_factor);
-  const auto max_budget = static_cast<unsigned long>(getDutyCycleWindowMs() * duty_cycle);
+  const auto max_budget = maxTxBudget();
   const float refill = elapsed * duty_cycle + tx_budget_carry;
   if (tx_budget_ms >= max_budget || refill >= max_budget - tx_budget_ms) {
     tx_budget_ms = max_budget;
@@ -106,8 +109,15 @@ void Dispatcher::scheduleTxReserve() {
   tx_waiting = true;
 }
 
+int Dispatcher::rxDelayMillis(float base, float score, uint32_t air_time) {
+  if (base <= 0.0f) return 0;
+  const double delay = (pow(base, 0.85f - score) - 1.0) * air_time;
+  if (!(delay > 0)) return 0;
+  return delay >= MAX_RX_DELAY_MILLIS ? MAX_RX_DELAY_MILLIS : static_cast<int>(delay);
+}
+
 int Dispatcher::calcRxDelay(float score, uint32_t air_time) const {
-  return (int) ((pow(10, 0.85f - score) - 1.0) * air_time);
+  return rxDelayMillis(10, score, air_time);
 }
 
 uint32_t Dispatcher::getCADFailRetryDelay() const {
@@ -309,9 +319,6 @@ void Dispatcher::checkRecv() {
       processRecvPacket(pkt);   // is below the score delay threshold, so process immediately
     } else {
       MESH_DEBUG_PRINTLN("%s Dispatcher::checkRecv(), score delay is: %d millis", getLogDateTime(), _delay);
-      if (_delay > MAX_RX_DELAY_MILLIS) {
-        _delay = MAX_RX_DELAY_MILLIS;
-      }
       _mgr->queueInbound(pkt, futureMillis(_delay)); // add to delayed inbound queue
     }
   } else {
@@ -349,6 +356,7 @@ void Dispatcher::checkSend() {
     updateTxBudget();
   }
   if (!_radio->txAllowed() || _mgr->getOutboundCount(_ms->getMillis()) == 0) {
+    cad_busy = false;
     // Expire a scheduled holdoff even while the outbound queue is empty.
     if (tx_waiting && millisHasNowPassed(next_tx_time)) tx_waiting = false;
     return;
@@ -405,9 +413,10 @@ void Dispatcher::checkSend() {
       }
       if (airtime > tx_budget_ms) {
         const float duty_cycle = 1.0f / (1.0f + budget_factor);
-        if (airtime > static_cast<unsigned long>(getDutyCycleWindowMs() * duty_cycle)) {
+        if (airtime > maxTxBudget()) {
           MESH_DEBUG_PRINTLN("%s Dispatcher::checkSend(): Packet exceeds airtime budget", getLogDateTime());
-          onTxRejected(outbound, len);
+          // A maximum-frame fallback cannot prove this packet will never fit.
+          onTxRejected(outbound, len, estimate);
           releasePacket(outbound);
         } else {
           const float needed = (airtime - tx_budget_ms) - tx_budget_carry;

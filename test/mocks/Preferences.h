@@ -30,9 +30,10 @@ public:
     return bytes->size();
   }
 
+  inline static bool failPut = false;
   /// Store a preference value in memory and return its byte count.
   size_t putBytes(const char* key, const void* value, size_t size) {
-    if (!writable) return 0;
+    if (!writable || failPut) return 0;
     const auto* bytes = static_cast<const char*>(value);
     storage[namespaceName][key].assign(bytes, bytes + size);
     return size;
@@ -49,7 +50,7 @@ public:
   bool isKey(const char* key) const { return find(key) != nullptr; }
 
   /// Reset host fixture state between cases.
-  static void reset() { storage.clear(); }
+  static void reset() { storage.clear(); failPut = false; }
 
 private:
   /// Find a stored fixture record by key.

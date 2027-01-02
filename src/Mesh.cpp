@@ -111,11 +111,11 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
     }
 
     if (_radio->txAllowed() && self_id.isHashMatch(pkt->path, pkt->getPathHashSize()) && allowPacketForward(pkt)) {
-      uint32_t d = getDirectRetransmitDelay(pkt);
       if (pkt->getPayloadType() == PAYLOAD_TYPE_ACK || pkt->getPayloadType() == PAYLOAD_TYPE_MULTIPART)
-        return routeDirectRecvAcks(pkt, d);
+        return routeDirectRecvAcks(pkt, getDirectRetransmitDelay(pkt));
 
       if (!_tables->checkAndMark(pkt)) {
+        const uint32_t d = getDirectRetransmitDelay(pkt);
         removeSelfFromPath(pkt);
 
         return ACTION_RETRANSMIT_DELAYED(0, d);  // Routed traffic is HIGHEST priority 

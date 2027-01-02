@@ -29,6 +29,7 @@ struct ClientInfo {
       uint32_t sync_since;  // sync messages SINCE this timestamp (by OUR clock)
       mesh::Packet* pending_push;
       uint32_t pending_ack;
+      uint32_t blocked_airtime;  // Head post cannot fit the current duty window.
       uint32_t sent_acks[4];
       uint32_t push_post_timestamp;
       uint32_t prior_cursor;  // Reported before the room pushed this timestamp.
@@ -47,7 +48,7 @@ struct ClientInfo {
     /// Sensor subscription and last transmitted values.
     struct {
       uint32_t sync_since;  // Preserve the room cursor across role changes.
-      uint32_t expiry_timestamp;  // epoch seconds
+      uint32_t expires_at;  // Seconds since boot.
       uint32_t push_tag;
       uint16_t scope_region_id;  // scope to use when sending telemetry to this client/subscriber
       uint8_t  min_deltas_len;
@@ -56,6 +57,13 @@ struct ClientInfo {
     } sensor;
   } extra;
   
+  /// Apply validated threshold records, preserving samples for an unchanged subscription.
+  void subscribe(const uint8_t* deltas, uint8_t len, uint32_t now, uint16_t seconds);
+  /// Discard subscriptions that expired, even if the wall clock moved backwards.
+  bool subscribed(uint32_t now);
+  /// Remember monitored readings only after the outgoing packet was queued.
+  void recordTelemetry(const uint8_t* data, uint8_t size);
+
   /// Test the role bits without granting other permission flags.
   bool isAdmin() const { return (permissions & PERM_ACL_ROLE_MASK) == PERM_ACL_ADMIN; }
 };

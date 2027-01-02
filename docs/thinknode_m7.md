@@ -39,15 +39,16 @@ get public.key
 get lora.tx
 ```
 
-Expect `> repeater` and `> off` on a fresh device. If a used device reads
-`> on`, disable TX locally before changing settings.
+Expect `> repeater` and `> off` on a fresh device. On a used device, disable
+TX locally even if the current session reports `> off`.
 
 ```text
 lora tx off
 get lora.tx
 ```
 
-If disabling TX fails, [isolate the radio](radio_presets.md#stop-transmitting).
+[Verify the save reply](radio_presets.md#stop-transmitting) and check for
+`> off` before changing settings. If saving fails, isolate the radio.
 
 ## Configure the repeater
 

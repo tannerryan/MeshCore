@@ -69,6 +69,10 @@ static uint8_t setPermission(const RadioConfig& config, bool enable) {
   const auto p = profile(config);
   if (!enable) {
     radio_driver.disableTx();
+    // A fresh modem has no complete profile to save and no grant to revoke.
+    if (!p.valid() && file_snapshot::missing(storage, ProfilePath) &&
+        file_snapshot::missing(storage, "/kiss_radio.bak") &&
+        !lora::otherGrantMayExist(storage, ProfilePath)) return 0;
     const auto result = lora::revoke(storage, ProfilePath, "kiss", p, [&]() {
       return savePermission(config, p, false);
     });

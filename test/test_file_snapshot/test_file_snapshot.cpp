@@ -112,6 +112,19 @@ TEST(FileSnapshot, ReadsTheBackupAfterAnInterruptedPromotion) {
   EXPECT_FALSE(fs.exists("/prefs.json.bak"));
 }
 
+/// Binary commands can change preferences without marking them dirty.
+TEST(FileSnapshot, ComparesCleanPreferencesBeforeWriting) {
+  fs::FS fs;
+  NodePrefs prefs;
+  ASSERT_TRUE(lora::saveConfig(&fs, "companion", prefs, false));
+  prefs.clearDirty();
+  ASSERT_TRUE(lora::saveConfig(&fs, "companion", prefs, false));
+  EXPECT_EQ(fs.writeOpens, 1U);
+  prefs.path_hash_mode = 0;
+  ASSERT_TRUE(lora::saveConfig(&fs, "companion", prefs, false));
+  EXPECT_EQ(fs.writeOpens, 2U);
+}
+
 /// Retry a verified stage or cleanup without rewriting the payload.
 TEST(FileSnapshot, ResumesOnlyByteIdenticalStagesAndVerifiesCommittedBytes) {
   fs::FS fs;
@@ -135,7 +148,9 @@ TEST(FileSnapshot, ResumesOnlyByteIdenticalStagesAndVerifiesCommittedBytes) {
   EXPECT_FALSE(save());
   EXPECT_EQ(fs.writeOpens, 1U);
   fs.fail_remove.clear();
+  write(fs, "/prefs.json.tmp", "stale");
   EXPECT_TRUE(save());
+  EXPECT_FALSE(fs.exists("/prefs.json.tmp"));
   EXPECT_EQ(fs.writeOpens, 1U);
   fs.files[Path][0] = 'x';
   EXPECT_TRUE(save());

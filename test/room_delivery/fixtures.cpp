@@ -248,6 +248,7 @@ struct MyMesh : Node {
   static void cancelClientPush(ClientInfo &, void *);
   void logTx(Packet *, int) override;
   void logTxFail(Packet *, int) override;
+  void onTxRejected(Packet *, int, uint32_t) override;
   void resumePush(ClientInfo &);
   static bool matchesPushAck(const ClientInfo &, uint32_t, bool);
   uint8_t getUnsyncedCount(ClientInfo *);
@@ -868,7 +869,36 @@ static void duplicates() {
   std::cout << "PASS client upload, retry and duplicate ACK with 151 UTF-8 bytes\n";
 }
 
+/// An idle timer remains idle in the second half of the millisecond cycle.
+static void resumeAfterSilence() {
+  Fixture f;
+  f.step(1);
+  tick = 0x90000000ULL;
+  f.post(101, "retained");
+  f.room.next_push = 0;
+  f.waitFor([&] { return f.room._num_post_pushes == 1; }, 2000);
+}
+
+/// An oversized post holds its place without consuming retries or delaying other clients.
 static void duty() {
+  {
+    Fixture f;
+    f.room.dutyFactor = 999;
+    f.room.begin();
+    f.sr.airtime = 6000;
+    f.post(101, f.fullText);
+    f.post(102, "short");
+    auto& state = f.listener->extra.room;
+    f.waitFor([&] { return state.blocked_airtime == 6000; });
+    const auto draws = f.serverRng.next;
+    f.until(tick + 12000);
+    require(f.serverRng.next == draws && !state.push_failures && f.sr.sent.empty(),
+            "oversized post waits without rebuilding or skipping");
+    f.room.dutyFactor = 1;
+    f.waitFor([&] { return f.room._num_post_pushes == 1; }, 20000);
+    require(state.push_post_timestamp == 101, "a budget increase resumes the oldest post");
+  }
+  resumeAfterSilence();
   for (bool constrained : { false, true }) {
     for (bool flood : { false, true }) {
       Fixture f;

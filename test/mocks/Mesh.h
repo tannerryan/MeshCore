@@ -14,6 +14,8 @@ public:
   virtual ~Radio() = default;
   /// Return the configured receive activity state.
   virtual bool isReceiving() { return false; }
+  /// Report a completed frame waiting for the host.
+  virtual bool hasPendingReceive() const { return false; }
   /// Return estimated airtime for the requested length.
   virtual uint32_t getEstAirtimeFor(uint16_t) { return 10; }
   /// Accept a send without producing RF output.

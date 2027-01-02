@@ -88,6 +88,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint32_t pending_discover_tag;
   unsigned long pending_discover_until;
   bool region_load_active;
+  bool region_load_usb = false;
   uint32_t region_load_session = 0;
   unsigned long dirty_contacts_expiry;
 #if MAX_NEIGHBOURS
@@ -123,7 +124,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
 
   /// Check local path occurrences against the limit for this path hash width.
   bool isLooped(const mesh::Packet* packet, const uint8_t max_counters[]);
-  /// Refresh the client baseline when a monitored change exceeds its threshold.
+  /// Check monitored readings against the last queued sample.
   bool telemHasChanged(ClientInfo* c);
 
 protected:
@@ -275,7 +276,7 @@ public:
   void startRegionsLoad() override;
   /// Reject the pending map at the final blank line if the console dropped a line.
   void invalidateRegionsLoad(uint32_t session = 0) {
-    if (region_load_active && session == region_load_session) load_stack[0] = nullptr;
+    if (region_load_active && session == region_load_session && (session || region_load_usb)) load_stack[0] = nullptr;
   }
   /// Discard a partial Ethernet import when its console closes.
   void checkRegionsSession(uint32_t session) {

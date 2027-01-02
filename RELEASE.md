@@ -28,9 +28,9 @@ Every listed file should report `OK`. Use a trusted source. Checksums detect
 changes within a bundle. The build provides no device signature verification
 or rollback protection.
 
-Local builds and GitHub Actions use the highest `vMAJOR.MINOR.PATCH` tag
-on the current commit, or `dev` if none matches. Uncommitted changes or a
-`platformio.local.ini` file always produce a `dirty` build.
+Tag builds use the triggering `vMAJOR.MINOR.PATCH` tag. Other builds use
+the highest matching tag on the current commit, or `dev` if none matches.
+Uncommitted changes or a `platformio.local.ini` file produce a `dirty` build.
 
 Filenames use `<target>-<version>-<sha8>`. The firmware reports
 `<version>+tr.<sha8>`. A custom `FIRMWARE_VERSION` replaces `dev` only on

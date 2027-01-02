@@ -67,6 +67,17 @@ TEST_F(ObserverConfigTest, PerSlotTxModesAndFactoryDefaults) {
   EXPECT_EQ(reloaded.brokers[3].tx, observer::TxAdvert);
 }
 
+/// A rejected NVS write must leave the committed broker selection intact.
+TEST_F(ObserverConfigTest, FailedSavePreservesBroker) {
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "analyzer-us"));
+  ASSERT_TRUE(observer::save(config));
+  ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "none"));
+  Preferences::failPut = true;
+  EXPECT_FALSE(observer::save(config));
+  ASSERT_TRUE(observer::load(config, NodeKey));
+  EXPECT_TRUE(observer::endpoint(broker, target));
+}
+
 /// Require local MQTT configuration after an identity change or reset.
 TEST_F(ObserverConfigTest, IdentityChangeAndResetDisableReporting) {
   ASSERT_TRUE(observer::configure(config, "mqtt1.preset", "analyzer-us"));

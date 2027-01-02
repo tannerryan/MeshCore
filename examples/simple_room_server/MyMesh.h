@@ -72,6 +72,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   unsigned long next_local_advert, next_flood_advert;
   bool _logging;
   bool region_load_active;
+  bool region_load_usb = false;
   uint32_t region_load_session = 0;
   NodePrefs _prefs;
   TransportKeyStore key_store;
@@ -134,6 +135,8 @@ protected:
   void logTx(mesh::Packet* pkt, int len) override;
   /// Log a failed outgoing packet when packet logging is enabled.
   void logTxFail(mesh::Packet* pkt, int len) override;
+  /// Pause an oversized post without charging an ACK miss.
+  void onTxRejected(mesh::Packet* pkt, int len, uint32_t overBudget) override;
 
   /// Return receive delay in milliseconds from score and airtime.
   int calcRxDelay(float score, uint32_t air_time) const override;
@@ -259,7 +262,7 @@ public:
   void startRegionsLoad() override;
   /// Reject the pending map at the final blank line if the console dropped a line.
   void invalidateRegionsLoad(uint32_t session = 0) {
-    if (region_load_active && session == region_load_session) load_stack[0] = nullptr;
+    if (region_load_active && session == region_load_session && (session || region_load_usb)) load_stack[0] = nullptr;
   }
   /// Discard a partial Ethernet import when its console closes.
   void checkRegionsSession(uint32_t session) {

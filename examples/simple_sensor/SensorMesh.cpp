@@ -118,23 +118,6 @@ bool SensorMesh::telemHasChanged(ClientInfo* c) {
 
     i += 2 + sz;  // skip
   }
-  if (changed) {
-    // take snapshot of all _monitored_ telem values, for next cycle
-    i = 0;
-    while (i + 2 < c->extra.sensor.min_deltas_len) {
-      uint8_t ch = c->extra.sensor.min_deltas[i];    // Get channel #
-      uint8_t t = c->extra.sensor.min_deltas[i + 1];     // Get data type
-      uint8_t sz = LPPData::getDeltaSize(t);
-
-      c->extra.sensor.prev_telem[i] = ch;
-      c->extra.sensor.prev_telem[i + 1] = t;
-      auto* previous = &c->extra.sensor.prev_telem[i + 2];
-      const auto* value = LPPData::findTelemValueRaw(buf, size, ch, t);
-      if (value) memcpy(previous, value, LPPData::getDataSize(t));
-      else memset(previous, 0, sz);
-      i += 2 + sz;  // skip
-    }
-  }
   return changed;
 }
 
@@ -228,9 +211,7 @@ uint8_t SensorMesh::handleRequest(const mesh::Packet& request, ClientInfo* from,
         !(from->shared_login && hasGPS)) {   // no movement alerts without location access
       memcpy(&from->extra.sensor.push_tag, &payload[0], 4);
       from->extra.sensor.scope_region_id = r->id;
-      from->extra.sensor.expiry_timestamp = getRTCClock()->getCurrentTime() + timeout_secs;
-      from->extra.sensor.min_deltas_len = min_deltas_len;
-      memcpy(from->extra.sensor.min_deltas, &payload[8], min_deltas_len);
+      from->subscribe(&payload[8], min_deltas_len, arduinoUptimeMillis() / 1000, timeout_secs);
       // Reply with the applied expiry in seconds.
       memcpy(&reply_data[4], &timeout_secs, 2);
       memset(&reply_data[6], 0, 2);  // reserved
@@ -245,7 +226,7 @@ uint8_t SensorMesh::handleRequest(const mesh::Packet& request, ClientInfo* from,
   if (req_type == REQ_TYPE_UNSUBSCRIBE && (perms & PERM_ACL_ROLE_MASK) >= PERM_ACL_READ_ONLY) {
     from->extra.sensor.scope_region_id = 0;
     from->extra.sensor.push_tag = 0;
-    from->extra.sensor.expiry_timestamp = 0;
+    from->extra.sensor.expires_at = 0;
     from->extra.sensor.min_deltas_len = 0;
 
     memset(&reply_data[4], 0, 8);  // success
@@ -359,8 +340,7 @@ bool SensorMesh::allowPacketForward(const mesh::Packet* packet) {
 }
 
 int SensorMesh::calcRxDelay(float score, uint32_t air_time) const {
-  if (_prefs.rx_delay_base <= 0.0f) return 0;
-  return (int) ((pow(_prefs.rx_delay_base, 0.85f - score) - 1.0) * air_time);
+  return rxDelayMillis(_prefs.rx_delay_base, score, air_time);
 }
 
 uint32_t SensorMesh::getRetransmitDelay(const mesh::Packet* packet) {
@@ -462,6 +442,10 @@ uint8_t SensorMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* 
 
 void SensorMesh::handleCommand(ClientInfo* from, uint32_t sender_timestamp, char* command, char* reply, bool usbConsole) {
   if (region_load_active) {
+    if (region_load_usb != usbConsole) {
+      strcpy(reply, "Err - region import busy");
+      return;
+    }
     if (StrHelper::isBlank(command)) {
       region_load_active = false;
       if (!load_stack[0]) {
@@ -538,6 +522,7 @@ void SensorMesh::handleCommand(ClientInfo* from, uint32_t sender_timestamp, char
     reply[0] = 0;
   } else{
     _cli.handleCommand(sender_timestamp, command, reply, usbConsole);  // common CLI commands
+    if (region_load_active) region_load_usb = usbConsole;
   }
 }
 
@@ -1020,7 +1005,7 @@ void SensorMesh::logTxFail(mesh::Packet* pkt, int len) {
   logTx(pkt, len);
 }
 
-void SensorMesh::onTxRejected(mesh::Packet* pkt, int) {
+void SensorMesh::onTxRejected(mesh::Packet* pkt, int, uint32_t) {
   if (pendingAlert != pkt) return;
   pendingAlert = nullptr;
   auto t = alert_tasks[0];
@@ -1111,7 +1096,7 @@ void SensorMesh::loop() {
 
   const uint32_t now_ms = _ms->getMillis();
   if (now_ms - last_read_ms >= SENSOR_READ_INTERVAL_SECS * 1000U) {
-    const uint32_t curr = getRTCClock()->getCurrentTime();
+    const uint32_t uptime = arduinoUptimeMillis() / 1000;
     telemetry.reset();
     telemetry.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);
     // query other sensors -- target specific
@@ -1124,10 +1109,9 @@ void SensorMesh::loop() {
     // Compare with the previous sample for subscribed clients.
     for (int i = 0; _radio->txAllowed() && i < acl.getNumClients(); i++) {
       auto c = acl.getClientByIdx(i);
-      if (c->permissions == 0 || c->extra.sensor.scope_region_id == 0 || c->extra.sensor.min_deltas_len == 0) continue;  // skip deleted entries, or Not subscribed to deltas
+      if (!c->permissions || !c->subscribed(uptime) || !c->extra.sensor.scope_region_id) continue;
       RegionEntry* r = region_map.findById(c->extra.sensor.scope_region_id);
-      if (r == NULL) continue;   // unknown region scope
-      if (curr > c->extra.sensor.expiry_timestamp) continue;  // subscription now expired
+      if (r == NULL) continue;
       if (telemHasChanged(c)) {
         TransportKey scope;
         if (region_map.getTransportKeysFor(*r, &scope, 1) > 0) {
@@ -1144,11 +1128,13 @@ void SensorMesh::loop() {
 
           mesh::Packet* reply = createDatagram(PAYLOAD_TYPE_RESPONSE, c->id, c->shared_secret, reply_data, 8 + tlen);
           if (reply) {
+            const int queued = _mgr->getOutboundTotal();
             if (c->out_path_len != OUT_PATH_UNKNOWN) {  // we have an out_path, so send DIRECT
               sendDirect(reply, c->out_path, c->out_path_len, 0);
             } else {
               sendFloodScoped(scope, reply, 0, _prefs.path_hash_mode + 1);
             }
+            if (_mgr->getOutboundTotal() > queued) c->recordTelemetry(telemetry.getBuffer(), telemetry.getSize());
           }
         }
       }

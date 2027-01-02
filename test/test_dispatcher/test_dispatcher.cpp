@@ -64,6 +64,7 @@ public:
 /// Synthetic dispatcher used by the dispatcher test.
 class Dispatcher : public mesh::Dispatcher {
 public:
+  using mesh::Dispatcher::rxDelayMillis;
   unsigned long dutyCycleWindow = 3600000;
   float airtimeFactor = 1;
   int agcInterval = 0;
@@ -100,6 +101,35 @@ public:
     sendPacket(packet, priority, delay);
   }
 };
+}
+
+/// Very small but valid bases can produce delays beyond a signed 32-bit integer.
+TEST(Dispatcher, BoundsReceiveDelayBeforeConversion) {
+  EXPECT_EQ(Dispatcher::rxDelayMillis(1e-37f, 1, 10000), 32000);
+  EXPECT_EQ(Dispatcher::rxDelayMillis(10, 1, 10000), 0);
+}
+
+/// Cancelling the only retry cannot let later traffic skip a busy channel.
+TEST(Dispatcher, CancellationRestartsChannelWait) {
+  Clock clock;
+  Radio radio;
+  StaticPoolPacketManager manager(2);
+  Dispatcher dispatcher(radio, clock, manager);
+  dispatcher.begin();
+  radio.setTxAllowed(true);
+  radio.receiving = true;
+  dispatcher.queuePacket();
+  ++clock.now;
+  dispatcher.loop();
+  ASSERT_EQ(radio.cadChecks, 1U);
+  manager.free(manager.removeOutboundByIdx(0));
+  clock.now += 400;
+  dispatcher.loop();
+  clock.now += 5000;
+  dispatcher.queuePacket();
+  dispatcher.loop();
+  EXPECT_EQ(radio.cadChecks, 2U);
+  EXPECT_EQ(radio.sends, 0U);
 }
 
 /// A failed pool allocation leaves zero capacity before the first receive.

@@ -53,7 +53,7 @@ inline bool missing(FILESYSTEM* fs, const char* path) {
 
 /// Remove an existing path and report a failed deletion.
 inline bool removeIfPresent(FILESYSTEM* fs, const char* path) {
-  return !fs->exists(path) || fs->remove(path);
+  return missing(fs, path) || fs->remove(path);
 }
 
 /// Return a caller-owned handle only when the named file already exists.
@@ -175,7 +175,7 @@ bool promote(FILESYSTEM* fs, const char* path, const char* backup, const char* p
   if (!missing(fs, path)) {
     File previous = fs->open(path);
     if (!previous) return false;
-    const bool valid = !fs->exists(backup) || validate(previous);
+    const bool valid = missing(fs, backup) || validate(previous);
     previous.close();
     if (valid) {
       if (!removeIfPresent(fs, backup) || !fs->rename(path, backup)) return false;
@@ -210,7 +210,7 @@ bool saveIfChanged(FILESYSTEM* fs, const char* path, Writer write, Validator val
   if (primary) {
     const bool same = validate(primary) && primary.seek(0) && matches(primary);
     primary.close();
-    if (same) return removeIfPresent(fs, backup);
+    if (same) return removeIfPresent(fs, pending) && removeIfPresent(fs, backup);
   } else if (!missing(fs, path)) {
     return false;
   }

@@ -68,7 +68,8 @@ inline bool initializeAdmin(FILESYSTEM* fs) {
 }
 
 /// A missing record leaves an existing identity usable with enrollment locked.
-inline bool loadAdmin(FILESYSTEM* fs, char (&password)[16], bool& meshLogin) {
+inline bool loadAdmin(FILESYSTEM* fs, char (&password)[16], bool& meshLogin, bool* enrolled = nullptr) {
+  if (enrolled) *enrolled = false;
   IdentityStore::clearBytes(password, sizeof(password));
   meshLogin = false;
   const bool backup = !file_snapshot::missing(fs, AdminBackup);
@@ -77,6 +78,7 @@ inline bool loadAdmin(FILESYSTEM* fs, char (&password)[16], bool& meshLogin) {
   if (!readAdmin(fs, backup ? AdminBackup : AdminPath, saved)) return false;
   memcpy(password, saved.password, sizeof(password));
   meshLogin = saved.meshLogin;
+  if (enrolled) *enrolled = true;
   return true;
 }
 

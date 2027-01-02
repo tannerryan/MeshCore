@@ -144,8 +144,6 @@ protected:
   uint32_t getDirectRetransmitDelay(const mesh::Packet *packet) override;
   /// Return the configured number of extra ACK transmissions.
   uint8_t getExtraAckTransmitCount() const override;
-  /// Accept floods without an additional companion receive filter.
-  bool filterRecvFloodPacket(mesh::Packet* packet) override;
   /// Return the saved repeater forwarding permission.
   bool allowPacketForward(const mesh::Packet* packet) override;
 
@@ -160,8 +158,6 @@ protected:
   bool wantsRawRx() const override { return _serial && _serial->isConnected(); }
   /// Forward a bounded raw RF frame and signal values to the companion.
   void logRxRaw(float snr, float rssi, const uint8_t raw[], int len) override;
-  /// Return whether all valid unknown adverts may add contacts.
-  bool isAutoAddEnabled() const override;
   /// Check the configured auto-add mask for a contact type.
   bool shouldAutoAddContactType(uint8_t type) const override;
   /// Return whether auto-add may replace the oldest eligible contact.
@@ -389,6 +385,7 @@ private:
   uint32_t sign_data_len;
   unsigned long dirty_contacts_expiry;
   bool contactsFailed = false, prefsFailed = false;
+  bool hasAdmin = false;  // A verified record can hold an empty initial password.
   /// Schedule the next contact save after a real edit.
   void scheduleContacts(const uint8_t* key);
   /// Report whether requested radio settings took effect.

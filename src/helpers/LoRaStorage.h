@@ -290,14 +290,17 @@ bool save(FILESYSTEM* fs, const char* path, const char* role, const LoRaProfile&
   };
   // RAM equality cannot prove that a previous edit reached the primary.
   char backup[64];
-  if (config && config->isDirty() && file_snapshot::suffixPath(backup, path, ".bak") &&
+  if (config && file_snapshot::suffixPath(backup, path, ".bak") &&
       file_snapshot::missing(fs, backup)) {
     File primary = file_snapshot::openExisting(fs, path);
     if (primary) {
       const bool same = emit(primary, true) && primary.position() == primary.size() &&
                         primary.seek(0) && config->loadSerial(primary, false);
       primary.close();
-      if (same) return true;
+      if (same) {
+        char staged[64];
+        return file_snapshot::suffixPath(staged, path, ".tmp") && file_snapshot::removeIfPresent(fs, staged);
+      }
     }
   }
   bool pending = true;

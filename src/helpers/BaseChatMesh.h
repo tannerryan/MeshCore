@@ -127,8 +127,6 @@ protected:
   /// Allocate an ordinary slot before removing any matching temporary entry.
   ContactInfo* prepareSavedContact(ContactInfo* existing);
 
-  /// Return whether this role automatically adds discovered contacts.
-  virtual bool isAutoAddEnabled() const { return true; }
   /// Return whether an advertisement type is eligible for auto-add.
   virtual bool shouldAutoAddContactType(uint8_t type) const { return true; }
   /// Notify a role when its contact store is full.
